@@ -288,4 +288,27 @@ final class VaultStoreNoteMoveTests: XCTestCase {
         XCTAssertNotNil(store.errorBanner)
         XCTAssertNil(store.errorBanner?.retryAction)
     }
+
+    func testArchiveDropPreservesThreePaneFolderFilterWhenSiblingRemains() throws {
+        try writeNote("Projects/A.md", content: "# A\n")
+        try writeNote("Projects/B.md", content: "# B\n")
+        try writeNote("Inbox/Newest.md", content: "# Newest\n")
+        // Ensure Inbox/Newest.md has the newest modification date so reloadVault's global fallback would pick it.
+        let future = Date().addingTimeInterval(60)
+        try FileManager.default.setAttributes(
+            [.modificationDate: future],
+            ofItemAtPath: vaultRoot.appendingPathComponent("Inbox/Newest.md").path
+        )
+
+        let store = makeStore()
+        store.useThreePaneLayout = true
+        store.sidebarSection = .notes
+        store.selectedFolderPath = "Projects"
+        let noteA = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Projects/A.md" }))
+        store.selectNote(noteA)
+
+        XCTAssertTrue(store.handleNoteDrop([store.makeDragItem(for: noteA)], onto: .archiveSection))
+        XCTAssertEqual(store.selectedFolderPath, "Projects")
+        XCTAssertEqual(store.selectedNoteID, "Projects/B.md")
+    }
 }

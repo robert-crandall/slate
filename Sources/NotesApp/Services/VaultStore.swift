@@ -1042,9 +1042,16 @@ final class VaultStore {
             let movedNote = allNotes.first(where: { $0.id == result.toRelativePath })
                 ?? allNotes.first(where: { $0.id.caseInsensitiveCompare(result.toRelativePath) == .orderedSame })
 
+            var postArchiveSelectedID: String? = nil
             if wasSelected {
                 if !note.isArchived && movedToArchive {
+                    if useThreePaneLayout,
+                       let prevSelectedFolder,
+                       let indexed = resolveIndexedFolderPath(prevSelectedFolder, expectingArchived: false) {
+                        selectedFolderPath = indexed
+                    }
                     selectFallbackNote(inArchivedContext: false)
+                    postArchiveSelectedID = selectedNoteID
                 } else if note.isArchived && !movedToArchive {
                     sidebarSection = .notes
                     if let movedNote {
@@ -1078,6 +1085,7 @@ final class VaultStore {
                     inVaultRoot: vaultRoot,
                     wasSelected: wasSelected,
                     wasArchived: note.isArchived,
+                    postArchiveSelectedID: postArchiveSelectedID,
                     previousSidebarSection: prevSidebarSection,
                     previousFolderPath: prevSelectedFolder
                 )
@@ -1116,6 +1124,7 @@ final class VaultStore {
         inVaultRoot vaultRoot: URL,
         wasSelected: Bool,
         wasArchived: Bool,
+        postArchiveSelectedID: String?,
         previousSidebarSection: SidebarSection,
         previousFolderPath: String?
     ) {
@@ -1132,7 +1141,12 @@ final class VaultStore {
             guard let self else { return }
             let currentlySelectedMovedNote = (self.selectedNoteID == result.toRelativePath)
             let movedToArchive = result.toRelativePath.hasPrefix("_archive/")
-            let shouldRestoreSelection = currentlySelectedMovedNote || (wasSelected && !wasArchived && movedToArchive)
+            let stillOnArchiveFallback = wasSelected
+                && !wasArchived
+                && movedToArchive
+                && self.sidebarSection == previousSidebarSection
+                && self.selectedNoteID == postArchiveSelectedID
+            let shouldRestoreSelection = currentlySelectedMovedNote || stillOnArchiveFallback
 
             do {
                 self.lastInternalWriteAt = Date()
@@ -1188,6 +1202,7 @@ final class VaultStore {
                             inVaultRoot: vaultRoot,
                             wasSelected: wasSelected,
                             wasArchived: wasArchived,
+                            postArchiveSelectedID: postArchiveSelectedID,
                             previousSidebarSection: previousSidebarSection,
                             previousFolderPath: previousFolderPath
                         )
