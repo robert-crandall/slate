@@ -7,6 +7,7 @@ enum FolderMoveError: LocalizedError, Equatable {
     case archiveCaseConflict(String)
     case overlappingPaths
     case sourceNotDirectory(String)
+    case sourceNotRegularFile(String)
     case conflictingAttachment(String)
     case typeConflict(String)
     case undoConflict(String)
@@ -23,6 +24,8 @@ enum FolderMoveError: LocalizedError, Equatable {
             return "Source and destination folders overlap."
         case .sourceNotDirectory(let path):
             return "Folder does not exist on disk: \(path)"
+        case .sourceNotRegularFile(let path):
+            return "Note does not exist as a regular Markdown file on disk: \(path)"
         case .conflictingAttachment(let path):
             return "Destination already contains attachment \"\(path)\". Move or rename it before archiving/restoring."
         case .typeConflict(let path):
@@ -31,6 +34,18 @@ enum FolderMoveError: LocalizedError, Equatable {
             return "Could not undo cleanly because \"\(path)\" now exists at the original location."
         }
     }
+}
+
+struct NoteMoveResult: Sendable, Equatable {
+    let fromRelativePath: String
+    let toRelativePath: String
+    let wasRenamed: Bool
+    let createdDirectories: [URL]
+}
+
+struct NoteMoveUndoResult: Sendable, Equatable {
+    let restoredRelativePath: String
+    let wasRenamed: Bool
 }
 
 struct FolderMoveLedger: Sendable, Equatable {
@@ -60,13 +75,10 @@ enum FolderMover {
         ignoredTopLevel.contains { $0.caseInsensitiveCompare(name) == .orderedSame }
     }
 
-    /// Validates a vault-relative folder path (e.g. "Projects/Alpha" or "_archive/Projects/Alpha").
-    /// Rejects vault root, `_archive` root, ignored system folders, path traversal, and symlinked ancestors.
-    static func validateFolderPath(
-        _ relativePath: String,
-        in vaultRoot: URL,
-        expectingArchived: Bool? = nil
-    ) throws -> URL {
+    private static func validatedComponents(
+        of relativePath: String,
+        allowBareArchiveRoot: Bool
+    ) throws -> [String] {
         guard !relativePath.isEmpty,
               !relativePath.hasPrefix("/"),
               !relativePath.hasSuffix("/") else {
@@ -83,9 +95,29 @@ enum FolderMover {
         if isIgnoredTopLevel(first) {
             throw FolderMoveError.invalidPath(relativePath)
         }
-        if relativePath.lowercased() == "_archive" {
-            throw FolderMoveError.invalidPath(relativePath)
+        if first.lowercased() == "_archive" {
+            guard first == "_archive" else {
+                throw FolderMoveError.invalidPath(relativePath)
+            }
+            if !allowBareArchiveRoot && components.count < 2 {
+                throw FolderMoveError.invalidPath(relativePath)
+            }
+            if components.dropFirst().contains(where: { isIgnoredTopLevel($0) }) {
+                throw FolderMoveError.invalidPath(relativePath)
+            }
         }
+        return components
+    }
+
+    /// Validates a vault-relative folder path (e.g. "Projects/Alpha" or "_archive/Projects/Alpha").
+    /// Rejects vault root, `_archive` root, ignored system folders, path traversal, and symlinked ancestors.
+    static func validateFolderPath(
+        _ relativePath: String,
+        in vaultRoot: URL,
+        expectingArchived: Bool? = nil
+    ) throws -> URL {
+        let components = try validatedComponents(of: relativePath, allowBareArchiveRoot: false)
+        let first = components[0]
         if let expectingArchived {
             if expectingArchived {
                 guard first == "_archive", components.count >= 2 else {
@@ -342,6 +374,135 @@ enum FolderMover {
             renamedConflictCount: renamedConflictCount,
             restoredEntries: restoredEntries
         )
+    }
+
+    // MARK: - Note Move & Undo
+
+    static func isRegularFile(at url: URL) -> Bool {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let type = attrs[.type] as? FileAttributeType else {
+            return false
+        }
+        return type == .typeRegular
+    }
+
+    /// Validates a vault-relative Markdown note path (e.g. "Projects/Spec.md", "Loose.md", or "_archive/Spec.md").
+    static func validateNotePath(_ relativePath: String, in vaultRoot: URL) throws -> URL {
+        let components = try validatedComponents(of: relativePath, allowBareArchiveRoot: false)
+        guard let fileName = components.last,
+              URL(fileURLWithPath: fileName).pathExtension.lowercased() == "md" else {
+            throw FolderMoveError.invalidPath(relativePath)
+        }
+
+        let url = try validateRelativeComponents(components, inside: vaultRoot, allowSymlinkLeaf: false)
+        guard isRegularFile(at: url) else {
+            throw FolderMoveError.sourceNotRegularFile(relativePath)
+        }
+        return url
+    }
+
+    /// Validates a vault-relative destination folder for a note move.
+    /// Allows `""` (vault root), `"_archive"` (archive root), active folders, and `"_archive/..."` folders.
+    static func validateNoteDestinationFolder(_ relativeFolderPath: String, in vaultRoot: URL) throws -> URL {
+        let canonicalVault = canonicalVaultRoot(vaultRoot)
+        if relativeFolderPath.isEmpty {
+            return canonicalVault
+        }
+
+        let components = try validatedComponents(of: relativeFolderPath, allowBareArchiveRoot: true)
+        let dirURL = try validateRelativeComponents(components, inside: vaultRoot, allowSymlinkLeaf: false)
+        if itemExists(at: dirURL) && !isRealDirectory(at: dirURL) {
+            throw FolderMoveError.typeConflict(relativeFolderPath)
+        }
+        return dirURL
+    }
+
+    /// Moves a single Markdown note into `destinationFolder` inside `vaultRoot`.
+    /// Returns `nil` when the note is already in `destinationFolder` (no-op).
+    /// Never overwrites an existing file or broken symlink at the destination.
+    static func moveNote(
+        fromRelativePath sourceRelPath: String,
+        toFolder destinationFolder: String,
+        in vaultRoot: URL
+    ) throws -> NoteMoveResult? {
+        let canonicalVault = canonicalVaultRoot(vaultRoot)
+        let srcURL = try validateNotePath(sourceRelPath, in: vaultRoot)
+        let dstDirURL = try validateNoteDestinationFolder(destinationFolder, in: vaultRoot)
+
+        let srcParentPath = canonicalPath(of: srcURL.deletingLastPathComponent())
+        let dstDirPath = canonicalPath(of: dstDirURL)
+        if srcParentPath == dstDirPath {
+            return nil
+        }
+
+        let fm = FileManager.default
+        var ledger = FolderMoveLedger()
+        do {
+            if !itemExists(at: dstDirURL) {
+                try createMissingParents(of: dstDirURL, inside: canonicalVault, ledger: &ledger)
+                try fm.createDirectory(at: dstDirURL, withIntermediateDirectories: false)
+                ledger.createdDirectories.append(dstDirURL)
+            }
+
+            let desiredDst = dstDirURL.appendingPathComponent(srcURL.lastPathComponent)
+            let uniqueDst = uniqueURL(for: desiredDst, isDirectory: false)
+            _ = try validateExistingAncestors(of: uniqueDst, inside: vaultRoot, allowSymlinkLeaf: false)
+
+            try fm.moveItem(at: srcURL, to: uniqueDst)
+            if sourceRelPath.hasPrefix("_archive/") {
+                pruneEmptyArchiveDirectories(containingRelativePath: sourceRelPath, in: vaultRoot)
+            }
+
+            return NoteMoveResult(
+                fromRelativePath: sourceRelPath,
+                toRelativePath: relativeDisplayPath(of: uniqueDst, vaultRoot: canonicalVault),
+                wasRenamed: uniqueDst.lastPathComponent != srcURL.lastPathComponent,
+                createdDirectories: ledger.createdDirectories
+            )
+        } catch {
+            removeEmptyDirectories(ledger.createdDirectories.reversed())
+            throw error
+        }
+    }
+
+    /// Reverses a previous `moveNote` without overwriting any file created at the original path in the meantime.
+    static func undoNoteMove(
+        _ moveResult: NoteMoveResult,
+        in vaultRoot: URL
+    ) throws -> NoteMoveUndoResult {
+        let canonicalVault = canonicalVaultRoot(vaultRoot)
+        let currentURL = try validateNotePath(moveResult.toRelativePath, in: vaultRoot)
+        let originalFolder = (moveResult.fromRelativePath as NSString).deletingLastPathComponent
+        let originalDirURL = try validateNoteDestinationFolder(originalFolder, in: vaultRoot)
+
+        let fm = FileManager.default
+        var undoLedger = FolderMoveLedger()
+        do {
+            if !itemExists(at: originalDirURL) {
+                try createMissingParents(of: originalDirURL, inside: canonicalVault, ledger: &undoLedger)
+                try fm.createDirectory(at: originalDirURL, withIntermediateDirectories: false)
+                undoLedger.createdDirectories.append(originalDirURL)
+            }
+
+            let desiredDst = originalDirURL.appendingPathComponent((moveResult.fromRelativePath as NSString).lastPathComponent)
+            let safeDst = uniqueURL(for: desiredDst, isDirectory: false)
+            _ = try validateExistingAncestors(of: safeDst, inside: vaultRoot, allowSymlinkLeaf: false)
+
+            try fm.moveItem(at: currentURL, to: safeDst)
+            removeEmptyDirectories(moveResult.createdDirectories.reversed())
+
+            return NoteMoveUndoResult(
+                restoredRelativePath: relativeDisplayPath(of: safeDst, vaultRoot: canonicalVault),
+                wasRenamed: safeDst.lastPathComponent != desiredDst.lastPathComponent
+            )
+        } catch {
+            removeEmptyDirectories(undoLedger.createdDirectories.reversed())
+            throw error
+        }
+    }
+
+    private static func canonicalPath(of url: URL) -> String {
+        (try? url.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath) ?? url.standardizedFileURL.path
     }
 
     // MARK: - Internal Helpers

@@ -1,4 +1,21 @@
 import Foundation
+import CoreTransferable
+import UniformTypeIdentifiers
+
+struct NoteDragItem: Codable, Hashable, Sendable, Transferable {
+    let vaultPath: String
+    let noteID: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        CodableRepresentation(contentType: .json)
+    }
+}
+
+enum NoteDropDestination: Hashable, Sendable {
+    case folder(String)
+    case notesSection
+    case archiveSection
+}
 
 struct NoteItem: Identifiable, Hashable, Sendable {
     /// Vault-relative POSIX path, e.g. "Projects/Roadmap.md" or "_archive/Old Note.md"

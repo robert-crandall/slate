@@ -326,6 +326,9 @@ struct NoteListPaneView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .draggable(store.makeDragItem(for: note)) {
+            NoteDragPreview(title: note.title, isArchived: note.isArchived, palette: palette)
+        }
         .contextMenu {
             if note.isArchived {
                 Button {
