@@ -4,6 +4,71 @@ import AppKit
 @MainActor
 final class NotesAppDelegate: NSObject, NSApplicationDelegate {
     weak var store: VaultStore?
+    weak var mainWindow: NSWindow?
+    var openMainWindow: (() -> Void)?
+
+    var isMainWindowVisible: Bool {
+        guard let mainWindow else { return false }
+        return mainWindow.isVisible && !mainWindow.isMiniaturized
+    }
+
+    func registerMainWindowOpenerIfNeeded(_ opener: @escaping () -> Void) {
+        if openMainWindow == nil {
+            openMainWindow = opener
+        }
+    }
+
+    @discardableResult
+    func reopenMainWindow(
+        activating app: NSApplication = .shared,
+        fallbackOpener: (() -> Void)? = nil
+    ) -> Bool {
+        if let mainWindow, mainWindow.isMiniaturized {
+            mainWindow.deminiaturize(nil)
+            mainWindow.makeKeyAndOrderFront(nil)
+            app.activate()
+            return true
+        }
+        guard let opener = openMainWindow ?? fallbackOpener else {
+            return false
+        }
+        opener()
+        app.activate()
+        return true
+    }
+
+    func presentMainWindowAndRun(
+        activating app: NSApplication = .shared,
+        fallbackOpener: (() -> Void)? = nil,
+        action: () -> Void
+    ) {
+        if !isMainWindowVisible {
+            _ = reopenMainWindow(activating: app, fallbackOpener: fallbackOpener)
+        }
+        action()
+    }
+
+    func toggleOrOpenQuickSwitcher(
+        in store: VaultStore,
+        activating app: NSApplication = .shared,
+        fallbackOpener: (() -> Void)? = nil
+    ) {
+        if isMainWindowVisible {
+            store.showQuickSwitcher.toggle()
+        } else {
+            _ = reopenMainWindow(activating: app, fallbackOpener: fallbackOpener)
+            store.showQuickSwitcher = true
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard !isMainWindowVisible else { return true }
+        return !reopenMainWindow(activating: sender)
+    }
 
     private func confirmQuitDespiteSaveFailure(message: String) -> Bool {
         let alert = NSAlert()
@@ -55,6 +120,8 @@ final class NotesAppDelegate: NSObject, NSApplicationDelegate {
 
 @main
 struct NotesAppMain: App {
+    static let mainWindowID = "main"
+
     @NSApplicationDelegateAdaptor(NotesAppDelegate.self) private var appDelegate
     @State private var store: VaultStore
 
@@ -67,49 +134,13 @@ struct NotesAppMain: App {
     }
 
     var body: some Scene {
-        WindowGroup("Slate") {
-            ContentView(store: store)
-                .frame(minWidth: store.isThreePaneVisible ? 1108 : 960, minHeight: 640)
-                .onAppear {
-                    appDelegate.store = store
-                }
+        Window("Slate", id: Self.mainWindowID) {
+            MainWindowRootView(store: store, appDelegate: appDelegate)
         }
         .windowStyle(.titleBar)
         .defaultSize(width: 1280, height: 840)
         .commands {
-            CommandGroup(replacing: .newItem) {
-                Button("New Note in Inbox") {
-                    store.createNote(title: "Untitled Note", folder: "inbox")
-                }
-                .keyboardShortcut("n", modifiers: .command)
-
-                Button("Quick Switcher / Open Quickly…") {
-                    store.showQuickSwitcher.toggle()
-                }
-                .keyboardShortcut("k", modifiers: .command)
-
-                Button("Open Vault Folder…") {
-                    store.openVaultFolderPanel()
-                }
-                .keyboardShortcut("o", modifiers: .command)
-
-                Button("Open Quickly") {
-                    store.showQuickSwitcher.toggle()
-                }
-                .keyboardShortcut("o", modifiers: [.command, .shift])
-
-                Divider()
-
-                Button("Reload Vault") {
-                    store.reloadVault()
-                }
-                .keyboardShortcut("r", modifiers: .command)
-
-                Button("Sync Vault") {
-                    store.triggerSync()
-                }
-                .keyboardShortcut("s", modifiers: [.command, .shift])
-            }
+            SlateFileCommands(store: store, appDelegate: appDelegate)
 
             CommandMenu("Note") {
                 Button("Find in Note…") {
@@ -253,5 +284,109 @@ struct NotesAppMain: App {
             return URL(fileURLWithPath: args[vaultIdx + 1])
         }
         return VaultStore.defaultLiveVaultURL
+    }
+}
+
+private struct MainWindowRootView: View {
+    let store: VaultStore
+    let appDelegate: NotesAppDelegate
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        ContentView(store: store)
+            .frame(minWidth: store.isThreePaneVisible ? 1108 : 960, minHeight: 640)
+            .background(
+                MainWindowAccessor { window in
+                    appDelegate.mainWindow = window
+                }
+            )
+            .onAppear {
+                appDelegate.store = store
+                appDelegate.openMainWindow = {
+                    openWindow(id: NotesAppMain.mainWindowID)
+                }
+            }
+    }
+}
+
+private struct MainWindowAccessor: NSViewRepresentable {
+    let onWindowAttach: (NSWindow) -> Void
+
+    func makeNSView(context: Context) -> WindowObserverView {
+        let view = WindowObserverView()
+        view.onWindowAttach = onWindowAttach
+        return view
+    }
+
+    func updateNSView(_ nsView: WindowObserverView, context: Context) {
+        nsView.onWindowAttach = onWindowAttach
+    }
+
+    final class WindowObserverView: NSView {
+        var onWindowAttach: ((NSWindow) -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            onWindowAttach?(window)
+        }
+    }
+}
+
+private struct SlateFileCommands: Commands {
+    let store: VaultStore
+    let appDelegate: NotesAppDelegate
+    @Environment(\.openWindow) private var openWindow
+
+    private var openMain: () -> Void {
+        let open = openWindow
+        return { open(id: NotesAppMain.mainWindowID) }
+    }
+
+    var body: some Commands {
+        // Ensure Dock reopen works even if macOS launches Slate with the main window closed.
+        let opener = openMain
+        let delegate = appDelegate
+        let _ = Task { @MainActor in
+            delegate.registerMainWindowOpenerIfNeeded(opener)
+        }
+
+        CommandGroup(replacing: .newItem) {
+            Button("New Note in Inbox") {
+                appDelegate.presentMainWindowAndRun(fallbackOpener: opener) {
+                    store.createNote(title: "Untitled Note", folder: "inbox")
+                }
+            }
+            .keyboardShortcut("n", modifiers: .command)
+
+            Button("Quick Switcher / Open Quickly…") {
+                appDelegate.toggleOrOpenQuickSwitcher(in: store, fallbackOpener: opener)
+            }
+            .keyboardShortcut("k", modifiers: .command)
+
+            Button("Open Vault Folder…") {
+                appDelegate.presentMainWindowAndRun(fallbackOpener: opener) {
+                    store.openVaultFolderPanel()
+                }
+            }
+            .keyboardShortcut("o", modifiers: .command)
+
+            Button("Open Quickly") {
+                appDelegate.toggleOrOpenQuickSwitcher(in: store, fallbackOpener: opener)
+            }
+            .keyboardShortcut("o", modifiers: [.command, .shift])
+
+            Divider()
+
+            Button("Reload Vault") {
+                store.reloadVault()
+            }
+            .keyboardShortcut("r", modifiers: .command)
+
+            Button("Sync Vault") {
+                store.triggerSync()
+            }
+            .keyboardShortcut("s", modifiers: [.command, .shift])
+        }
     }
 }
