@@ -1136,10 +1136,10 @@ final class VaultStore {
         withFlushedEdits(
             inVaultRoot: vaultRoot,
             operationName: "undoing move for \"\(title)\"",
-            blockingFailedDraftsMatching: { $0 == result.toRelativePath }
+            blockingFailedDraftsMatching: { $0.caseInsensitiveCompare(result.toRelativePath) == .orderedSame }
         ) { [weak self] in
             guard let self else { return }
-            let currentlySelectedMovedNote = (self.selectedNoteID == result.toRelativePath)
+            let currentlySelectedMovedNote = self.selectedNoteID?.caseInsensitiveCompare(result.toRelativePath) == .orderedSame
             let movedToArchive = result.toRelativePath.hasPrefix("_archive/")
             let stillOnArchiveFallback = wasSelected
                 && !wasArchived
