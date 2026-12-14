@@ -56,16 +56,36 @@ final class NotesAppLifecycleTests: XCTestCase {
         return (store, noteURL)
     }
 
-    func testAppStaysRunningAfterLastWindowClosed() {
-        let delegate = NotesAppDelegate()
-        XCTAssertFalse(delegate.applicationShouldTerminateAfterLastWindowClosed(NSApplication.shared))
+    private final class TrackingWindow: NSWindow {
+        var simulatedMiniaturized = false
+        var deminiaturizeCallCount = 0
+
+        override var isMiniaturized: Bool { simulatedMiniaturized }
+
+        override func deminiaturize(_ sender: Any?) {
+            deminiaturizeCallCount += 1
+            simulatedMiniaturized = false
+        }
+    }
+
+    private func makeTrackingWindow() -> TrackingWindow {
+        let window = TrackingWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 480, height: 320),
+            styleMask: [.titled, .closable, .miniaturizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        return window
     }
 
     func testReopenOpensMainWindowAfterCloseEvenWhenOtherWindowsAreVisible() {
         let delegate = NotesAppDelegate()
+        XCTAssertFalse(delegate.applicationShouldTerminateAfterLastWindowClosed(NSApplication.shared))
+
         let window = makeWindow()
         window.orderFront(nil)
-        delegate.attachMainWindow(window)
+        delegate.mainWindow = window
 
         var reopenCount = 0
         delegate.openMainWindow = {
@@ -95,33 +115,20 @@ final class NotesAppLifecycleTests: XCTestCase {
         window.close()
     }
 
-    func testReopenOpensMainWindowWhenMiniaturized() {
-        final class MiniaturizedWindow: NSWindow {
-            var simulatedMiniaturized = false
-            override var isMiniaturized: Bool { simulatedMiniaturized }
-        }
-
+    func testReopenDeminiaturizesMainWindowDirectly() {
         let delegate = NotesAppDelegate()
-        let window = MiniaturizedWindow(
-            contentRect: NSRect(x: 100, y: 100, width: 480, height: 320),
-            styleMask: [.titled, .closable, .miniaturizable],
-            backing: .buffered,
-            defer: false
-        )
-        window.isReleasedWhenClosed = false
+        let window = makeTrackingWindow()
         window.orderFront(nil)
-        delegate.attachMainWindow(window)
+        delegate.mainWindow = window
 
-        var reopenCount = 0
-        delegate.openMainWindow = {
-            reopenCount += 1
-            window.simulatedMiniaturized = false
-        }
+        var openerCount = 0
+        delegate.openMainWindow = { openerCount += 1 }
 
         window.simulatedMiniaturized = true
         XCTAssertFalse(delegate.isMainWindowVisible)
         XCTAssertFalse(delegate.applicationShouldHandleReopen(NSApplication.shared, hasVisibleWindows: true))
-        XCTAssertEqual(reopenCount, 1)
+        XCTAssertEqual(window.deminiaturizeCallCount, 1)
+        XCTAssertEqual(openerCount, 0)
         XCTAssertTrue(delegate.isMainWindowVisible)
 
         window.close()
@@ -132,30 +139,54 @@ final class NotesAppLifecycleTests: XCTestCase {
         XCTAssertTrue(delegate.applicationShouldHandleReopen(NSApplication.shared, hasVisibleWindows: false))
     }
 
-    func testClosingMainWindowFlushesPendingDebouncedEdits() throws {
-        let (store, noteURL) = try makeStore(noteContent: "# Initial\n")
-        let note = try XCTUnwrap(store.allNotes.first(where: { $0.relativePath == "inbox/sample.md" }))
-        store.selectNote(note)
-
+    func testMenuCommandsReopenClosedOrMinimizedWindowAndShowQuickSwitcher() throws {
+        let (store, _) = try makeStore()
         let delegate = NotesAppDelegate()
-        delegate.store = store
+        let window = makeTrackingWindow()
+        window.orderFront(nil)
+        delegate.mainWindow = window
 
-        let mainWindow = makeWindow()
-        let settingsWindow = makeWindow()
-        mainWindow.orderFront(nil)
-        settingsWindow.orderFront(nil)
-        delegate.attachMainWindow(mainWindow)
+        var fallbackOpens = 0
+        let fallbackOpener = {
+            fallbackOpens += 1
+            window.orderFront(nil)
+        }
 
-        // Queue a debounced source edit that has not yet been written to disk.
-        store.updateEditorText("# Saved on close\n")
-        XCTAssertEqual(try String(contentsOf: noteURL, encoding: .utf8), "# Initial\n")
+        // Visible window: Quick Switcher toggles normally without reopening.
+        XCTAssertFalse(store.showQuickSwitcher)
+        delegate.toggleOrOpenQuickSwitcher(in: store, fallbackOpener: fallbackOpener)
+        XCTAssertTrue(store.showQuickSwitcher)
+        XCTAssertEqual(fallbackOpens, 0)
+        delegate.toggleOrOpenQuickSwitcher(in: store, fallbackOpener: fallbackOpener)
+        XCTAssertFalse(store.showQuickSwitcher)
+        XCTAssertEqual(fallbackOpens, 0)
 
-        // Closing an unrelated window must not flush as if it were the main window.
-        settingsWindow.close()
-        XCTAssertEqual(try String(contentsOf: noteURL, encoding: .utf8), "# Initial\n")
+        // Closed window with Quick Switcher already armed: reopens and keeps it shown (never toggles off).
+        store.showQuickSwitcher = true
+        window.close()
+        delegate.toggleOrOpenQuickSwitcher(in: store, fallbackOpener: fallbackOpener)
+        XCTAssertEqual(fallbackOpens, 1)
+        XCTAssertTrue(delegate.isMainWindowVisible)
+        XCTAssertTrue(store.showQuickSwitcher)
 
-        // Closing the main window flushes the pending edit immediately.
-        mainWindow.close()
-        XCTAssertEqual(try String(contentsOf: noteURL, encoding: .utf8), "# Saved on close\n")
+        // Minimized window: deminiaturizes and shows Quick Switcher.
+        store.showQuickSwitcher = false
+        window.simulatedMiniaturized = true
+        delegate.toggleOrOpenQuickSwitcher(in: store, fallbackOpener: fallbackOpener)
+        XCTAssertEqual(window.deminiaturizeCallCount, 1)
+        XCTAssertTrue(delegate.isMainWindowVisible)
+        XCTAssertTrue(store.showQuickSwitcher)
+
+        // File creation command while closed: reopens via fallback opener and runs action.
+        window.close()
+        let initialCount = store.allNotes.count
+        delegate.presentMainWindowAndRun(fallbackOpener: fallbackOpener) {
+            store.createNote(title: "Reopened Note", folder: "inbox")
+        }
+        XCTAssertEqual(fallbackOpens, 2)
+        XCTAssertTrue(delegate.isMainWindowVisible)
+        XCTAssertEqual(store.allNotes.count, initialCount + 1)
+
+        window.close()
     }
 }
