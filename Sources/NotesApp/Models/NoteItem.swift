@@ -6,8 +6,30 @@ struct NoteDragItem: Codable, Hashable, Sendable, Transferable {
     let vaultPath: String
     let noteID: String
 
+    private static let payloadPrefix = Data("slate-note-drag-v1:".utf8)
+
+    func encodedPayload() throws -> Data {
+        var data = Self.payloadPrefix
+        data.append(try JSONEncoder().encode(self))
+        return data
+    }
+
+    static func decodePayload(_ data: Data) throws -> NoteDragItem {
+        guard data.starts(with: payloadPrefix) else {
+            throw CocoaError(.coderReadCorrupt)
+        }
+        let jsonData = data.dropFirst(payloadPrefix.count)
+        return try JSONDecoder().decode(NoteDragItem.self, from: Data(jsonData))
+    }
+
     static var transferRepresentation: some TransferRepresentation {
-        CodableRepresentation(contentType: .json)
+        // Use `.data` rather than `.json`: on macOS SwiftUI, `.dropDestination(for:)`
+        // silently drops `public.json` payloads even after `isTargeted` fires.
+        DataRepresentation(contentType: .data) { item in
+            try item.encodedPayload()
+        } importing: { data in
+            try Self.decodePayload(data)
+        }
     }
 }
 
