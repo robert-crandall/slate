@@ -274,58 +274,55 @@ struct NoteListPaneView: View {
         let isDirty = store.gitStatus.dirtyPaths.contains(note.relativePath)
         let snippet = note.previewSnippet
 
-        return Button {
-            store.selectNote(note)
-        } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(note.title)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(palette.inkPrimary)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    if isDirty {
-                        Circle()
-                            .fill(palette.warning)
-                            .frame(width: 6, height: 6)
-                            .help("Modified in Git")
-                    }
-                }
-
-                if !snippet.isEmpty {
-                    Text(snippet)
-                        .font(.system(size: 12))
-                        .foregroundStyle(palette.inkSecondary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                }
-
-                HStack(spacing: 6) {
-                    Text(note.modifiedAt.formatted(date: .abbreviated, time: .omitted))
-                        .font(.system(size: 11))
-                        .foregroundStyle(palette.inkMuted)
-
-                    if shouldShowFolderSubtitle(for: note) {
-                        Text("·")
-                            .font(.system(size: 11))
-                            .foregroundStyle(palette.inkMuted)
-                        Text(note.displayFolder)
-                            .font(.system(size: 11))
-                            .foregroundStyle(palette.inkMuted)
-                            .lineLimit(1)
-                    }
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text(note.title)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(palette.inkPrimary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if isDirty {
+                    Circle()
+                        .fill(palette.warning)
+                        .frame(width: 6, height: 6)
+                        .help("Modified in Git")
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 9)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                selected ? palette.selectionBg : Color.clear,
-                in: RoundedRectangle(cornerRadius: Radius.control)
-            )
-            .contentShape(Rectangle())
+
+            if !snippet.isEmpty {
+                Text(snippet)
+                    .font(.system(size: 12))
+                    .foregroundStyle(palette.inkSecondary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+            }
+
+            HStack(spacing: 6) {
+                Text(note.modifiedAt.formatted(date: .abbreviated, time: .omitted))
+                    .font(.system(size: 11))
+                    .foregroundStyle(palette.inkMuted)
+
+                if shouldShowFolderSubtitle(for: note) {
+                    Text("·")
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.inkMuted)
+                    Text(note.displayFolder)
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.inkMuted)
+                        .lineLimit(1)
+                }
+            }
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            selected ? palette.selectionBg : Color.clear,
+            in: RoundedRectangle(cornerRadius: Radius.control)
+        )
+        .selectableNoteRow {
+            store.selectNote(note)
+        }
         .draggable(store.makeDragItem(for: note)) {
             NoteDragPreview(title: note.title, isArchived: note.isArchived, palette: palette)
         }

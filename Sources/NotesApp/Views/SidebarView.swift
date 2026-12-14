@@ -322,6 +322,7 @@ struct SidebarView: View {
 
         if let dropDestination {
             row
+                .contentShape(Rectangle())
                 .dropDestination(for: NoteDragItem.self) { items, _ in
                     store.handleNoteDrop(items, onto: dropDestination)
                 } isTargeted: { hovering in
@@ -373,47 +374,44 @@ struct SidebarView: View {
     private func noteRow(_ note: NoteItem, depth: Int, showFolder: Bool) -> some View {
         let selected = store.selectedNoteID == note.id
         let isDirty = store.gitStatus.dirtyPaths.contains(note.relativePath)
-        return Button {
-            store.selectNote(note)
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "doc.text")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(selected ? palette.accent : palette.inkMuted)
-                    .frame(width: 16)
+        return HStack(spacing: 8) {
+            Image(systemName: "doc.text")
+                .font(.system(size: 12.5))
+                .foregroundStyle(selected ? palette.accent : palette.inkMuted)
+                .frame(width: 16)
 
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(note.title)
-                        .font(.system(size: 13.5, weight: selected ? .medium : .regular))
-                        .foregroundStyle(palette.inkPrimary)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(note.title)
+                    .font(.system(size: 13.5, weight: selected ? .medium : .regular))
+                    .foregroundStyle(palette.inkPrimary)
+                    .lineLimit(1)
+                if showFolder {
+                    Text(note.displayFolder)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.inkMuted)
                         .lineLimit(1)
-                    if showFolder {
-                        Text(note.displayFolder)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(palette.inkMuted)
-                            .lineLimit(1)
-                    }
-                }
-
-                Spacer()
-
-                if isDirty {
-                    Circle()
-                        .fill(palette.warning)
-                        .frame(width: 6, height: 6)
-                        .help("Modified in Git")
                 }
             }
-            .padding(.leading, CGFloat(depth) * 14 + 10)
-            .padding(.trailing, 10)
-            .frame(minHeight: showFolder ? 44 : 36)
-            .background(
-                selected ? palette.selectionBg : Color.clear,
-                in: RoundedRectangle(cornerRadius: Radius.control)
-            )
-            .contentShape(Rectangle())
+
+            Spacer()
+
+            if isDirty {
+                Circle()
+                    .fill(palette.warning)
+                    .frame(width: 6, height: 6)
+                    .help("Modified in Git")
+            }
         }
-        .buttonStyle(.plain)
+        .padding(.leading, CGFloat(depth) * 14 + 10)
+        .padding(.trailing, 10)
+        .frame(minHeight: showFolder ? 44 : 36)
+        .background(
+            selected ? palette.selectionBg : Color.clear,
+            in: RoundedRectangle(cornerRadius: Radius.control)
+        )
+        .selectableNoteRow {
+            store.selectNote(note)
+        }
         .draggable(store.makeDragItem(for: note)) {
             NoteDragPreview(title: note.title, isArchived: note.isArchived, palette: palette)
         }
@@ -435,29 +433,26 @@ struct SidebarView: View {
     private func archivedNoteRow(_ note: NoteItem) -> some View {
         let selected = store.selectedNoteID == note.id
         return HStack(spacing: 8) {
-            Button {
-                store.selectNote(note)
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "archivebox")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(selected ? palette.warning : palette.inkMuted)
-                        .frame(width: 16)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(note.title)
-                            .font(.system(size: 13.5, weight: selected ? .medium : .regular))
-                            .foregroundStyle(palette.inkPrimary)
-                            .lineLimit(1)
-                        Text(note.displayFolder)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(palette.inkMuted)
-                            .lineLimit(1)
-                    }
-                    Spacer()
+            HStack(spacing: 8) {
+                Image(systemName: "archivebox")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(selected ? palette.warning : palette.inkMuted)
+                    .frame(width: 16)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(note.title)
+                        .font(.system(size: 13.5, weight: selected ? .medium : .regular))
+                        .foregroundStyle(palette.inkPrimary)
+                        .lineLimit(1)
+                    Text(note.displayFolder)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.inkMuted)
+                        .lineLimit(1)
                 }
-                .contentShape(Rectangle())
+                Spacer()
             }
-            .buttonStyle(.plain)
+            .selectableNoteRow {
+                store.selectNote(note)
+            }
 
             Button {
                 store.unarchiveNote(note)
@@ -477,6 +472,7 @@ struct SidebarView: View {
             selected ? palette.selectionBg : Color.clear,
             in: RoundedRectangle(cornerRadius: Radius.control)
         )
+        .contentShape(Rectangle())
         .draggable(store.makeDragItem(for: note)) {
             NoteDragPreview(title: note.title, isArchived: note.isArchived, palette: palette)
         }
@@ -761,6 +757,7 @@ private struct FolderTreeRow: View {
                     )
                 }
             }
+            .contentShape(Rectangle())
             .onHover { hovering in
                 isHoveringHeader = hovering
             }
@@ -786,38 +783,35 @@ private struct FolderTreeRow: View {
                     ForEach(folder.notes) { note in
                         let selected = store.selectedNoteID == note.id
                         let isDirty = store.gitStatus.dirtyPaths.contains(note.relativePath)
-                        Button {
-                            store.selectNote(note)
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: note.isArchived ? "archivebox" : "doc.text")
-                                    .font(.system(size: 12.5))
-                                    .foregroundStyle(selected ? (note.isArchived ? palette.warning : palette.accent) : palette.inkMuted)
-                                    .frame(width: 16)
+                        HStack(spacing: 8) {
+                            Image(systemName: note.isArchived ? "archivebox" : "doc.text")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(selected ? (note.isArchived ? palette.warning : palette.accent) : palette.inkMuted)
+                                .frame(width: 16)
 
-                                Text(note.title)
-                                    .font(.system(size: 13.5, weight: selected ? .medium : .regular))
-                                    .foregroundStyle(palette.inkPrimary)
-                                    .lineLimit(1)
+                            Text(note.title)
+                                .font(.system(size: 13.5, weight: selected ? .medium : .regular))
+                                .foregroundStyle(palette.inkPrimary)
+                                .lineLimit(1)
 
-                                Spacer()
+                            Spacer()
 
-                                if isDirty {
-                                    Circle()
-                                        .fill(palette.warning)
-                                        .frame(width: 6, height: 6)
-                                }
+                            if isDirty {
+                                Circle()
+                                    .fill(palette.warning)
+                                    .frame(width: 6, height: 6)
                             }
-                            .padding(.leading, CGFloat(depth + 1) * 14 + 14)
-                            .padding(.trailing, 10)
-                            .frame(height: 36)
-                            .background(
-                                selected ? palette.selectionBg : Color.clear,
-                                in: RoundedRectangle(cornerRadius: Radius.control)
-                            )
-                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .padding(.leading, CGFloat(depth + 1) * 14 + 14)
+                        .padding(.trailing, 10)
+                        .frame(height: 36)
+                        .background(
+                            selected ? palette.selectionBg : Color.clear,
+                            in: RoundedRectangle(cornerRadius: Radius.control)
+                        )
+                        .selectableNoteRow {
+                            store.selectNote(note)
+                        }
                         .draggable(store.makeDragItem(for: note)) {
                             NoteDragPreview(title: note.title, isArchived: note.isArchived, palette: palette)
                         }
@@ -871,5 +865,27 @@ struct NoteDragPreview: View {
             RoundedRectangle(cornerRadius: Radius.control)
                 .strokeBorder(palette.accent, lineWidth: 1.5)
         )
+    }
+}
+
+extension View {
+    /// Makes a draggable note row selectable via pointer click, keyboard navigation
+    /// (Tab + Space/Return), and VoiceOver without a `Button` wrapper competing with `.draggable`.
+    func selectableNoteRow(action: @escaping () -> Void) -> some View {
+        self
+            .contentShape(Rectangle())
+            .onTapGesture(perform: action)
+            .focusable(interactions: .activate)
+            .onKeyPress(.space) {
+                action()
+                return .handled
+            }
+            .onKeyPress(.return) {
+                action()
+                return .handled
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction(.default, action)
     }
 }
