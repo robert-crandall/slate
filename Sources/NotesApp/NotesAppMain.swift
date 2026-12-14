@@ -4,6 +4,58 @@ import AppKit
 @MainActor
 final class NotesAppDelegate: NSObject, NSApplicationDelegate {
     weak var store: VaultStore?
+    weak var mainWindow: NSWindow?
+    var openMainWindow: (() -> Void)?
+
+    var isMainWindowVisible: Bool {
+        guard let mainWindow else { return false }
+        return mainWindow.isVisible && !mainWindow.isMiniaturized
+    }
+
+    func attachMainWindow(_ window: NSWindow?) {
+        guard mainWindow !== window else { return }
+        NotificationCenter.default.removeObserver(
+            self,
+            name: NSWindow.willCloseNotification,
+            object: nil
+        )
+        mainWindow = window
+        guard let window else { return }
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleMainWindowWillClose(_:)),
+            name: NSWindow.willCloseNotification,
+            object: window
+        )
+    }
+
+    @objc private func handleMainWindowWillClose(_ notification: Notification) {
+        flushEditsForWindowClose()
+    }
+
+    func flushEditsForWindowClose() {
+        guard let store else { return }
+        if store.editorController.canFlush {
+            store.editorController.flushSave { _ in
+                _ = store.flushPendingSave()
+            }
+        } else {
+            _ = store.flushPendingSave()
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard !isMainWindowVisible, let openMainWindow else {
+            return true
+        }
+        openMainWindow()
+        sender.activate()
+        return false
+    }
 
     private func confirmQuitDespiteSaveFailure(message: String) -> Bool {
         let alert = NSAlert()
@@ -55,6 +107,8 @@ final class NotesAppDelegate: NSObject, NSApplicationDelegate {
 
 @main
 struct NotesAppMain: App {
+    static let mainWindowID = "main"
+
     @NSApplicationDelegateAdaptor(NotesAppDelegate.self) private var appDelegate
     @State private var store: VaultStore
 
@@ -67,173 +121,13 @@ struct NotesAppMain: App {
     }
 
     var body: some Scene {
-        WindowGroup("Slate") {
-            ContentView(store: store)
-                .frame(minWidth: store.isThreePaneVisible ? 1108 : 960, minHeight: 640)
-                .onAppear {
-                    appDelegate.store = store
-                }
+        Window("Slate", id: Self.mainWindowID) {
+            MainWindowRootView(store: store, appDelegate: appDelegate)
         }
         .windowStyle(.titleBar)
         .defaultSize(width: 1280, height: 840)
         .commands {
-            CommandGroup(replacing: .newItem) {
-                Button("New Note in Inbox") {
-                    store.createNote(title: "Untitled Note", folder: "inbox")
-                }
-                .keyboardShortcut("n", modifiers: .command)
-
-                Button("Quick Switcher / Open Quickly…") {
-                    store.showQuickSwitcher.toggle()
-                }
-                .keyboardShortcut("k", modifiers: .command)
-
-                Button("Open Vault Folder…") {
-                    store.openVaultFolderPanel()
-                }
-                .keyboardShortcut("o", modifiers: .command)
-
-                Button("Open Quickly") {
-                    store.showQuickSwitcher.toggle()
-                }
-                .keyboardShortcut("o", modifiers: [.command, .shift])
-
-                Divider()
-
-                Button("Reload Vault") {
-                    store.reloadVault()
-                }
-                .keyboardShortcut("r", modifiers: .command)
-
-                Button("Sync Vault") {
-                    store.triggerSync()
-                }
-                .keyboardShortcut("s", modifiers: [.command, .shift])
-            }
-
-            CommandMenu("Note") {
-                Button("Find in Note…") {
-                    store.editorController.openFind()
-                }
-                .keyboardShortcut("f", modifiers: .command)
-
-                Button("Rename Note…") {
-                    store.showRenamePrompt = true
-                }
-                .keyboardShortcut("r", modifiers: [.command, .shift])
-
-                Divider()
-
-                Button(store.selectedNote?.isArchived == true ? "Restore from Archive" : "Archive Note") {
-                    store.toggleArchiveForSelectedNote()
-                }
-                .keyboardShortcut("a", modifiers: [.command, .shift])
-
-                Button("Move to Trash", role: .destructive) {
-                    store.deleteSelectedNote()
-                }
-                .keyboardShortcut(.delete, modifiers: [.command, .shift])
-                .disabled(store.selectedNote == nil)
-
-                Divider()
-
-                let selectedFolder = store.isThreePaneVisible ? store.selectedFolderPath : nil
-                let isArchivedFolder = selectedFolder?.hasPrefix("_archive/") == true
-                Button(isArchivedFolder ? "Restore Folder" : "Archive Folder") {
-                    guard let folder = selectedFolder else { return }
-                    if isArchivedFolder {
-                        store.unarchiveFolder(folder)
-                    } else {
-                        store.archiveFolder(folder)
-                    }
-                }
-                .disabled(selectedFolder == nil)
-
-                Divider()
-
-                Button("Move Folder to Trash", role: .destructive) {
-                    guard let folder = selectedFolder else { return }
-                    store.deleteFolder(folder)
-                }
-                .disabled(selectedFolder == nil)
-
-                Divider()
-
-                Button("Toggle WYSIWYG / Raw Markdown") {
-                    store.toggleEditorSurfaceMode()
-                }
-                .keyboardShortcut("m", modifiers: [.command, .option])
-
-                Divider()
-
-                Button("Toggle Sidebar") {
-                    store.showSidebar.toggle()
-                }
-                .keyboardShortcut("0", modifiers: .command)
-
-                Button(store.isThreePaneVisible ? "Switch to 2-Pane View" : "Switch to 3-Pane View") {
-                    store.toggleThreePaneLayout()
-                }
-                .keyboardShortcut("3", modifiers: [.command, .control])
-
-                Button("Toggle Inspector") {
-                    store.showInspector.toggle()
-                    if store.showInspector && store.inspectorTab == .history {
-                        store.refreshSelectedNoteHistory()
-                    }
-                }
-                .keyboardShortcut("0", modifiers: [.command, .option])
-
-                Button("Show Git History") {
-                    store.inspectorTab = .history
-                    store.showInspector = true
-                    store.refreshSelectedNoteHistory()
-                }
-                .keyboardShortcut("h", modifiers: [.command, .shift])
-
-                Divider()
-
-                Button("Bigger Text") {
-                    store.editorZoom = min(1.5, store.editorZoom + 0.1)
-                }
-                .keyboardShortcut("+", modifiers: .command)
-
-                Button("Smaller Text") {
-                    store.editorZoom = max(0.8, store.editorZoom - 0.1)
-                }
-                .keyboardShortcut("-", modifiers: .command)
-
-                Button("Reset Text Size") {
-                    store.editorZoom = 1.0
-                }
-                .keyboardShortcut("0", modifiers: [.command, .control])
-            }
-
-            CommandMenu("Format") {
-                Button("Bold") { store.editorController.runFormatCommand("bold") }
-                    .keyboardShortcut("b", modifiers: .command)
-                Button("Italic") { store.editorController.runFormatCommand("italic") }
-                    .keyboardShortcut("i", modifiers: .command)
-                Button("Inline Code") { store.editorController.runFormatCommand("code") }
-                    .keyboardShortcut("e", modifiers: .command)
-                Divider()
-                Button("Heading 1") { store.editorController.runFormatCommand("h1") }
-                    .keyboardShortcut("1", modifiers: [.command, .option])
-                Button("Heading 2") { store.editorController.runFormatCommand("h2") }
-                    .keyboardShortcut("2", modifiers: [.command, .option])
-                Button("Heading 3") { store.editorController.runFormatCommand("h3") }
-                    .keyboardShortcut("3", modifiers: [.command, .option])
-                Divider()
-                Button("Bullet List") { store.editorController.runFormatCommand("bulletList") }
-                Button("Numbered List") { store.editorController.runFormatCommand("orderedList") }
-                Button("Checklist") { store.editorController.runFormatCommand("taskList") }
-                    .keyboardShortcut("l", modifiers: [.command, .shift])
-                Button("Blockquote") { store.editorController.runFormatCommand("blockquote") }
-                Button("Code Block") { store.editorController.runFormatCommand("codeBlock") }
-                Button("Insert Table") { store.editorController.runFormatCommand("table") }
-                Button("Note Alert") { store.editorController.runFormatCommand("callout-note") }
-                Button("Divider") { store.editorController.runFormatCommand("hr") }
-            }
+            SlateCommands(store: store, appDelegate: appDelegate)
         }
 
         Settings {
@@ -253,5 +147,238 @@ struct NotesAppMain: App {
             return URL(fileURLWithPath: args[vaultIdx + 1])
         }
         return VaultStore.defaultLiveVaultURL
+    }
+}
+
+private struct MainWindowRootView: View {
+    let store: VaultStore
+    let appDelegate: NotesAppDelegate
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        ContentView(store: store)
+            .frame(minWidth: store.isThreePaneVisible ? 1108 : 960, minHeight: 640)
+            .background(
+                MainWindowAccessor { window in
+                    appDelegate.attachMainWindow(window)
+                }
+            )
+            .onAppear {
+                appDelegate.store = store
+                appDelegate.openMainWindow = {
+                    openWindow(id: NotesAppMain.mainWindowID)
+                }
+            }
+    }
+}
+
+private struct MainWindowAccessor: NSViewRepresentable {
+    let onWindowAttach: (NSWindow) -> Void
+
+    func makeNSView(context: Context) -> WindowObserverView {
+        let view = WindowObserverView()
+        view.onWindowAttach = onWindowAttach
+        return view
+    }
+
+    func updateNSView(_ nsView: WindowObserverView, context: Context) {
+        nsView.onWindowAttach = onWindowAttach
+        nsView.reportWindowIfNeeded()
+    }
+
+    final class WindowObserverView: NSView {
+        var onWindowAttach: ((NSWindow) -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            reportWindowIfNeeded()
+        }
+
+        func reportWindowIfNeeded() {
+            guard let window else { return }
+            onWindowAttach?(window)
+        }
+    }
+}
+
+private struct SlateCommands: Commands {
+    let store: VaultStore
+    let appDelegate: NotesAppDelegate
+    @Environment(\.openWindow) private var openWindow
+
+    private func presentMainWindow() {
+        openWindow(id: NotesAppMain.mainWindowID)
+        NSApplication.shared.activate()
+    }
+
+    private func toggleOrOpenQuickSwitcher() {
+        if appDelegate.isMainWindowVisible {
+            store.showQuickSwitcher.toggle()
+        } else {
+            presentMainWindow()
+            store.showQuickSwitcher = true
+        }
+    }
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("New Note in Inbox") {
+                presentMainWindow()
+                store.createNote(title: "Untitled Note", folder: "inbox")
+            }
+            .keyboardShortcut("n", modifiers: .command)
+
+            Button("Quick Switcher / Open Quickly…") {
+                toggleOrOpenQuickSwitcher()
+            }
+            .keyboardShortcut("k", modifiers: .command)
+
+            Button("Open Vault Folder…") {
+                presentMainWindow()
+                store.openVaultFolderPanel()
+            }
+            .keyboardShortcut("o", modifiers: .command)
+
+            Button("Open Quickly") {
+                toggleOrOpenQuickSwitcher()
+            }
+            .keyboardShortcut("o", modifiers: [.command, .shift])
+
+            Divider()
+
+            Button("Reload Vault") {
+                store.reloadVault()
+            }
+            .keyboardShortcut("r", modifiers: .command)
+
+            Button("Sync Vault") {
+                store.triggerSync()
+            }
+            .keyboardShortcut("s", modifiers: [.command, .shift])
+        }
+
+        CommandMenu("Note") {
+            Button("Find in Note…") {
+                store.editorController.openFind()
+            }
+            .keyboardShortcut("f", modifiers: .command)
+
+            Button("Rename Note…") {
+                store.showRenamePrompt = true
+            }
+            .keyboardShortcut("r", modifiers: [.command, .shift])
+
+            Divider()
+
+            Button(store.selectedNote?.isArchived == true ? "Restore from Archive" : "Archive Note") {
+                store.toggleArchiveForSelectedNote()
+            }
+            .keyboardShortcut("a", modifiers: [.command, .shift])
+
+            Button("Move to Trash", role: .destructive) {
+                store.deleteSelectedNote()
+            }
+            .keyboardShortcut(.delete, modifiers: [.command, .shift])
+            .disabled(store.selectedNote == nil)
+
+            Divider()
+
+            let selectedFolder = store.isThreePaneVisible ? store.selectedFolderPath : nil
+            let isArchivedFolder = selectedFolder?.hasPrefix("_archive/") == true
+            Button(isArchivedFolder ? "Restore Folder" : "Archive Folder") {
+                guard let folder = selectedFolder else { return }
+                if isArchivedFolder {
+                    store.unarchiveFolder(folder)
+                } else {
+                    store.archiveFolder(folder)
+                }
+            }
+            .disabled(selectedFolder == nil)
+
+            Divider()
+
+            Button("Move Folder to Trash", role: .destructive) {
+                guard let folder = selectedFolder else { return }
+                store.deleteFolder(folder)
+            }
+            .disabled(selectedFolder == nil)
+
+            Divider()
+
+            Button("Toggle WYSIWYG / Raw Markdown") {
+                store.toggleEditorSurfaceMode()
+            }
+            .keyboardShortcut("m", modifiers: [.command, .option])
+
+            Divider()
+
+            Button("Toggle Sidebar") {
+                store.showSidebar.toggle()
+            }
+            .keyboardShortcut("0", modifiers: .command)
+
+            Button(store.isThreePaneVisible ? "Switch to 2-Pane View" : "Switch to 3-Pane View") {
+                store.toggleThreePaneLayout()
+            }
+            .keyboardShortcut("3", modifiers: [.command, .control])
+
+            Button("Toggle Inspector") {
+                store.showInspector.toggle()
+                if store.showInspector && store.inspectorTab == .history {
+                    store.refreshSelectedNoteHistory()
+                }
+            }
+            .keyboardShortcut("0", modifiers: [.command, .option])
+
+            Button("Show Git History") {
+                store.inspectorTab = .history
+                store.showInspector = true
+                store.refreshSelectedNoteHistory()
+            }
+            .keyboardShortcut("h", modifiers: [.command, .shift])
+
+            Divider()
+
+            Button("Bigger Text") {
+                store.editorZoom = min(1.5, store.editorZoom + 0.1)
+            }
+            .keyboardShortcut("+", modifiers: .command)
+
+            Button("Smaller Text") {
+                store.editorZoom = max(0.8, store.editorZoom - 0.1)
+            }
+            .keyboardShortcut("-", modifiers: .command)
+
+            Button("Reset Text Size") {
+                store.editorZoom = 1.0
+            }
+            .keyboardShortcut("0", modifiers: [.command, .control])
+        }
+
+        CommandMenu("Format") {
+            Button("Bold") { store.editorController.runFormatCommand("bold") }
+                .keyboardShortcut("b", modifiers: .command)
+            Button("Italic") { store.editorController.runFormatCommand("italic") }
+                .keyboardShortcut("i", modifiers: .command)
+            Button("Inline Code") { store.editorController.runFormatCommand("code") }
+                .keyboardShortcut("e", modifiers: .command)
+            Divider()
+            Button("Heading 1") { store.editorController.runFormatCommand("h1") }
+                .keyboardShortcut("1", modifiers: [.command, .option])
+            Button("Heading 2") { store.editorController.runFormatCommand("h2") }
+                .keyboardShortcut("2", modifiers: [.command, .option])
+            Button("Heading 3") { store.editorController.runFormatCommand("h3") }
+                .keyboardShortcut("3", modifiers: [.command, .option])
+            Divider()
+            Button("Bullet List") { store.editorController.runFormatCommand("bulletList") }
+            Button("Numbered List") { store.editorController.runFormatCommand("orderedList") }
+            Button("Checklist") { store.editorController.runFormatCommand("taskList") }
+                .keyboardShortcut("l", modifiers: [.command, .shift])
+            Button("Blockquote") { store.editorController.runFormatCommand("blockquote") }
+            Button("Code Block") { store.editorController.runFormatCommand("codeBlock") }
+            Button("Insert Table") { store.editorController.runFormatCommand("table") }
+            Button("Note Alert") { store.editorController.runFormatCommand("callout-note") }
+            Button("Divider") { store.editorController.runFormatCommand("hr") }
+        }
     }
 }
