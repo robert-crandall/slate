@@ -6,6 +6,10 @@ struct SidebarView: View {
 
     @State private var showingNewNotePopover = false
     @State private var newNoteTitle = ""
+    @State private var isNotesSectionDropTargeted = false
+    @State private var isArchiveSectionDropTargeted = false
+    @State private var isVaultRootDropTargeted = false
+    @State private var isArchiveRootDropTargeted = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -52,19 +56,25 @@ struct SidebarView: View {
                     section: .notes,
                     icon: store.useThreePaneLayout ? "tray.full" : "folder",
                     title: store.useThreePaneLayout ? "All Notes" : "Vault",
-                    count: store.activeNoteCount
+                    count: store.activeNoteCount,
+                    dropDestination: .notesSection,
+                    isDropTargeted: $isNotesSectionDropTargeted
                 )
                 sectionRow(
                     section: .recent,
                     icon: "clock",
                     title: "Recent",
-                    count: store.recentNotes.count
+                    count: store.recentNotes.count,
+                    dropDestination: nil,
+                    isDropTargeted: nil
                 )
                 sectionRow(
                     section: .archive,
                     icon: "archivebox",
                     title: "Archive",
-                    count: store.archivedNotes.count
+                    count: store.archivedNotes.count,
+                    dropDestination: .archiveSection,
+                    isDropTargeted: $isArchiveSectionDropTargeted
                 )
             }
             .padding(.horizontal, 8)
@@ -117,13 +127,11 @@ struct SidebarView: View {
                                 )
                             }
                             if !store.rootLooseNotes.isEmpty {
-                                Text("VAULT ROOT")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .tracking(0.6)
-                                    .foregroundStyle(palette.inkMuted)
-                                    .padding(.horizontal, 12)
-                                    .padding(.top, 14)
-                                    .padding(.bottom, 4)
+                                rootSectionHeader(
+                                    title: "VAULT ROOT",
+                                    destination: .folder(""),
+                                    isTargeted: $isVaultRootDropTargeted
+                                )
 
                                 ForEach(store.rootLooseNotes) { note in
                                     noteRow(note, depth: 0, showFolder: false)
@@ -153,13 +161,11 @@ struct SidebarView: View {
                                 }
                                 if !store.archivedLooseNotes.isEmpty {
                                     if !store.archivedRootFolders.isEmpty {
-                                        Text("ARCHIVE ROOT")
-                                            .font(.system(size: 11, weight: .semibold))
-                                            .tracking(0.6)
-                                            .foregroundStyle(palette.inkMuted)
-                                            .padding(.horizontal, 12)
-                                            .padding(.top, 14)
-                                            .padding(.bottom, 4)
+                                        rootSectionHeader(
+                                            title: "ARCHIVE ROOT",
+                                            destination: .folder("_archive"),
+                                            isTargeted: $isArchiveRootDropTargeted
+                                        )
                                     }
 
                                     ForEach(store.archivedLooseNotes) { note in
@@ -276,24 +282,33 @@ struct SidebarView: View {
         }
     }
 
-    private func sectionRow(section: SidebarSection, icon: String, title: String, count: Int) -> some View {
+    @ViewBuilder
+    private func sectionRow(
+        section: SidebarSection,
+        icon: String,
+        title: String,
+        count: Int,
+        dropDestination: NoteDropDestination?,
+        isDropTargeted: Binding<Bool>?
+    ) -> some View {
         let active: Bool = {
             if store.useThreePaneLayout && (section == .notes || section == .archive) {
                 return store.sidebarSection == section && store.selectedFolderPath == nil
             }
             return store.sidebarSection == section
         }()
-        return Button {
+        let targeted = isDropTargeted?.wrappedValue ?? false
+        let row = Button {
             store.sidebarSection = section
             store.selectedFolderPath = nil
         } label: {
             HStack(spacing: 9) {
                 Image(systemName: icon)
                     .font(.system(size: 13.5, weight: .regular))
-                    .foregroundStyle(active ? palette.accent : palette.inkMuted)
+                    .foregroundStyle((targeted || active) ? palette.accent : palette.inkMuted)
                     .frame(width: 18)
                 Text(title)
-                    .font(.system(size: 13.5, weight: active ? .semibold : .regular))
+                    .font(.system(size: 13.5, weight: (targeted || active) ? .semibold : .regular))
                     .foregroundStyle(palette.inkPrimary)
                 Spacer()
                 Text("\(count)")
@@ -303,12 +318,65 @@ struct SidebarView: View {
             .padding(.horizontal, 10)
             .frame(height: 36)
             .background(
-                active ? palette.selectionBg : Color.clear,
+                targeted ? palette.accentSoft : (active ? palette.selectionBg : Color.clear),
                 in: RoundedRectangle(cornerRadius: Radius.control)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: Radius.control)
+                    .strokeBorder(targeted ? palette.accent : Color.clear, lineWidth: 1.5)
             )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+
+        if let dropDestination, let isDropTargeted {
+            row
+                .dropDestination(for: NoteDragItem.self) { items, _ in
+                    store.handleNoteDrop(items, onto: dropDestination)
+                } isTargeted: { hovering in
+                    isDropTargeted.wrappedValue = hovering
+                }
+                .onDisappear {
+                    isDropTargeted.wrappedValue = false
+                }
+        } else {
+            row
+        }
+    }
+
+    private func rootSectionHeader(
+        title: String,
+        destination: NoteDropDestination,
+        isTargeted: Binding<Bool>
+    ) -> some View {
+        let targeted = isTargeted.wrappedValue
+        return Text(title)
+            .font(.system(size: 11, weight: .semibold))
+            .tracking(0.6)
+            .foregroundStyle(targeted ? palette.accent : palette.inkMuted)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                targeted ? palette.accentSoft : Color.clear,
+                in: RoundedRectangle(cornerRadius: Radius.chip)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: Radius.chip)
+                    .strokeBorder(targeted ? palette.accent : Color.clear, lineWidth: 1.5)
+            )
+            .padding(.horizontal, 2)
+            .padding(.top, 10)
+            .padding(.bottom, 2)
+            .contentShape(Rectangle())
+            .dropDestination(for: NoteDragItem.self) { items, _ in
+                store.handleNoteDrop(items, onto: destination)
+            } isTargeted: { hovering in
+                isTargeted.wrappedValue = hovering
+            }
+            .onDisappear {
+                isTargeted.wrappedValue = false
+            }
     }
 
     private func noteRow(_ note: NoteItem, depth: Int, showFolder: Bool) -> some View {
@@ -355,6 +423,9 @@ struct SidebarView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .draggable(store.makeDragItem(for: note)) {
+            NoteDragPreview(title: note.title, isArchived: note.isArchived, palette: palette)
+        }
         .contextMenu {
             Button {
                 store.archiveNote(note)
@@ -415,6 +486,9 @@ struct SidebarView: View {
             selected ? palette.selectionBg : Color.clear,
             in: RoundedRectangle(cornerRadius: Radius.control)
         )
+        .draggable(store.makeDragItem(for: note)) {
+            NoteDragPreview(title: note.title, isArchived: note.isArchived, palette: palette)
+        }
         .contextMenu {
             Button {
                 store.unarchiveNote(note)
@@ -543,6 +617,7 @@ private struct FolderTreeRow: View {
     let palette: Palette
 
     @State private var isHoveringHeader = false
+    @State private var isDropTargeted = false
 
     private var isExpanded: Bool {
         store.expandedFolders.contains(folder.id)
@@ -647,8 +722,12 @@ private struct FolderTreeRow: View {
                         trailingBadgeOrMenu
                     }
                     .background(
-                        isSelectedFolder ? palette.selectionBg : Color.clear,
+                        isDropTargeted ? palette.accentSoft : (isSelectedFolder ? palette.selectionBg : Color.clear),
                         in: RoundedRectangle(cornerRadius: Radius.control)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Radius.control)
+                            .strokeBorder(isDropTargeted ? palette.accent : Color.clear, lineWidth: 1.5)
                     )
                 } else {
                     HStack(spacing: 0) {
@@ -663,11 +742,11 @@ private struct FolderTreeRow: View {
 
                                 Image(systemName: isExpanded ? "folder.fill" : "folder")
                                     .font(.system(size: 13))
-                                    .foregroundStyle(folder.isArchived ? palette.warning : palette.inkSecondary)
+                                    .foregroundStyle(isDropTargeted ? palette.accent : (folder.isArchived ? palette.warning : palette.inkSecondary))
                                     .frame(width: 16)
 
                                 Text(folder.name)
-                                    .font(.system(size: 13.5, weight: .medium))
+                                    .font(.system(size: 13.5, weight: isDropTargeted ? .semibold : .medium))
                                     .foregroundStyle(palette.inkPrimary)
                                     .lineLimit(1)
 
@@ -681,10 +760,26 @@ private struct FolderTreeRow: View {
 
                         trailingBadgeOrMenu
                     }
+                    .background(
+                        isDropTargeted ? palette.accentSoft : Color.clear,
+                        in: RoundedRectangle(cornerRadius: Radius.control)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Radius.control)
+                            .strokeBorder(isDropTargeted ? palette.accent : Color.clear, lineWidth: 1.5)
+                    )
                 }
             }
             .onHover { hovering in
                 isHoveringHeader = hovering
+            }
+            .dropDestination(for: NoteDragItem.self) { items, _ in
+                store.handleNoteDrop(items, onto: .folder(folder.id))
+            } isTargeted: { hovering in
+                isDropTargeted = hovering
+            }
+            .onDisappear {
+                isDropTargeted = false
             }
             .contextMenu {
                 FolderActionsMenuContent(
@@ -735,6 +830,9 @@ private struct FolderTreeRow: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .draggable(store.makeDragItem(for: note)) {
+                            NoteDragPreview(title: note.title, isArchived: note.isArchived, palette: palette)
+                        }
                         .contextMenu {
                             if note.isArchived {
                                 Button {
@@ -760,5 +858,30 @@ private struct FolderTreeRow: View {
                 }
             }
         }
+    }
+}
+
+struct NoteDragPreview: View {
+    let title: String
+    let isArchived: Bool
+    let palette: Palette
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: isArchived ? "archivebox" : "doc.text")
+                .font(.system(size: 12))
+                .foregroundStyle(isArchived ? palette.warning : palette.accent)
+            Text(title)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(palette.inkPrimary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(palette.surface, in: RoundedRectangle(cornerRadius: Radius.control))
+        .overlay(
+            RoundedRectangle(cornerRadius: Radius.control)
+                .strokeBorder(palette.accent, lineWidth: 1.5)
+        )
     }
 }

@@ -330,4 +330,104 @@ final class FolderMoverTests: XCTestCase {
             )
         )
     }
+
+    func testMoveNoteBetweenFoldersVaultRootArchiveAndUndo() throws {
+        try writeFile("Projects/Alpha/Spec.md", content: "# Spec\n")
+
+        let move1 = try XCTUnwrap(
+            try FolderMover.moveNote(fromRelativePath: "Projects/Alpha/Spec.md", toFolder: "Work/Q1", in: vaultRoot)
+        )
+        XCTAssertEqual(move1.fromRelativePath, "Projects/Alpha/Spec.md")
+        XCTAssertEqual(move1.toRelativePath, "Work/Q1/Spec.md")
+        XCTAssertFalse(move1.wasRenamed)
+        XCTAssertFalse(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Projects/Alpha/Spec.md")))
+        XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Work/Q1/Spec.md")))
+
+        let undo1 = try FolderMover.undoNoteMove(move1, in: vaultRoot)
+        XCTAssertEqual(undo1.restoredRelativePath, "Projects/Alpha/Spec.md")
+        XCTAssertFalse(undo1.wasRenamed)
+        XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Projects/Alpha/Spec.md")))
+        XCTAssertFalse(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Work")))
+
+        let moveToRoot = try XCTUnwrap(
+            try FolderMover.moveNote(fromRelativePath: "Projects/Alpha/Spec.md", toFolder: "", in: vaultRoot)
+        )
+        XCTAssertEqual(moveToRoot.toRelativePath, "Spec.md")
+        XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Spec.md")))
+
+        let moveToArchive = try XCTUnwrap(
+            try FolderMover.moveNote(fromRelativePath: "Spec.md", toFolder: "_archive/Legacy", in: vaultRoot)
+        )
+        XCTAssertEqual(moveToArchive.toRelativePath, "_archive/Legacy/Spec.md")
+
+        let moveOutOfArchive = try XCTUnwrap(
+            try FolderMover.moveNote(fromRelativePath: "_archive/Legacy/Spec.md", toFolder: "Projects/Alpha", in: vaultRoot)
+        )
+        XCTAssertEqual(moveOutOfArchive.toRelativePath, "Projects/Alpha/Spec.md")
+        XCTAssertFalse(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("_archive/Legacy")))
+        XCTAssertFalse(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("_archive")))
+    }
+
+    func testMoveNoteCollisionNeverOverwritesAndUndoCollisionRenamesSafely() throws {
+        try writeFile("Inbox/Note.md", content: "# Inbox Note\n")
+        try writeFile("Work/Note.md", content: "# Existing Work Note\n")
+
+        let move = try XCTUnwrap(
+            try FolderMover.moveNote(fromRelativePath: "Inbox/Note.md", toFolder: "Work", in: vaultRoot)
+        )
+        XCTAssertEqual(move.toRelativePath, "Work/Note 2.md")
+        XCTAssertTrue(move.wasRenamed)
+        XCTAssertEqual(try String(contentsOf: vaultRoot.appendingPathComponent("Work/Note.md"), encoding: .utf8), "# Existing Work Note\n")
+        XCTAssertEqual(try String(contentsOf: vaultRoot.appendingPathComponent("Work/Note 2.md"), encoding: .utf8), "# Inbox Note\n")
+
+        try writeFile("Inbox/Note.md", content: "# Recreated Inbox Note\n")
+        let undo = try FolderMover.undoNoteMove(move, in: vaultRoot)
+        XCTAssertEqual(undo.restoredRelativePath, "Inbox/Note 2.md")
+        XCTAssertTrue(undo.wasRenamed)
+        XCTAssertEqual(try String(contentsOf: vaultRoot.appendingPathComponent("Inbox/Note.md"), encoding: .utf8), "# Recreated Inbox Note\n")
+        XCTAssertEqual(try String(contentsOf: vaultRoot.appendingPathComponent("Inbox/Note 2.md"), encoding: .utf8), "# Inbox Note\n")
+        XCTAssertFalse(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Work/Note 2.md")))
+    }
+
+    func testMoveNoteSameFolderIsNoOp() throws {
+        try writeFile("Projects/Spec.md", content: "# Spec\n")
+        try writeFile("RootNote.md", content: "# Root\n")
+
+        XCTAssertNil(try FolderMover.moveNote(fromRelativePath: "Projects/Spec.md", toFolder: "Projects", in: vaultRoot))
+        XCTAssertNil(try FolderMover.moveNote(fromRelativePath: "RootNote.md", toFolder: "", in: vaultRoot))
+        XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Projects/Spec.md")))
+        XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("RootNote.md")))
+    }
+
+    func testMoveNoteValidationRejectsTraversalSymlinksIgnoredAndNonMarkdown() throws {
+        try writeFile("Projects/Spec.md", content: "# Spec\n")
+        try writeFile("Projects/diagram.png", content: "png")
+        try writeFile("Work/BlockingFile", content: "not a dir")
+
+        let outsideDir = tempRoot.appendingPathComponent("outside")
+        try FileManager.default.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+        let outsideNote = outsideDir.appendingPathComponent("Secret.md")
+        try "# Secret\n".write(to: outsideNote, atomically: true, encoding: .utf8)
+
+        let symlinkFolder = vaultRoot.appendingPathComponent("SymlinkFolder")
+        try FileManager.default.createSymbolicLink(at: symlinkFolder, withDestinationURL: outsideDir)
+
+        let symlinkNote = vaultRoot.appendingPathComponent("Projects/Link.md")
+        try FileManager.default.createSymbolicLink(at: symlinkNote, withDestinationURL: outsideNote)
+
+        XCTAssertThrowsError(try FolderMover.moveNote(fromRelativePath: "../outside/Secret.md", toFolder: "Projects", in: vaultRoot))
+        XCTAssertThrowsError(try FolderMover.moveNote(fromRelativePath: "Projects/Spec.md", toFolder: "../outside", in: vaultRoot))
+        XCTAssertThrowsError(try FolderMover.moveNote(fromRelativePath: "Projects/Spec.md", toFolder: ".git", in: vaultRoot))
+        XCTAssertThrowsError(try FolderMover.moveNote(fromRelativePath: "Projects/Spec.md", toFolder: "_archive/.git", in: vaultRoot))
+        XCTAssertThrowsError(try FolderMover.moveNote(fromRelativePath: "Projects/diagram.png", toFolder: "Work", in: vaultRoot))
+        XCTAssertThrowsError(try FolderMover.moveNote(fromRelativePath: "Projects/Link.md", toFolder: "Work", in: vaultRoot)) { error in
+            XCTAssertEqual(error as? FolderMoveError, .unsafeSymlinkAncestor("Projects/Link.md"))
+        }
+        XCTAssertThrowsError(try FolderMover.moveNote(fromRelativePath: "Projects/Spec.md", toFolder: "SymlinkFolder", in: vaultRoot)) { error in
+            XCTAssertEqual(error as? FolderMoveError, .unsafeSymlinkAncestor("SymlinkFolder"))
+        }
+        XCTAssertThrowsError(try FolderMover.moveNote(fromRelativePath: "Projects/Spec.md", toFolder: "Work/BlockingFile", in: vaultRoot)) { error in
+            XCTAssertEqual(error as? FolderMoveError, .typeConflict("Work/BlockingFile"))
+        }
+    }
 }

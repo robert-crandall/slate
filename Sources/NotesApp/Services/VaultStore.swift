@@ -936,6 +936,244 @@ final class VaultStore {
         }
     }
 
+    // MARK: - Move Note (Drag-and-Drop with 1-click Undo)
+
+    var canonicalVaultPath: String {
+        vaultURL.standardizedFileURL.resolvingSymlinksInPath().path
+    }
+
+    func makeDragItem(for note: NoteItem) -> NoteDragItem {
+        NoteDragItem(vaultPath: canonicalVaultPath, noteID: note.id)
+    }
+
+    @discardableResult
+    func handleNoteDrop(_ items: [NoteDragItem], onto destination: NoteDropDestination) -> Bool {
+        let expectedVault = canonicalVaultPath
+        guard let item = items.first(where: { $0.vaultPath == expectedVault }),
+              let note = allNotes.first(where: { $0.id == item.noteID }) else {
+            return false
+        }
+
+        switch destination {
+        case .notesSection:
+            if note.isArchived {
+                unarchiveNote(note)
+                return true
+            }
+            guard !note.folderPath.isEmpty else { return false }
+            moveNote(note, toFolder: "")
+            return true
+
+        case .archiveSection:
+            if !note.isArchived {
+                archiveNote(note)
+                return true
+            }
+            guard note.folderPath != "_archive" else { return false }
+            moveNote(note, toFolder: "_archive")
+            return true
+
+        case .folder(let destinationFolder):
+            guard note.folderPath != destinationFolder else { return false }
+            moveNote(note, toFolder: destinationFolder)
+            return true
+        }
+    }
+
+    private static func displayLabel(forFolder destinationFolder: String) -> String {
+        if destinationFolder.isEmpty {
+            return "Vault Root"
+        }
+        if destinationFolder == "_archive" {
+            return "Archive"
+        }
+        if destinationFolder.hasPrefix("_archive/") {
+            let sub = String(destinationFolder.dropFirst("_archive/".count))
+            return "Archive / \(sub)"
+        }
+        return destinationFolder
+    }
+
+    func moveNote(_ note: NoteItem, toFolder destinationFolder: String) {
+        guard note.folderPath != destinationFolder else { return }
+        let vaultRoot = vaultURL
+
+        withFlushedEdits(
+            inVaultRoot: vaultRoot,
+            operationName: "moving \"\(note.title)\"",
+            blockingFailedDraftsMatching: { $0 == note.id }
+        ) { [weak self] in
+            self?.performNoteMove(note, toFolder: destinationFolder, inVaultRoot: vaultRoot)
+        }
+    }
+
+    private func performNoteMove(_ note: NoteItem, toFolder destinationFolder: String, inVaultRoot vaultRoot: URL) {
+        let prevSelectedID = selectedNoteID
+        let wasSelected = (prevSelectedID == note.id)
+        let prevSidebarSection = sidebarSection
+        let prevSelectedFolder = selectedFolderPath
+
+        do {
+            lastInternalWriteAt = Date()
+            guard let result = try FolderMover.moveNote(
+                fromRelativePath: note.relativePath,
+                toFolder: destinationFolder,
+                in: vaultRoot
+            ) else {
+                return
+            }
+            lastInternalWriteAt = Date()
+
+            reloadVault()
+
+            let movedNote = allNotes.first(where: { $0.id == result.toRelativePath })
+                ?? allNotes.first(where: { $0.id.caseInsensitiveCompare(result.toRelativePath) == .orderedSame })
+            let movedToArchive = result.toRelativePath.hasPrefix("_archive/")
+
+            if wasSelected {
+                if !note.isArchived && movedToArchive {
+                    selectFallbackNote(inArchivedContext: false)
+                } else if note.isArchived && !movedToArchive {
+                    sidebarSection = .notes
+                    if let movedNote {
+                        selectNote(movedNote)
+                    }
+                } else if let movedNote {
+                    selectNote(movedNote)
+                }
+                if useThreePaneLayout,
+                   prevSelectedFolder != nil,
+                   selectedFolderPath == nil,
+                   let movedNote,
+                   !movedNote.folderPath.isEmpty,
+                   movedNote.folderPath != "_archive",
+                   movedNote.isArchived == (sidebarSection == .archive) {
+                    selectedFolderPath = movedNote.folderPath
+                }
+            } else if let movedNote {
+                expandAncestors(of: movedNote)
+            }
+
+            let destLabel = Self.displayLabel(forFolder: destinationFolder)
+            let renamedTitle = URL(fileURLWithPath: result.toRelativePath)
+                .deletingPathExtension()
+                .lastPathComponent
+            let renamedSuffix = result.wasRenamed ? " (saved as \"\(renamedTitle)\")" : ""
+            showToast("Moved \"\(note.title)\" to \(destLabel)\(renamedSuffix)", undoLabel: "Undo") { [weak self] in
+                self?.undoNoteMove(
+                    result,
+                    title: note.title,
+                    inVaultRoot: vaultRoot,
+                    wasSelected: wasSelected,
+                    previousSidebarSection: prevSidebarSection,
+                    previousFolderPath: prevSelectedFolder
+                )
+            }
+        } catch {
+            let isRetryable: Bool
+            if let moveError = error as? FolderMoveError {
+                switch moveError {
+                case .invalidPath, .unsafeSymlinkAncestor, .archiveCaseConflict, .overlappingPaths:
+                    isRetryable = false
+                default:
+                    isRetryable = true
+                }
+            } else {
+                isRetryable = true
+            }
+            var retryAction: (@MainActor () -> Void)? = nil
+            if isRetryable {
+                retryAction = { [weak self] in
+                    guard let self,
+                          self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
+                    self.moveNote(note, toFolder: destinationFolder)
+                }
+            }
+            errorBanner = ErrorBanner(
+                summary: "Move failed for \"\(note.title)\"",
+                details: "MOVE \(note.relativePath) -> \(Self.displayLabel(forFolder: destinationFolder))\n\(error.localizedDescription)",
+                retryAction: retryAction
+            )
+        }
+    }
+
+    private func undoNoteMove(
+        _ result: NoteMoveResult,
+        title: String,
+        inVaultRoot vaultRoot: URL,
+        wasSelected: Bool,
+        previousSidebarSection: SidebarSection,
+        previousFolderPath: String?
+    ) {
+        guard vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else {
+            showToast("Switch back to \(vaultRoot.lastPathComponent) to undo.")
+            return
+        }
+
+        withFlushedEdits(
+            inVaultRoot: vaultRoot,
+            operationName: "undoing move for \"\(title)\"",
+            blockingFailedDraftsMatching: { $0 == result.toRelativePath }
+        ) { [weak self] in
+            guard let self else { return }
+            let currentlySelectedMovedNote = (self.selectedNoteID == result.toRelativePath)
+
+            do {
+                self.lastInternalWriteAt = Date()
+                let undoResult = try FolderMover.undoNoteMove(result, in: vaultRoot)
+                self.lastInternalWriteAt = Date()
+
+                self.reloadVault()
+
+                let restored = self.allNotes.first(where: { $0.id == undoResult.restoredRelativePath })
+                    ?? self.allNotes.first(where: { $0.id.caseInsensitiveCompare(undoResult.restoredRelativePath) == .orderedSame })
+
+                if wasSelected || currentlySelectedMovedNote {
+                    self.sidebarSection = previousSidebarSection
+                    if let previousFolderPath {
+                        let expectingArchived = previousFolderPath.hasPrefix("_archive/")
+                        if let indexed = self.resolveIndexedFolderPath(previousFolderPath, expectingArchived: expectingArchived) {
+                            self.selectedFolderPath = indexed
+                            self.expandFolderAncestors(of: indexed)
+                        }
+                    }
+                    if let restored {
+                        self.selectNote(restored)
+                    }
+                } else if let restored {
+                    self.expandAncestors(of: restored)
+                }
+
+                let renamedTitle = URL(fileURLWithPath: undoResult.restoredRelativePath)
+                    .deletingPathExtension()
+                    .lastPathComponent
+                let renamedSuffix = undoResult.wasRenamed ? " (saved as \"\(renamedTitle)\")" : ""
+                self.showToast("Undid move for \"\(title)\"\(renamedSuffix)")
+            } catch FolderMoveError.sourceNotRegularFile {
+                self.reloadVault()
+                self.showToast("Could not undo: \"\(title)\" was moved or deleted.")
+            } catch {
+                self.reloadVault()
+                self.errorBanner = ErrorBanner(
+                    summary: "Undo move failed for \"\(title)\"",
+                    details: error.localizedDescription,
+                    retryAction: { [weak self] in
+                        guard let self,
+                              self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
+                        self.undoNoteMove(
+                            result,
+                            title: title,
+                            inVaultRoot: vaultRoot,
+                            wasSelected: wasSelected,
+                            previousSidebarSection: previousSidebarSection,
+                            previousFolderPath: previousFolderPath
+                        )
+                    }
+                )
+            }
+        }
+    }
+
     // MARK: - First-Class Archive / Unarchive (with 1-click Undo)
 
     func toggleArchiveForSelectedNote() {
