@@ -205,7 +205,27 @@ final class NoteDragAndDropUITests: XCTestCase {
         XCTAssertThrowsError(try NoteDragItem.decodePayload(rawJSON))
     }
 
+    func testNoteDragItemTransferableRoundTripThroughNSItemProvider() async throws {
+        let item = NoteDragItem(vaultPath: "/tmp/vault", noteID: "Inbox/Spec.md")
+        let provider = NSItemProvider()
+        provider.register(item)
+
+        XCTAssertTrue(provider.registeredTypeIdentifiers.contains("public.data"))
+        XCTAssertFalse(provider.registeredTypeIdentifiers.contains("public.json"))
+
+        let loaded: NoteDragItem = try await withCheckedThrowingContinuation { continuation in
+            _ = provider.loadTransferable(type: NoteDragItem.self) { result in
+                continuation.resume(with: result)
+            }
+        }
+        XCTAssertEqual(loaded, item)
+    }
+
     func testThreePaneClickSelectsAndDragMovesNoteOntoFolderAndArchive() throws {
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["SLATE_RUN_LIVE_DND_TESTS"] == "1",
+            "Set SLATE_RUN_LIVE_DND_TESTS=1 to run live CoreDrag WindowServer smoke tests"
+        )
         try writeNote("Inbox/Alpha.md", content: "# Alpha\nFirst note\n")
         try writeNote("Inbox/Beta.md", content: "# Beta\nSecond note\n")
         try writeNote("Projects/Existing.md", content: "# Existing\n")
@@ -271,6 +291,10 @@ final class NoteDragAndDropUITests: XCTestCase {
     }
 
     func testTwoPaneSidebarClickSelectsAndDragMovesFolderNote() throws {
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["SLATE_RUN_LIVE_DND_TESTS"] == "1",
+            "Set SLATE_RUN_LIVE_DND_TESTS=1 to run live CoreDrag WindowServer smoke tests"
+        )
         try writeNote("Inbox/Alpha.md", content: "# Alpha\n")
         try writeNote("Projects/Existing.md", content: "# Existing\n")
 

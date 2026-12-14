@@ -409,12 +409,7 @@ struct SidebarView: View {
             selected ? palette.selectionBg : Color.clear,
             in: RoundedRectangle(cornerRadius: Radius.control)
         )
-        .contentShape(Rectangle())
-        .onTapGesture {
-            store.selectNote(note)
-        }
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction {
+        .selectableNoteRow {
             store.selectNote(note)
         }
         .draggable(store.makeDragItem(for: note)) {
@@ -455,12 +450,7 @@ struct SidebarView: View {
                 }
                 Spacer()
             }
-            .contentShape(Rectangle())
-            .onTapGesture {
-                store.selectNote(note)
-            }
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction {
+            .selectableNoteRow {
                 store.selectNote(note)
             }
 
@@ -819,12 +809,7 @@ private struct FolderTreeRow: View {
                             selected ? palette.selectionBg : Color.clear,
                             in: RoundedRectangle(cornerRadius: Radius.control)
                         )
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            store.selectNote(note)
-                        }
-                        .accessibilityAddTraits(.isButton)
-                        .accessibilityAction {
+                        .selectableNoteRow {
                             store.selectNote(note)
                         }
                         .draggable(store.makeDragItem(for: note)) {
@@ -880,5 +865,27 @@ struct NoteDragPreview: View {
             RoundedRectangle(cornerRadius: Radius.control)
                 .strokeBorder(palette.accent, lineWidth: 1.5)
         )
+    }
+}
+
+extension View {
+    /// Makes a draggable note row selectable via pointer click, keyboard navigation
+    /// (Tab + Space/Return), and VoiceOver without a `Button` wrapper competing with `.draggable`.
+    func selectableNoteRow(action: @escaping () -> Void) -> some View {
+        self
+            .contentShape(Rectangle())
+            .onTapGesture(perform: action)
+            .focusable(interactions: .activate)
+            .onKeyPress(.space) {
+                action()
+                return .handled
+            }
+            .onKeyPress(.return) {
+                action()
+                return .handled
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction(.default, action)
     }
 }

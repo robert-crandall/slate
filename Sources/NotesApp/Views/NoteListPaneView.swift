@@ -320,12 +320,7 @@ struct NoteListPaneView: View {
             selected ? palette.selectionBg : Color.clear,
             in: RoundedRectangle(cornerRadius: Radius.control)
         )
-        .contentShape(Rectangle())
-        .onTapGesture {
-            store.selectNote(note)
-        }
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction {
+        .selectableNoteRow {
             store.selectNote(note)
         }
         .draggable(store.makeDragItem(for: note)) {
