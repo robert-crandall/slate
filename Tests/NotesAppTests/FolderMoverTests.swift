@@ -430,4 +430,22 @@ final class FolderMoverTests: XCTestCase {
             XCTAssertEqual(error as? FolderMoveError, .typeConflict("Work/BlockingFile"))
         }
     }
+
+    func testUndoNoteMovePreservesPreExistingEmptyArchiveFolder() throws {
+        try writeFile("Projects/Spec.md", content: "# Spec\n")
+        let preExistingArchiveDir = vaultRoot.appendingPathComponent("_archive/ExistingEmpty")
+        try FileManager.default.createDirectory(at: preExistingArchiveDir, withIntermediateDirectories: true)
+
+        let moved = try XCTUnwrap(FolderMover.moveNote(
+            fromRelativePath: "Projects/Spec.md",
+            toFolder: "_archive/ExistingEmpty",
+            in: vaultRoot
+        ))
+        XCTAssertTrue(moved.createdDirectories.isEmpty)
+
+        _ = try FolderMover.undoNoteMove(moved, in: vaultRoot)
+
+        XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Projects/Spec.md")))
+        XCTAssertTrue(FolderMover.isRealDirectory(at: preExistingArchiveDir))
+    }
 }

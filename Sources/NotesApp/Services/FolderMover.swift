@@ -75,13 +75,10 @@ enum FolderMover {
         ignoredTopLevel.contains { $0.caseInsensitiveCompare(name) == .orderedSame }
     }
 
-    /// Validates a vault-relative folder path (e.g. "Projects/Alpha" or "_archive/Projects/Alpha").
-    /// Rejects vault root, `_archive` root, ignored system folders, path traversal, and symlinked ancestors.
-    static func validateFolderPath(
-        _ relativePath: String,
-        in vaultRoot: URL,
-        expectingArchived: Bool? = nil
-    ) throws -> URL {
+    private static func validatedComponents(
+        of relativePath: String,
+        allowBareArchiveRoot: Bool
+    ) throws -> [String] {
         guard !relativePath.isEmpty,
               !relativePath.hasPrefix("/"),
               !relativePath.hasSuffix("/") else {
@@ -98,9 +95,29 @@ enum FolderMover {
         if isIgnoredTopLevel(first) {
             throw FolderMoveError.invalidPath(relativePath)
         }
-        if relativePath.lowercased() == "_archive" {
-            throw FolderMoveError.invalidPath(relativePath)
+        if first.lowercased() == "_archive" {
+            guard first == "_archive" else {
+                throw FolderMoveError.invalidPath(relativePath)
+            }
+            if !allowBareArchiveRoot && components.count < 2 {
+                throw FolderMoveError.invalidPath(relativePath)
+            }
+            if components.dropFirst().contains(where: { isIgnoredTopLevel($0) }) {
+                throw FolderMoveError.invalidPath(relativePath)
+            }
         }
+        return components
+    }
+
+    /// Validates a vault-relative folder path (e.g. "Projects/Alpha" or "_archive/Projects/Alpha").
+    /// Rejects vault root, `_archive` root, ignored system folders, path traversal, and symlinked ancestors.
+    static func validateFolderPath(
+        _ relativePath: String,
+        in vaultRoot: URL,
+        expectingArchived: Bool? = nil
+    ) throws -> URL {
+        let components = try validatedComponents(of: relativePath, allowBareArchiveRoot: false)
+        let first = components[0]
         if let expectingArchived {
             if expectingArchived {
                 guard first == "_archive", components.count >= 2 else {
@@ -371,31 +388,7 @@ enum FolderMover {
 
     /// Validates a vault-relative Markdown note path (e.g. "Projects/Spec.md", "Loose.md", or "_archive/Spec.md").
     static func validateNotePath(_ relativePath: String, in vaultRoot: URL) throws -> URL {
-        guard !relativePath.isEmpty,
-              !relativePath.hasPrefix("/"),
-              !relativePath.hasSuffix("/") else {
-            throw FolderMoveError.invalidPath(relativePath)
-        }
-
-        let components = relativePath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        guard !components.isEmpty,
-              components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
-            throw FolderMoveError.invalidPath(relativePath)
-        }
-
-        let first = components[0]
-        if isIgnoredTopLevel(first) {
-            throw FolderMoveError.invalidPath(relativePath)
-        }
-        if first.lowercased() == "_archive" {
-            guard first == "_archive", components.count >= 2 else {
-                throw FolderMoveError.invalidPath(relativePath)
-            }
-            if components.dropFirst().contains(where: { isIgnoredTopLevel($0) }) {
-                throw FolderMoveError.invalidPath(relativePath)
-            }
-        }
-
+        let components = try validatedComponents(of: relativePath, allowBareArchiveRoot: false)
         guard let fileName = components.last,
               URL(fileURLWithPath: fileName).pathExtension.lowercased() == "md" else {
             throw FolderMoveError.invalidPath(relativePath)
@@ -416,30 +409,7 @@ enum FolderMover {
             return canonicalVault
         }
 
-        guard !relativeFolderPath.hasPrefix("/"),
-              !relativeFolderPath.hasSuffix("/") else {
-            throw FolderMoveError.invalidPath(relativeFolderPath)
-        }
-
-        let components = relativeFolderPath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        guard !components.isEmpty,
-              components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
-            throw FolderMoveError.invalidPath(relativeFolderPath)
-        }
-
-        let first = components[0]
-        if isIgnoredTopLevel(first) {
-            throw FolderMoveError.invalidPath(relativeFolderPath)
-        }
-        if first.lowercased() == "_archive" {
-            guard first == "_archive" else {
-                throw FolderMoveError.invalidPath(relativeFolderPath)
-            }
-            if components.dropFirst().contains(where: { isIgnoredTopLevel($0) }) {
-                throw FolderMoveError.invalidPath(relativeFolderPath)
-            }
-        }
-
+        let components = try validatedComponents(of: relativeFolderPath, allowBareArchiveRoot: true)
         let dirURL = try validateRelativeComponents(components, inside: vaultRoot, allowSymlinkLeaf: false)
         if itemExists(at: dirURL) && !isRealDirectory(at: dirURL) {
             throw FolderMoveError.typeConflict(relativeFolderPath)
@@ -520,9 +490,6 @@ enum FolderMover {
 
             try fm.moveItem(at: currentURL, to: safeDst)
             removeEmptyDirectories(moveResult.createdDirectories.reversed())
-            if moveResult.toRelativePath.hasPrefix("_archive/") {
-                pruneEmptyArchiveDirectories(containingRelativePath: moveResult.toRelativePath, in: vaultRoot)
-            }
 
             return NoteMoveUndoResult(
                 restoredRelativePath: relativeDisplayPath(of: safeDst, vaultRoot: canonicalVault),

@@ -153,8 +153,9 @@ final class VaultStoreNoteMoveTests: XCTestCase {
         XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("_archive/Projects/Plan.md")))
         XCTAssertEqual(store.selectedNoteID, "Inbox/Stay.md")
 
-        // Archived note dropped on Notes section -> restores to original folder & selects it.
+        // Archived note dropped on Notes section -> restores to original folder & follows selection.
         let archivedPlan = try XCTUnwrap(store.allNotes.first(where: { $0.id == "_archive/Projects/Plan.md" }))
+        store.selectNote(archivedPlan)
         XCTAssertTrue(store.handleNoteDrop([store.makeDragItem(for: archivedPlan)], onto: .notesSection))
         XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Projects/Plan.md")))
         XCTAssertEqual(store.selectedNoteID, "Projects/Plan.md")
@@ -231,5 +232,60 @@ final class VaultStoreNoteMoveTests: XCTestCase {
         XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Inbox/Spec.md")))
         XCTAssertNotNil(safeStore.errorBanner)
         XCTAssertNil(safeStore.errorBanner?.retryAction)
+    }
+
+    func testMovePreservesParentFolderFilterAndUndoRestoresAllNotesView() throws {
+        try writeNote("Projects/A/Spec.md", content: "# Spec\n")
+        try writeNote("Projects/B/Other.md", content: "# Other\n")
+
+        let store = makeStore()
+        store.useThreePaneLayout = true
+        store.sidebarSection = .notes
+        store.selectedFolderPath = "Projects"
+        let spec = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Projects/A/Spec.md" }))
+        store.selectNote(spec)
+
+        XCTAssertTrue(store.handleNoteDrop([store.makeDragItem(for: spec)], onto: .folder("Projects/B")))
+        XCTAssertEqual(store.selectedNoteID, "Projects/B/Spec.md")
+        XCTAssertEqual(store.selectedFolderPath, "Projects")
+
+        // Also verify moving from unfiltered All Notes (selectedFolderPath == nil) and undoing restores nil.
+        store.selectedFolderPath = nil
+        let movedSpec = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Projects/B/Spec.md" }))
+        XCTAssertTrue(store.handleNoteDrop([store.makeDragItem(for: movedSpec)], onto: .folder("Projects/A")))
+        store.selectedFolderPath = "Projects/A"
+        let undo = try XCTUnwrap(store.toast?.undoAction)
+        undo()
+
+        XCTAssertEqual(store.selectedNoteID, "Projects/B/Spec.md")
+        XCTAssertNil(store.selectedFolderPath)
+    }
+
+    func testSectionDropsSwitchSectionAndEnforceArchiveSymlinkSafety() throws {
+        try writeNote("_archive/Inbox/Old.md", content: "# Old\n")
+        let store = makeStore()
+        store.useThreePaneLayout = true
+        store.sidebarSection = .archive
+        let archived = try XCTUnwrap(store.allNotes.first(where: { $0.id == "_archive/Inbox/Old.md" }))
+        store.selectNote(archived)
+
+        XCTAssertTrue(store.handleNoteDrop([store.makeDragItem(for: archived)], onto: .notesSection))
+        XCTAssertEqual(store.sidebarSection, .notes)
+        XCTAssertEqual(store.selectedNoteID, "Inbox/Old.md")
+
+        // Replace _archive with a symlink pointing outside the vault; dropping onto Archive must fail safely.
+        let outsideDir = tempRoot.appendingPathComponent("outside-archive")
+        try FileManager.default.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+        let archiveURL = vaultRoot.appendingPathComponent("_archive")
+        if FolderMover.itemExists(at: archiveURL) {
+            try FileManager.default.removeItem(at: archiveURL)
+        }
+        try FileManager.default.createSymbolicLink(at: archiveURL, withDestinationURL: outsideDir)
+
+        let restored = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Inbox/Old.md" }))
+        XCTAssertTrue(store.handleNoteDrop([store.makeDragItem(for: restored)], onto: .archiveSection))
+        XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Inbox/Old.md")))
+        XCTAssertNotNil(store.errorBanner)
+        XCTAssertNil(store.errorBanner?.retryAction)
     }
 }

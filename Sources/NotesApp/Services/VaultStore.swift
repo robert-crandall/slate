@@ -957,7 +957,15 @@ final class VaultStore {
         switch destination {
         case .notesSection:
             if note.isArchived {
-                unarchiveNote(note)
+                let restoredFolder: String
+                if note.folderPath == "_archive" {
+                    restoredFolder = ""
+                } else if note.folderPath.hasPrefix("_archive/") {
+                    restoredFolder = String(note.folderPath.dropFirst("_archive/".count))
+                } else {
+                    restoredFolder = ""
+                }
+                moveNote(note, toFolder: restoredFolder)
                 return true
             }
             guard !note.folderPath.isEmpty else { return false }
@@ -966,7 +974,8 @@ final class VaultStore {
 
         case .archiveSection:
             if !note.isArchived {
-                archiveNote(note)
+                let archivedFolder = note.folderPath.isEmpty ? "_archive" : "_archive/\(note.folderPath)"
+                moveNote(note, toFolder: archivedFolder)
                 return true
             }
             guard note.folderPath != "_archive" else { return false }
@@ -1023,12 +1032,15 @@ final class VaultStore {
                 return
             }
             lastInternalWriteAt = Date()
+            let movedToArchive = result.toRelativePath.hasPrefix("_archive/")
+            if wasSelected && !(!note.isArchived && movedToArchive) {
+                selectedNoteID = result.toRelativePath
+            }
 
             reloadVault()
 
             let movedNote = allNotes.first(where: { $0.id == result.toRelativePath })
                 ?? allNotes.first(where: { $0.id.caseInsensitiveCompare(result.toRelativePath) == .orderedSame })
-            let movedToArchive = result.toRelativePath.hasPrefix("_archive/")
 
             if wasSelected {
                 if !note.isArchived && movedToArchive {
@@ -1065,6 +1077,7 @@ final class VaultStore {
                     title: note.title,
                     inVaultRoot: vaultRoot,
                     wasSelected: wasSelected,
+                    wasArchived: note.isArchived,
                     previousSidebarSection: prevSidebarSection,
                     previousFolderPath: prevSelectedFolder
                 )
@@ -1073,7 +1086,7 @@ final class VaultStore {
             let isRetryable: Bool
             if let moveError = error as? FolderMoveError {
                 switch moveError {
-                case .invalidPath, .unsafeSymlinkAncestor, .archiveCaseConflict, .overlappingPaths:
+                case .invalidPath, .unsafeSymlinkAncestor, .archiveCaseConflict, .overlappingPaths, .sourceNotRegularFile:
                     isRetryable = false
                 default:
                     isRetryable = true
@@ -1102,6 +1115,7 @@ final class VaultStore {
         title: String,
         inVaultRoot vaultRoot: URL,
         wasSelected: Bool,
+        wasArchived: Bool,
         previousSidebarSection: SidebarSection,
         previousFolderPath: String?
     ) {
@@ -1117,18 +1131,24 @@ final class VaultStore {
         ) { [weak self] in
             guard let self else { return }
             let currentlySelectedMovedNote = (self.selectedNoteID == result.toRelativePath)
+            let movedToArchive = result.toRelativePath.hasPrefix("_archive/")
+            let shouldRestoreSelection = currentlySelectedMovedNote || (wasSelected && !wasArchived && movedToArchive)
 
             do {
                 self.lastInternalWriteAt = Date()
                 let undoResult = try FolderMover.undoNoteMove(result, in: vaultRoot)
                 self.lastInternalWriteAt = Date()
 
+                if shouldRestoreSelection {
+                    self.selectedNoteID = undoResult.restoredRelativePath
+                }
+
                 self.reloadVault()
 
                 let restored = self.allNotes.first(where: { $0.id == undoResult.restoredRelativePath })
                     ?? self.allNotes.first(where: { $0.id.caseInsensitiveCompare(undoResult.restoredRelativePath) == .orderedSame })
 
-                if wasSelected || currentlySelectedMovedNote {
+                if shouldRestoreSelection {
                     self.sidebarSection = previousSidebarSection
                     if let previousFolderPath {
                         let expectingArchived = previousFolderPath.hasPrefix("_archive/")
@@ -1136,6 +1156,8 @@ final class VaultStore {
                             self.selectedFolderPath = indexed
                             self.expandFolderAncestors(of: indexed)
                         }
+                    } else {
+                        self.selectedFolderPath = nil
                     }
                     if let restored {
                         self.selectNote(restored)
@@ -1165,6 +1187,7 @@ final class VaultStore {
                             title: title,
                             inVaultRoot: vaultRoot,
                             wasSelected: wasSelected,
+                            wasArchived: wasArchived,
                             previousSidebarSection: previousSidebarSection,
                             previousFolderPath: previousFolderPath
                         )
