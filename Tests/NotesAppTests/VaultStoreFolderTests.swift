@@ -593,7 +593,7 @@ final class VaultStoreFolderTests: XCTestCase {
         try FileManager.default.createDirectory(at: vaultRoot.appendingPathComponent("Assets"), withIntermediateDirectories: true)
         try Data("png".utf8).write(to: vaultRoot.appendingPathComponent("Assets/pic.png"))
         try FileManager.default.createDirectory(at: vaultRoot.appendingPathComponent("Projects/_archive"), withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: vaultRoot.appendingPathComponent("_archive"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: vaultRoot.appendingPathComponent("_Archive/Empty"), withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: vaultRoot.appendingPathComponent(".hidden"), withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: vaultRoot.appendingPathComponent("Projects/.secret"), withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: vaultRoot.appendingPathComponent("Pkg.bundle"), withIntermediateDirectories: true)
@@ -650,12 +650,15 @@ final class VaultStoreFolderTests: XCTestCase {
         store.createFolder(named: "existing.md", inside: "Projects")
         XCTAssertNotNil(store.errorBanner)
 
-        // Archived, missing, or symlinked parents are rejected.
-        for badParent in ["_archive/Old", "DoesNotExist", "LinkedParent"] {
+        // Archived, hidden, missing, or symlinked parents are rejected.
+        try writeNote("Projects/.drafts/Note.md", content: "# Draft\n")
+        store.reloadVault()
+        for badParent in ["_archive/Old", "Projects/.drafts", "DoesNotExist", "LinkedParent"] {
             store.errorBanner = nil
             store.createFolder(named: "Child", inside: badParent)
             XCTAssertNotNil(store.errorBanner, "Expected error for parent: \(badParent)")
         }
+        XCTAssertFalse(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Projects/.drafts/Child")))
         XCTAssertFalse(FolderMover.itemExists(at: outside.appendingPathComponent("Child")))
     }
 }

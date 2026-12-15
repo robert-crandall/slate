@@ -302,7 +302,7 @@ final class VaultStore {
                     }
                 } else if let dirValues = try? fileURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey]),
                           dirValues.isDirectory == true {
-                    if rel.lowercased() != "_archive",
+                    if firstComponent.lowercased() != "_archive",
                        dirValues.isSymbolicLink != true,
                        dirValues.isPackage != true,
                        !components.contains(where: { $0.hasPrefix(".") || FolderMover.isIgnoredTopLevel($0) }) {
@@ -1479,6 +1479,15 @@ final class VaultStore {
             errorBanner = ErrorBanner(
                 summary: "Invalid folder name \"\(name)\"",
                 details: "Folder names must be a single non-hidden name without path separators.",
+                retryAction: nil
+            )
+            return
+        }
+
+        if parentFolderID.split(separator: "/").contains(where: { $0.hasPrefix(".") }) {
+            errorBanner = ErrorBanner(
+                summary: "Could not create folder \"\(name)\"",
+                details: "Creating subfolders inside hidden folder \"\(parentFolderID)\" is not supported.",
                 retryAction: nil
             )
             return

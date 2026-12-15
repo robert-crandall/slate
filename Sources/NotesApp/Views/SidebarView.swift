@@ -580,13 +580,15 @@ struct FolderActionsMenuContent: View {
                 Label("Restore Folder", systemImage: "arrow.uturn.backward")
             }
         } else {
-            Button {
-                store.promptNewFolder(inside: folderID)
-            } label: {
-                Label("New Folder…", systemImage: "folder.badge.plus")
-            }
+            if !folderID.split(separator: "/").contains(where: { $0.hasPrefix(".") }) {
+                Button {
+                    store.promptNewFolder(inside: folderID)
+                } label: {
+                    Label("New Folder…", systemImage: "folder.badge.plus")
+                }
 
-            Divider()
+                Divider()
+            }
 
             Button {
                 store.archiveFolder(folderID)
