@@ -544,4 +544,118 @@ final class VaultStoreFolderTests: XCTestCase {
         XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Inbox/DeleteMe.md")))
         XCTAssertEqual(store.selectedNoteID, "Inbox/DeleteMe.md")
     }
+
+    func testCreateFolderFlushesEditsIndexesEmptyFolderAndAcceptsDroppedNotes() throws {
+        try writeNote("Projects/Alpha/Spec.md", content: "# Spec\n")
+        try writeNote("Inbox/Draft.md", content: "# Draft\n")
+
+        let store = makeStore()
+        store.useThreePaneLayout = true
+        store.selectedFolderPath = "Projects/Alpha"
+        let spec = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Projects/Alpha/Spec.md" }))
+        store.selectNote(spec)
+        store.updateEditorText("# Spec\nUnsaved edit before mkdir\n")
+
+        store.createFolder(named: "  Research  ", inside: "Projects/Alpha")
+
+        // Pending edit flushed and empty subfolder created + indexed + selected in 3-pane mode.
+        XCTAssertEqual(
+            try String(contentsOf: vaultRoot.appendingPathComponent("Projects/Alpha/Spec.md"), encoding: .utf8),
+            "# Spec\nUnsaved edit before mkdir\n"
+        )
+        XCTAssertTrue(FolderMover.isRealDirectory(at: vaultRoot.appendingPathComponent("Projects/Alpha/Research")))
+        XCTAssertEqual(store.selectedNoteID, "Projects/Alpha/Spec.md")
+        XCTAssertEqual(store.selectedFolderPath, "Projects/Alpha/Research")
+        XCTAssertTrue(store.expandedFolders.contains("Projects"))
+        XCTAssertTrue(store.expandedFolders.contains("Projects/Alpha"))
+        XCTAssertNil(store.errorBanner)
+
+        // Empty subfolder survives reloadVault and can accept a dropped note.
+        store.reloadVault()
+        XCTAssertEqual(store.selectedFolderPath, "Projects/Alpha/Research")
+        let draft = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Inbox/Draft.md" }))
+        XCTAssertTrue(store.handleNoteDrop([store.makeDragItem(for: draft)], onto: .folder("Projects/Alpha/Research")))
+        XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Projects/Alpha/Research/Draft.md")))
+
+        // In 2-pane mode, creating a subfolder expands its parent without changing selectedFolderPath.
+        store.useThreePaneLayout = false
+        store.selectedFolderPath = nil
+        store.expandedFolders = []
+        store.createFolder(named: "Notes", inside: "Projects/Alpha/Research")
+        XCTAssertTrue(FolderMover.isRealDirectory(at: vaultRoot.appendingPathComponent("Projects/Alpha/Research/Notes")))
+        XCTAssertTrue(store.expandedFolders.contains("Projects/Alpha/Research"))
+        XCTAssertNil(store.selectedFolderPath)
+    }
+
+    func testEmptyActiveDirectoryIndexingExcludesHiddenSymlinksPackagesAndBareArchive() throws {
+        try writeNote("Projects/Note.md", content: "# Note\n")
+        try FileManager.default.createDirectory(at: vaultRoot.appendingPathComponent("EmptyTop"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: vaultRoot.appendingPathComponent("Assets"), withIntermediateDirectories: true)
+        try Data("png".utf8).write(to: vaultRoot.appendingPathComponent("Assets/pic.png"))
+        try FileManager.default.createDirectory(at: vaultRoot.appendingPathComponent("Projects/_archive"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: vaultRoot.appendingPathComponent("_archive"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: vaultRoot.appendingPathComponent(".hidden"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: vaultRoot.appendingPathComponent("Projects/.secret"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: vaultRoot.appendingPathComponent("Pkg.bundle"), withIntermediateDirectories: true)
+        let outside = tempRoot.appendingPathComponent("outside-dir")
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: vaultRoot.appendingPathComponent("LinkedDir"),
+            withDestinationURL: outside
+        )
+
+        let store = makeStore()
+        let rootIDs = store.rootFolders.map(\.id)
+        XCTAssertEqual(rootIDs, ["Assets", "EmptyTop", "Projects"])
+        let projects = try XCTUnwrap(store.rootFolders.first(where: { $0.id == "Projects" }))
+        XCTAssertEqual(projects.subfolders.map(\.id), ["Projects/_archive"])
+    }
+
+    func testCreateFolderValidatesNamesCollisionsPackagesAndParents() throws {
+        try writeNote("Projects/Existing.md", content: "# Existing\n")
+        try FileManager.default.createDirectory(at: vaultRoot.appendingPathComponent("Projects/Sub"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: vaultRoot.appendingPathComponent("_archive/Old"), withIntermediateDirectories: true)
+        let outside = tempRoot.appendingPathComponent("outside-parent")
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: vaultRoot.appendingPathComponent("LinkedParent"),
+            withDestinationURL: outside
+        )
+
+        let store = makeStore()
+
+        // Blank name is a silent no-op.
+        store.createFolder(named: "   ", inside: "Projects")
+        XCTAssertNil(store.errorBanner)
+
+        // Invalid single-component names set errorBanner and create nothing.
+        for badName in [".", "..", ".hidden", "a/b", "a\\b", ".git"] {
+            store.errorBanner = nil
+            store.createFolder(named: badName, inside: "Projects")
+            XCTAssertNotNil(store.errorBanner, "Expected error for invalid name: \(badName)")
+        }
+
+        // macOS package-like name is rejected and not left behind on disk.
+        store.errorBanner = nil
+        store.createFolder(named: "Trip.bundle", inside: "Projects")
+        XCTAssertNotNil(store.errorBanner)
+        XCTAssertFalse(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Projects/Trip.bundle")))
+
+        // Case-insensitive collision with existing directory or file is rejected.
+        store.errorBanner = nil
+        store.createFolder(named: "sub", inside: "Projects")
+        XCTAssertNotNil(store.errorBanner)
+
+        store.errorBanner = nil
+        store.createFolder(named: "existing.md", inside: "Projects")
+        XCTAssertNotNil(store.errorBanner)
+
+        // Archived, missing, or symlinked parents are rejected.
+        for badParent in ["_archive/Old", "DoesNotExist", "LinkedParent"] {
+            store.errorBanner = nil
+            store.createFolder(named: "Child", inside: badParent)
+            XCTAssertNotNil(store.errorBanner, "Expected error for parent: \(badParent)")
+        }
+        XCTAssertFalse(FolderMover.itemExists(at: outside.appendingPathComponent("Child")))
+    }
 }

@@ -581,6 +581,14 @@ struct FolderActionsMenuContent: View {
             }
         } else {
             Button {
+                store.promptNewFolder(inside: folderID)
+            } label: {
+                Label("New Folder…", systemImage: "folder.badge.plus")
+            }
+
+            Divider()
+
+            Button {
                 store.archiveFolder(folderID)
             } label: {
                 Label("Archive Folder", systemImage: "archivebox")

@@ -59,6 +59,7 @@ final class VaultStore {
     var inspectorTab: InspectorTab = .info
     var showQuickSwitcher: Bool = false
     var showRenamePrompt: Bool = false
+    var newFolderParentPath: String? = nil
     var themeStyle: AppThemeStyle = .quietStudio {
         didSet { defaults.set(themeStyle.rawValue, forKey: "notesapp.themeStyle") }
     }
@@ -261,6 +262,7 @@ final class VaultStore {
         let fm = FileManager.default
 
         var loaded: [NoteItem] = []
+        var activeDirectories: [String] = []
         var archivedDirectories: [String] = []
 
         if let enumerator = fm.enumerator(
@@ -298,6 +300,15 @@ final class VaultStore {
                         archivedDirectories.append(rel)
                         continue
                     }
+                } else if let dirValues = try? fileURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey]),
+                          dirValues.isDirectory == true {
+                    if rel.lowercased() != "_archive",
+                       dirValues.isSymbolicLink != true,
+                       dirValues.isPackage != true,
+                       !components.contains(where: { $0.hasPrefix(".") || FolderMover.isIgnoredTopLevel($0) }) {
+                        activeDirectories.append(rel)
+                    }
+                    continue
                 }
 
                 guard fileURL.pathExtension.lowercased() == "md" else { continue }
@@ -338,7 +349,10 @@ final class VaultStore {
                 .prefix(40)
         )
 
-        buildFolderTree(archivedDirectories: archivedDirectories)
+        buildFolderTree(
+            activeDirectories: activeDirectories,
+            archivedDirectories: archivedDirectories
+        )
 
         if let folder = selectedFolderPath, !folder.isEmpty {
             let expectingArchived = folder.hasPrefix("_archive/")
@@ -372,8 +386,15 @@ final class VaultStore {
         }
     }
 
-    private func buildFolderTree(archivedDirectories: [String] = []) {
-        let activeTree = Self.buildTree(from: allNotes.filter { !$0.isArchived }, leadingPrefix: nil)
+    private func buildFolderTree(
+        activeDirectories: [String] = [],
+        archivedDirectories: [String] = []
+    ) {
+        let activeTree = Self.buildTree(
+            from: allNotes.filter { !$0.isArchived },
+            leadingPrefix: nil,
+            extraFolderPaths: activeDirectories
+        )
         rootFolders = activeTree.folders
         rootLooseNotes = activeTree.looseNotes
 
@@ -1438,7 +1459,104 @@ final class VaultStore {
         }
     }
 
-    // MARK: - Folder Archive, Restore & Move to Trash (with 1-click Undo)
+    // MARK: - Folder Creation, Archive, Restore & Move to Trash (with 1-click Undo)
+
+    func promptNewFolder(inside parentFolderID: String) {
+        newFolderParentPath = parentFolderID
+    }
+
+    func createFolder(named rawName: String, inside parentFolderID: String) {
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+
+        if name == "." ||
+           name == ".." ||
+           name.hasPrefix(".") ||
+           name.contains("/") ||
+           name.contains("\\") ||
+           name.contains("\0") ||
+           FolderMover.isIgnoredTopLevel(name) {
+            errorBanner = ErrorBanner(
+                summary: "Invalid folder name \"\(name)\"",
+                details: "Folder names must be a single non-hidden name without path separators.",
+                retryAction: nil
+            )
+            return
+        }
+
+        let vaultRoot = vaultURL
+        withFlushedEdits(
+            inVaultRoot: vaultRoot,
+            operationName: "creating folder \"\(name)\""
+        ) { [weak self] in
+            guard let self else { return }
+            let parentURL: URL
+            do {
+                parentURL = try FolderMover.validateFolderPath(parentFolderID, in: vaultRoot, expectingArchived: false)
+            } catch {
+                self.errorBanner = ErrorBanner(
+                    summary: "Could not create folder \"\(name)\"",
+                    details: error.localizedDescription,
+                    retryAction: nil
+                )
+                return
+            }
+
+            guard FolderMover.isRealDirectory(at: parentURL) else {
+                self.reloadVault()
+                self.errorBanner = ErrorBanner(
+                    summary: "Could not create folder \"\(name)\"",
+                    details: "Parent folder does not exist on disk: \(parentFolderID)",
+                    retryAction: nil
+                )
+                return
+            }
+
+            do {
+                let existingEntries = try FileManager.default.contentsOfDirectory(atPath: parentURL.path)
+                if let conflict = existingEntries.first(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
+                    self.errorBanner = ErrorBanner(
+                        summary: "Folder \"\(name)\" already exists",
+                        details: "CREATE \(parentFolderID)/\(name)\nAn item named \"\(conflict)\" already exists in \(parentFolderID)/.",
+                        retryAction: nil
+                    )
+                    return
+                }
+
+                let childURL = parentURL.appendingPathComponent(name, isDirectory: true)
+                self.lastInternalWriteAt = Date()
+                try FileManager.default.createDirectory(at: childURL, withIntermediateDirectories: false)
+                if (try? childURL.resourceValues(forKeys: [.isPackageKey]).isPackage) == true {
+                    try? FileManager.default.removeItem(at: childURL)
+                    self.lastInternalWriteAt = Date()
+                    self.errorBanner = ErrorBanner(
+                        summary: "Invalid folder name \"\(name)\"",
+                        details: "macOS treats \"\(name)\" as a package bundle, so Slate cannot show it as a folder.",
+                        retryAction: nil
+                    )
+                    return
+                }
+                self.lastInternalWriteAt = Date()
+
+                let childRelativePath = "\(parentFolderID)/\(name)"
+                self.reloadVault()
+
+                let indexedChildPath = self.resolveIndexedFolderPath(childRelativePath, expectingArchived: false) ?? childRelativePath
+                self.expandFolderAncestors(of: parentFolderID)
+                if self.useThreePaneLayout {
+                    self.sidebarSection = .notes
+                    self.selectedFolderPath = indexedChildPath
+                }
+                self.showToast("Created folder \"\(name)\"")
+            } catch {
+                self.errorBanner = ErrorBanner(
+                    summary: "Could not create folder \"\(name)\"",
+                    details: "CREATE \(parentFolderID)/\(name)\n\(error.localizedDescription)",
+                    retryAction: nil
+                )
+            }
+        }
+    }
 
     private static func folderContains(_ folderID: String, path: String) -> Bool {
         path == folderID || path.hasPrefix(folderID + "/")
