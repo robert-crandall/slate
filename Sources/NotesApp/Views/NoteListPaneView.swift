@@ -88,6 +88,10 @@ struct NoteListPaneView: View {
         return note.folderPath != selectedFolder
     }
 
+    private var isFilterBarVisible: Bool {
+        showFilterField || !store.noteListFilterText.isEmpty
+    }
+
     var body: some View {
         let notes = filteredNotes
 
@@ -95,7 +99,7 @@ struct NoteListPaneView: View {
             paneHeader(count: notes.count)
             Rectangle().fill(palette.hairline).frame(height: 1)
 
-            if showFilterField {
+            if isFilterBarVisible {
                 filterBar
                 Rectangle().fill(palette.hairline).frame(height: 1)
             }
@@ -148,16 +152,20 @@ struct NoteListPaneView: View {
             Spacer(minLength: 4)
 
             Button {
-                showFilterField.toggle()
-                if !showFilterField { store.noteListFilterText = "" }
+                if isFilterBarVisible {
+                    showFilterField = false
+                    store.noteListFilterText = ""
+                } else {
+                    showFilterField = true
+                }
             } label: {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 12.5))
-                    .foregroundStyle(showFilterField ? palette.accent : palette.inkSecondary)
+                    .foregroundStyle(isFilterBarVisible ? palette.accent : palette.inkSecondary)
                     .frame(width: 26, height: 26)
                     .background(
                         RoundedRectangle(cornerRadius: 6)
-                            .fill(showFilterField ? palette.accentSoft : Color.clear)
+                            .fill(isFilterBarVisible ? palette.accentSoft : Color.clear)
                     )
             }
             .buttonStyle(.plain)

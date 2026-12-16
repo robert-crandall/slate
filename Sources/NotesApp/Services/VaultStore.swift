@@ -2120,6 +2120,7 @@ final class VaultStore {
             self.failedSaveDrafts.removeAll()
             self.selectedNoteID = nil
             self.selectedFolderPath = nil
+            self.noteListFilterText = ""
             self.reloadVault()
             self.startWatchingVault()
             self.showToast("Opened \(url.lastPathComponent)")
