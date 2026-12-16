@@ -348,4 +348,116 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertNotNil(store.errorBanner)
         XCTAssertFalse(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("DoesNotExist")))
     }
+
+    func testCreateNoteInFolderCollisionNumberingAndDanglingSymlink() throws {
+        try writeNote("Projects/Spec.md", content: "# Original\n")
+        try writeNote("Projects/Spec 2.md", content: "# Second\n")
+        let danglingLink = vaultRoot.appendingPathComponent("Projects/Spec 3.md")
+        try FileManager.default.createSymbolicLink(
+            at: danglingLink,
+            withDestinationURL: tempRoot.appendingPathComponent("missing-target.md")
+        )
+
+        let store = makeStore()
+        store.createNote(title: "Spec", inExistingFolder: "Projects")
+
+        XCTAssertEqual(store.selectedNoteID, "Projects/Spec 4.md")
+        XCTAssertEqual(
+            try String(contentsOf: vaultRoot.appendingPathComponent("Projects/Spec.md"), encoding: .utf8),
+            "# Original\n"
+        )
+        XCTAssertEqual(
+            try String(contentsOf: vaultRoot.appendingPathComponent("Projects/Spec 2.md"), encoding: .utf8),
+            "# Second\n"
+        )
+        XCTAssertTrue(FolderMover.isSymbolicLink(at: danglingLink))
+        XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Projects/Spec 4.md")))
+    }
+
+    func testDuplicateFolderUndoRefusesWhenChildAddedOrEdited() throws {
+        try writeNote("Projects/A.md", content: "# A\n")
+        let store = makeStore()
+
+        store.duplicateFolder("Projects")
+        XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Projects Copy/A.md")))
+        let undoAction = try XCTUnwrap(store.toast?.undoAction)
+
+        // Adding a new file inside the duplicated folder must prevent Undo from trashing it.
+        try writeNote("Projects Copy/NewWork.md", content: "# Keep me\n")
+        undoAction()
+
+        XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Projects Copy/NewWork.md")))
+        XCTAssertTrue(store.toast?.text.contains("modified or replaced") == true)
+    }
+
+    func testRenameUndoRefusesExternallyReplacedItemAndAllowsOwnSave() throws {
+        try writeNote("Projects/Draft.md", content: "# Draft\n")
+        let store = makeStore()
+        let draft = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Projects/Draft.md" }))
+        store.selectNote(draft)
+
+        store.renameNote(draft, to: "Final")
+        XCTAssertEqual(store.selectedNoteID, "Projects/Final.md")
+        let undoAction = try XCTUnwrap(store.toast?.undoAction)
+
+        // Slate's own atomic save updates the file inode; Undo must still work.
+        store.editorText = "# Final edited in Slate\n"
+        XCTAssertTrue(store.flushPendingSave())
+        undoAction()
+        XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Projects/Draft.md")))
+        XCTAssertFalse(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Projects/Final.md")))
+
+        // Now rename again and replace the file externally; Undo must refuse to rename the replacement.
+        let restored = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Projects/Draft.md" }))
+        store.renameNote(restored, to: "Replaced")
+        let secondUndo = try XCTUnwrap(store.toast?.undoAction)
+
+        let replacedURL = vaultRoot.appendingPathComponent("Projects/Replaced.md")
+        try FileManager.default.removeItem(at: replacedURL)
+        try "# External Replacement\n".write(to: replacedURL, atomically: true, encoding: .utf8)
+
+        secondUndo()
+        XCTAssertTrue(FolderMover.itemExists(at: replacedURL))
+        XCTAssertFalse(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Projects/Draft.md")))
+        XCTAssertTrue(store.toast?.text.contains("replaced") == true)
+    }
+
+    func testPromptRenameTargetsSurviveSelectionChangeAndIgnoreVaultSwitch() throws {
+        try writeNote("Projects/First.md", content: "# First\n")
+        try writeNote("Projects/Second.md", content: "# Second\n")
+
+        let store = makeStore()
+        let first = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Projects/First.md" }))
+        let second = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Projects/Second.md" }))
+
+        store.selectNote(first)
+        store.promptRenameNote(first)
+        let capturedTarget = try XCTUnwrap(store.renameNoteTarget)
+
+        // Switch selection before submitting the captured prompt target.
+        store.selectNote(second)
+        store.renameNote(
+            atRelativePath: capturedTarget.relativePath,
+            to: "FirstRenamed",
+            inVaultRoot: capturedTarget.vaultURL
+        )
+
+        XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Projects/FirstRenamed.md")))
+        XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Projects/Second.md")))
+        XCTAssertEqual(store.selectedNoteID, "Projects/Second.md")
+
+        // Prompt target captured for another vault must be ignored after vault switch.
+        let otherVault = tempRoot.appendingPathComponent("OtherVault", isDirectory: true)
+        try FileManager.default.createDirectory(at: otherVault, withIntermediateDirectories: true)
+        store.promptRenameFolder("Projects")
+        let folderTarget = try XCTUnwrap(store.renameFolderTarget)
+        store.vaultURL = otherVault
+        store.renameFolder(
+            atRelativePath: folderTarget.folderPath,
+            to: "ShouldNotRename",
+            inVaultRoot: folderTarget.vaultURL
+        )
+        XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Projects")))
+        XCTAssertFalse(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("ShouldNotRename")))
+    }
 }

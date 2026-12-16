@@ -832,10 +832,28 @@ enum FolderMover {
             )
         } catch {
             if itemExists(at: tempURL) {
-                try? fm.removeItem(at: tempURL)
+                removeTemporaryTree(at: tempURL)
             }
             throw error
         }
+    }
+
+    private static func removeTemporaryTree(at url: URL) {
+        let fm = FileManager.default
+        if let enumerator = fm.enumerator(at: url, includingPropertiesForKeys: [.isDirectoryKey]) {
+            var dirs: [URL] = [url]
+            for case let child as URL in enumerator {
+                if (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                    dirs.append(child)
+                }
+            }
+            for dir in dirs {
+                try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+            }
+        } else {
+            try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+        }
+        try? fm.removeItem(at: url)
     }
 
     private static func isPackageDirectory(at url: URL) -> Bool {
@@ -864,10 +882,16 @@ enum FolderMover {
                         relativeDisplayPath(of: srcChild, vaultRoot: canonicalVault)
                     )
                 }
-                let attrs = (try? fm.attributesOfItem(atPath: srcChild.path))?[.posixPermissions]
-                    .map { [FileAttributeKey.posixPermissions: $0] }
-                try fm.createDirectory(at: dstChild, withIntermediateDirectories: false, attributes: attrs)
+                let sourcePerms = (try? fm.attributesOfItem(atPath: srcChild.path))?[.posixPermissions]
+                try fm.createDirectory(
+                    at: dstChild,
+                    withIntermediateDirectories: false,
+                    attributes: [.posixPermissions: 0o700]
+                )
                 try copyDirectoryContents(from: srcChild, to: dstChild, canonicalVault: canonicalVault)
+                if let sourcePerms {
+                    try? fm.setAttributes([.posixPermissions: sourcePerms], ofItemAtPath: dstChild.path)
+                }
             } else if isRegularFile(at: srcChild) {
                 try fm.copyItem(at: srcChild, to: dstChild)
             } else {

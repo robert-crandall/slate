@@ -600,4 +600,24 @@ final class FolderMoverTests: XCTestCase {
         let rootEntries = try FileManager.default.contentsOfDirectory(atPath: vaultRoot.path)
         XCTAssertFalse(rootEntries.contains(where: { $0.hasPrefix(".slate-copy-") }))
     }
+
+    func testDuplicateFolderHandlesReadOnlySubfolder() throws {
+        try writeFile("ReadOnlyTree/Locked/Note.md", content: "# Locked\n")
+        let lockedDir = vaultRoot.appendingPathComponent("ReadOnlyTree/Locked")
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: lockedDir.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lockedDir.path)
+            let copiedLocked = vaultRoot.appendingPathComponent("ReadOnlyTree Copy/Locked")
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: copiedLocked.path)
+        }
+
+        let copy = try FolderMover.duplicateFolder(atRelativePath: "ReadOnlyTree", in: vaultRoot)
+        XCTAssertEqual(copy.copyRelativePath, "ReadOnlyTree Copy")
+        let copiedNote = vaultRoot.appendingPathComponent("ReadOnlyTree Copy/Locked/Note.md")
+        XCTAssertEqual(try String(contentsOf: copiedNote, encoding: .utf8), "# Locked\n")
+        let copiedPerms = (try FileManager.default.attributesOfItem(
+            atPath: vaultRoot.appendingPathComponent("ReadOnlyTree Copy/Locked").path
+        )[.posixPermissions] as? NSNumber)?.intValue
+        XCTAssertEqual(copiedPerms, 0o555)
+    }
 }

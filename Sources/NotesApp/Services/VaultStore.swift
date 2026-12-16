@@ -796,6 +796,7 @@ final class VaultStore {
         do {
             lastInternalWriteAt = Date()
             try text.write(to: fileURL, atomically: true, encoding: .utf8)
+            refreshActiveUndoRenameIdentityIfMatching(fileURL)
             failedSaveDrafts.removeValue(forKey: noteID)
             if let idx = allNotes.firstIndex(where: { $0.id == noteID }) {
                 let old = allNotes[idx]
@@ -1067,15 +1068,21 @@ final class VaultStore {
                 let newStem = URL(fileURLWithPath: result.toRelativePath)
                     .deletingPathExtension()
                     .lastPathComponent
-                if announceUndo {
+                let renamedURL = vaultRoot.standardizedFileURL.resolvingSymlinksInPath()
+                    .appendingPathComponent(result.toRelativePath)
+                if announceUndo, let renamedIdentity = FileIdentity.capture(at: renamedURL) {
+                    self.activeUndoRenameTarget = (url: renamedURL, identity: renamedIdentity)
                     self.showToast("Renamed to \"\(newStem)\"", undoLabel: "Undo") { [weak self] in
                         self?.undoSiblingRename(
                             fromRelativePath: result.toRelativePath,
                             toExactRelativePath: result.fromRelativePath,
                             isDirectory: false,
+                            expectedIdentity: renamedIdentity,
                             inVaultRoot: vaultRoot
                         )
                     }
+                } else if announceUndo {
+                    self.showToast("Renamed to \"\(newStem)\"")
                 } else {
                     self.showToast("Restored name \"\(newStem)\"")
                 }
@@ -1148,15 +1155,21 @@ final class VaultStore {
                 self.reloadVault()
 
                 let newName = (result.toRelativePath as NSString).lastPathComponent
-                if announceUndo {
+                let renamedURL = vaultRoot.standardizedFileURL.resolvingSymlinksInPath()
+                    .appendingPathComponent(result.toRelativePath)
+                if announceUndo, let renamedIdentity = FileIdentity.capture(at: renamedURL) {
+                    self.activeUndoRenameTarget = (url: renamedURL, identity: renamedIdentity)
                     self.showToast("Renamed folder to \"\(newName)\"", undoLabel: "Undo") { [weak self] in
                         self?.undoSiblingRename(
                             fromRelativePath: result.toRelativePath,
                             toExactRelativePath: result.fromRelativePath,
                             isDirectory: true,
+                            expectedIdentity: renamedIdentity,
                             inVaultRoot: vaultRoot
                         )
                     }
+                } else if announceUndo {
+                    self.showToast("Renamed folder to \"\(newName)\"")
                 } else {
                     self.showToast("Restored folder \"\(newName)\"")
                 }
@@ -1171,10 +1184,22 @@ final class VaultStore {
         }
     }
 
+    private var activeUndoRenameTarget: (url: URL, identity: FileIdentity)?
+
+    private func refreshActiveUndoRenameIdentityIfMatching(_ fileURL: URL) {
+        guard let target = activeUndoRenameTarget else { return }
+        let resolvedFile = fileURL.standardizedFileURL.resolvingSymlinksInPath()
+        guard target.url.standardizedFileURL.resolvingSymlinksInPath() == resolvedFile else { return }
+        if let refreshed = FileIdentity.capture(at: resolvedFile) {
+            activeUndoRenameTarget = (url: target.url, identity: refreshed)
+        }
+    }
+
     private func undoSiblingRename(
         fromRelativePath currentRelPath: String,
         toExactRelativePath originalRelPath: String,
         isDirectory: Bool,
+        expectedIdentity: FileIdentity,
         inVaultRoot vaultRoot: URL
     ) {
         guard vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else {
@@ -1196,6 +1221,22 @@ final class VaultStore {
         ) { [weak self] in
             guard let self else { return }
             do {
+                let currentURL = isDirectory
+                    ? try FolderMover.validateFolderPath(currentRelPath, in: vaultRoot)
+                    : try FolderMover.validateNotePath(currentRelPath, in: vaultRoot)
+                let effectiveExpected: FileIdentity
+                if let tracked = self.activeUndoRenameTarget,
+                   tracked.url.standardizedFileURL.resolvingSymlinksInPath() == currentURL.standardizedFileURL.resolvingSymlinksInPath() {
+                    effectiveExpected = tracked.identity
+                } else {
+                    effectiveExpected = expectedIdentity
+                }
+                guard FileIdentity.capture(at: currentURL) == effectiveExpected else {
+                    self.reloadVault()
+                    self.showToast("Could not undo: \"\(displayName)\" was replaced.")
+                    return
+                }
+
                 self.lastInternalWriteAt = Date()
                 try FolderMover.restoreSiblingRename(
                     fromRelativePath: currentRelPath,
@@ -1204,6 +1245,7 @@ final class VaultStore {
                     in: vaultRoot
                 )
                 self.lastInternalWriteAt = Date()
+                self.activeUndoRenameTarget = nil
 
                 if isDirectory {
                     self.remapFolderRenameUIState(from: currentRelPath, to: originalRelPath)
@@ -1271,6 +1313,74 @@ final class VaultStore {
         }
     }
 
+    private struct DuplicateEntryFingerprint: Equatable {
+        let isDirectory: Bool
+        let identity: FileIdentity
+        let size: UInt64?
+        let modifiedAt: Date?
+
+        static func capture(at url: URL, isDirectory: Bool) -> DuplicateEntryFingerprint? {
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  let sys = attrs[.systemNumber] as? Int,
+                  let num = attrs[.systemFileNumber] as? UInt64 else {
+                return nil
+            }
+            let identity = FileIdentity(systemNumber: sys, fileNumber: num)
+            if isDirectory {
+                return DuplicateEntryFingerprint(isDirectory: true, identity: identity, size: nil, modifiedAt: nil)
+            }
+            let size = (attrs[.size] as? NSNumber)?.uint64Value
+            let modified = attrs[.modificationDate] as? Date
+            return DuplicateEntryFingerprint(isDirectory: false, identity: identity, size: size, modifiedAt: modified)
+        }
+    }
+
+    private struct DuplicateSnapshot: Equatable {
+        let entries: [String: DuplicateEntryFingerprint]
+
+        static func capture(at url: URL, isFolder: Bool) -> DuplicateSnapshot? {
+            guard let rootEntry = DuplicateEntryFingerprint.capture(at: url, isDirectory: isFolder) else {
+                return nil
+            }
+            var entries: [String: DuplicateEntryFingerprint] = [".": rootEntry]
+            guard isFolder else {
+                return DuplicateSnapshot(entries: entries)
+            }
+            func walk(_ dirURL: URL, prefix: String) -> Bool {
+                guard let names = try? FileManager.default.contentsOfDirectory(atPath: dirURL.path) else {
+                    return false
+                }
+                for name in names {
+                    if name == ".DS_Store" { continue }
+                    let childURL = dirURL.appendingPathComponent(name)
+                    if FolderMover.isSymbolicLink(at: childURL) {
+                        return false
+                    }
+                    let rel = prefix.isEmpty ? name : "\(prefix)/\(name)"
+                    if FolderMover.isRealDirectory(at: childURL) {
+                        guard let fp = DuplicateEntryFingerprint.capture(at: childURL, isDirectory: true) else {
+                            return false
+                        }
+                        entries[rel] = fp
+                        if !walk(childURL, prefix: rel) {
+                            return false
+                        }
+                    } else if FolderMover.isRegularFile(at: childURL) {
+                        guard let fp = DuplicateEntryFingerprint.capture(at: childURL, isDirectory: false) else {
+                            return false
+                        }
+                        entries[rel] = fp
+                    } else {
+                        return false
+                    }
+                }
+                return true
+            }
+            guard walk(url, prefix: "") else { return nil }
+            return DuplicateSnapshot(entries: entries)
+        }
+    }
+
     func duplicateSelectedNote() {
         guard let note = selectedNote else { return }
         duplicateNote(note)
@@ -1290,7 +1400,7 @@ final class VaultStore {
                 self.lastInternalWriteAt = Date()
                 let copyURL = vaultRoot.standardizedFileURL.resolvingSymlinksInPath()
                     .appendingPathComponent(result.copyRelativePath)
-                let copyIdentity = FileIdentity.capture(at: copyURL)
+                let copySnapshot = DuplicateSnapshot.capture(at: copyURL, isFolder: false)
                 self.reloadVault()
 
                 let copyTitle = URL(fileURLWithPath: result.copyRelativePath)
@@ -1299,14 +1409,18 @@ final class VaultStore {
                 if let created = self.allNotes.first(where: { $0.id == result.copyRelativePath }) {
                     self.selectNote(created)
                 }
-                self.showToast("Duplicated \"\(note.title)\"", undoLabel: "Undo") { [weak self] in
-                    self?.undoDuplicate(
-                        relativePath: result.copyRelativePath,
-                        label: copyTitle,
-                        isFolder: false,
-                        expectedIdentity: copyIdentity,
-                        inVaultRoot: vaultRoot
-                    )
+                if let copySnapshot {
+                    self.showToast("Duplicated \"\(note.title)\"", undoLabel: "Undo") { [weak self] in
+                        self?.undoDuplicate(
+                            relativePath: result.copyRelativePath,
+                            label: copyTitle,
+                            isFolder: false,
+                            expectedSnapshot: copySnapshot,
+                            inVaultRoot: vaultRoot
+                        )
+                    }
+                } else {
+                    self.showToast("Duplicated \"\(note.title)\"")
                 }
             } catch {
                 self.reloadVault()
@@ -1334,19 +1448,23 @@ final class VaultStore {
                 self.lastInternalWriteAt = Date()
                 let copyURL = vaultRoot.standardizedFileURL.resolvingSymlinksInPath()
                     .appendingPathComponent(result.copyRelativePath)
-                let copyIdentity = FileIdentity.capture(at: copyURL)
+                let copySnapshot = DuplicateSnapshot.capture(at: copyURL, isFolder: true)
                 self.reloadVault()
                 self.expandFolderAncestors(of: result.copyRelativePath)
 
                 let copyName = (result.copyRelativePath as NSString).lastPathComponent
-                self.showToast("Duplicated folder \"\(folderName)\"", undoLabel: "Undo") { [weak self] in
-                    self?.undoDuplicate(
-                        relativePath: result.copyRelativePath,
-                        label: copyName,
-                        isFolder: true,
-                        expectedIdentity: copyIdentity,
-                        inVaultRoot: vaultRoot
-                    )
+                if let copySnapshot {
+                    self.showToast("Duplicated folder \"\(folderName)\"", undoLabel: "Undo") { [weak self] in
+                        self?.undoDuplicate(
+                            relativePath: result.copyRelativePath,
+                            label: copyName,
+                            isFolder: true,
+                            expectedSnapshot: copySnapshot,
+                            inVaultRoot: vaultRoot
+                        )
+                    }
+                } else {
+                    self.showToast("Duplicated folder \"\(folderName)\"")
                 }
             } catch {
                 self.reloadVault()
@@ -1363,7 +1481,7 @@ final class VaultStore {
         relativePath: String,
         label: String,
         isFolder: Bool,
-        expectedIdentity: FileIdentity?,
+        expectedSnapshot: DuplicateSnapshot,
         inVaultRoot vaultRoot: URL
     ) {
         guard vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else {
@@ -1394,7 +1512,7 @@ final class VaultStore {
                     targetURL = try FolderMover.validateNotePath(relativePath, in: vaultRoot)
                 }
 
-                if let expectedIdentity, FileIdentity.capture(at: targetURL) != expectedIdentity {
+                guard DuplicateSnapshot.capture(at: targetURL, isFolder: isFolder) == expectedSnapshot else {
                     self.reloadVault()
                     self.showToast("Could not undo: \"\(label)\" was modified or replaced.")
                     return
