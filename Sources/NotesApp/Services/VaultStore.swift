@@ -1482,10 +1482,14 @@ final class VaultStore {
                     priority: .userInitiated
                 ) {
                     do {
-                        let result = try FolderMover.duplicateFolder(atRelativePath: folderID, in: vaultRoot)
-                        let copyURL = vaultRoot.standardizedFileURL.resolvingSymlinksInPath()
-                            .appendingPathComponent(result.copyRelativePath)
-                        let copySnapshot = DuplicateSnapshot.capture(at: copyURL, isFolder: true)
+                        var copySnapshot: DuplicateSnapshot?
+                        let result = try FolderMover.duplicateFolder(
+                            atRelativePath: folderID,
+                            in: vaultRoot,
+                            beforePublish: { stagedURL in
+                                copySnapshot = DuplicateSnapshot.capture(at: stagedURL, isFolder: true)
+                            }
+                        )
                         return .success((result, copySnapshot))
                     } catch {
                         return .failure(error)

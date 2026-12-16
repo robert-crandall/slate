@@ -799,7 +799,8 @@ enum FolderMover {
     /// Copies into a hidden temporary sibling first so no partial copy is exposed on failure.
     static func duplicateFolder(
         atRelativePath sourceRelPath: String,
-        in vaultRoot: URL
+        in vaultRoot: URL,
+        beforePublish: ((URL) -> Void)? = nil
     ) throws -> FolderDuplicateResult {
         guard !hasDotComponent(sourceRelPath) else {
             throw FolderMoveError.invalidPath(sourceRelPath)
@@ -835,6 +836,7 @@ enum FolderMover {
             if let perms = (try? fm.attributesOfItem(atPath: srcURL.path))?[.posixPermissions] {
                 try? fm.setAttributes([.posixPermissions: perms], ofItemAtPath: tempURL.path)
             }
+            beforePublish?(tempURL)
             try fm.moveItem(at: tempURL, to: dstURL)
             return FolderDuplicateResult(
                 sourceRelativePath: relativeDisplayPath(of: srcURL, vaultRoot: canonicalVault),
