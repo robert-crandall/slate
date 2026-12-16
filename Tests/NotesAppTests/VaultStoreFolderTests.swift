@@ -555,16 +555,18 @@ final class VaultStoreFolderTests: XCTestCase {
         let spec = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Projects/Alpha/Spec.md" }))
         store.selectNote(spec)
         store.updateEditorText("# Spec\nUnsaved edit before mkdir\n")
+        let generationBefore = store.editorLoadGeneration
 
         store.createFolder(named: "  Research  ", inside: "Projects/Alpha")
 
-        // Pending edit flushed and empty subfolder created + indexed + selected in 3-pane mode.
+        // Pending edit flushed and empty subfolder created + indexed + selected in 3-pane mode without reloading the open editor.
         XCTAssertEqual(
             try String(contentsOf: vaultRoot.appendingPathComponent("Projects/Alpha/Spec.md"), encoding: .utf8),
             "# Spec\nUnsaved edit before mkdir\n"
         )
         XCTAssertTrue(FolderMover.isRealDirectory(at: vaultRoot.appendingPathComponent("Projects/Alpha/Research")))
         XCTAssertEqual(store.selectedNoteID, "Projects/Alpha/Spec.md")
+        XCTAssertEqual(store.editorLoadGeneration, generationBefore)
         XCTAssertEqual(store.selectedFolderPath, "Projects/Alpha/Research")
         XCTAssertTrue(store.expandedFolders.contains("Projects"))
         XCTAssertTrue(store.expandedFolders.contains("Projects/Alpha"))

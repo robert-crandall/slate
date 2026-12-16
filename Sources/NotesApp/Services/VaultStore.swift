@@ -364,10 +364,13 @@ final class VaultStore {
         // Preserve selection if still valid, otherwise select first sensible note
         if let currentID = selectedNoteID, let match = allNotes.first(where: { $0.id == currentID }) {
             let activeText = failedSaveDrafts[currentID] ?? match.content
+            let textChanged = activeText != editorText
             editorText = activeText
             liveWordCount = activeText.split(whereSeparator: \.isWhitespace).count
             liveLineCount = activeText.isEmpty ? 0 : activeText.components(separatedBy: .newlines).count
-            editorLoadGeneration += 1
+            if textChanged {
+                editorLoadGeneration += 1
+            }
         } else if let firstRecent = recentNotes.first {
             selectNote(firstRecent)
         } else if let firstAny = allNotes.first {
