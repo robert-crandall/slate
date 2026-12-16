@@ -479,10 +479,24 @@ final class FolderMoverTests: XCTestCase {
             XCTAssertEqual(error as? FolderMoveError, .destinationExists("Projects/Other.md"))
         }
 
-        // Traversal, hidden names, path separators, and symlinks are rejected.
+        // Traversal, hidden names, path separators (including combining-mark slash), and symlinks are rejected.
         XCTAssertThrowsError(try FolderMover.renameNote(fromRelativePath: "Projects/Spec.md", toTitle: "../Escape", in: vaultRoot))
         XCTAssertThrowsError(try FolderMover.renameNote(fromRelativePath: "Projects/Spec.md", toTitle: ".hidden", in: vaultRoot))
         XCTAssertThrowsError(try FolderMover.renameNote(fromRelativePath: "Projects/Spec.md", toTitle: "Sub/Name", in: vaultRoot))
+        XCTAssertThrowsError(try FolderMover.renameNote(fromRelativePath: "Projects/Spec.md", toTitle: "Sub/\u{0301}Name", in: vaultRoot))
+
+        // Prefilled stem for `Guide.md.md` is a no-op and literal Undo restores `Guide.md.md`.
+        try writeFile("Projects/Guide.md.md", content: "# Guide\n")
+        XCTAssertNil(try FolderMover.renameNote(fromRelativePath: "Projects/Guide.md.md", toTitle: "Guide.md", in: vaultRoot))
+        let renamedDouble = try XCTUnwrap(FolderMover.renameNote(fromRelativePath: "Projects/Guide.md.md", toTitle: "Guide", in: vaultRoot))
+        XCTAssertEqual(renamedDouble.toRelativePath, "Projects/Guide.md")
+        try FolderMover.restoreSiblingRename(
+            fromRelativePath: renamedDouble.toRelativePath,
+            toExactRelativePath: renamedDouble.fromRelativePath,
+            isDirectory: false,
+            in: vaultRoot
+        )
+        XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Projects/Guide.md.md")))
 
         let outside = tempRoot.appendingPathComponent("outside.md")
         try "# Outside\n".write(to: outside, atomically: true, encoding: .utf8)
@@ -520,13 +534,31 @@ final class FolderMoverTests: XCTestCase {
         XCTAssertEqual(archiveRenamed.toRelativePath, "_archive/Legacy")
         XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("_archive/Legacy/Gamma.md")))
 
-        // Collision, reserved `_archive`, dot-folder source & target are rejected
+        // Collision, vault-root reserved `_archive`, package names, and dot-folder source & target are rejected
         XCTAssertThrowsError(try FolderMover.renameFolder(fromRelativePath: "Projects", toName: "Work", in: vaultRoot)) { error in
             XCTAssertEqual(error as? FolderMoveError, .destinationExists("Work"))
         }
         XCTAssertThrowsError(try FolderMover.renameFolder(fromRelativePath: "Projects", toName: "_archive", in: vaultRoot))
+        XCTAssertThrowsError(try FolderMover.renameFolder(fromRelativePath: "Projects", toName: "Projects.bundle", in: vaultRoot))
+        XCTAssertTrue(FolderMover.isRealDirectory(at: vaultRoot.appendingPathComponent("Projects")))
         XCTAssertThrowsError(try FolderMover.renameFolder(fromRelativePath: "Projects", toName: ".hidden", in: vaultRoot))
         XCTAssertThrowsError(try FolderMover.renameFolder(fromRelativePath: ".secret", toName: "Visible", in: vaultRoot))
+
+        // Nested `_archive` folder rename and Undo succeed.
+        try writeFile("Projects/_archive/Nested.md", content: "# Nested\n")
+        let nestedRenamed = try XCTUnwrap(FolderMover.renameFolder(
+            fromRelativePath: "Projects/_archive",
+            toName: "OldSub",
+            in: vaultRoot
+        ))
+        XCTAssertEqual(nestedRenamed.toRelativePath, "Projects/OldSub")
+        try FolderMover.restoreSiblingRename(
+            fromRelativePath: nestedRenamed.toRelativePath,
+            toExactRelativePath: nestedRenamed.fromRelativePath,
+            isDirectory: true,
+            in: vaultRoot
+        )
+        XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Projects/_archive/Nested.md")))
     }
 
     func testDuplicateNoteAndFolderNumberingBytesArchiveAndSymlinkSafety() throws {

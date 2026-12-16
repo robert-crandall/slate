@@ -228,6 +228,20 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertFalse(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Projects/Spec Copy.md")))
         XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Projects/Spec.md")))
         XCTAssertTrue(FolderMover.itemExists(at: trashRoot.appendingPathComponent("Spec Copy.md")))
+
+        // Duplicate Undo refuses to trash a replacement file at the same path.
+        let reloadedSpec = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Projects/Spec.md" }))
+        store.duplicateNote(reloadedSpec)
+        let copyURL = vaultRoot.appendingPathComponent("Projects/Spec Copy.md")
+        let undoReplaced = try XCTUnwrap(store.toast?.undoAction)
+        try FileManager.default.removeItem(at: copyURL)
+        try "# Brand new unrelated note\n".write(to: copyURL, atomically: true, encoding: .utf8)
+        undoReplaced()
+        XCTAssertTrue(FolderMover.itemExists(at: copyURL))
+        XCTAssertEqual(
+            try String(contentsOf: copyURL, encoding: .utf8),
+            "# Brand new unrelated note\n"
+        )
     }
 
     func testDuplicateFolderFlushesEditsPreservesArchiveLocationAndUndoes() throws {

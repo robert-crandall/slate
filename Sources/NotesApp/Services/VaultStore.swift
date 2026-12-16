@@ -957,17 +957,26 @@ final class VaultStore {
             }
 
             let desiredURL = folderURL.appendingPathComponent("\(finalTitle).md")
-            let destURL = FolderMover.uniqueURL(for: desiredURL, isDirectory: false)
             let canonicalVault = vaultRoot.standardizedFileURL.resolvingSymlinksInPath()
             let vaultPrefix = canonicalVault.path.hasSuffix("/") ? canonicalVault.path : canonicalVault.path + "/"
-            let actualRel = destURL.path.hasPrefix(vaultPrefix)
-                ? String(destURL.path.dropFirst(vaultPrefix.count))
-                : "\(folderID)/\(destURL.lastPathComponent)"
+            let initialData = Data("# \(finalTitle)\n\n".utf8)
 
             do {
-                let initialBody = "# \(finalTitle)\n\n"
-                self.lastInternalWriteAt = Date()
-                try initialBody.write(to: destURL, atomically: true, encoding: .utf8)
+                var destURL: URL
+                while true {
+                    let candidate = FolderMover.uniqueURL(for: desiredURL, isDirectory: false)
+                    self.lastInternalWriteAt = Date()
+                    do {
+                        try initialData.write(to: candidate, options: .withoutOverwriting)
+                        destURL = candidate
+                        break
+                    } catch let cocoaError as CocoaError where cocoaError.code == .fileWriteFileExists {
+                        continue
+                    }
+                }
+                let actualRel = destURL.path.hasPrefix(vaultPrefix)
+                    ? String(destURL.path.dropFirst(vaultPrefix.count))
+                    : "\(folderID)/\(destURL.lastPathComponent)"
                 self.lastInternalWriteAt = Date()
                 self.reloadVault()
                 if let created = self.allNotes.first(where: { $0.id == actualRel }) {
@@ -978,7 +987,7 @@ final class VaultStore {
             } catch {
                 self.errorBanner = ErrorBanner(
                     summary: "Could not create note",
-                    details: "CREATE \(destURL.path)\n\(error.localizedDescription)",
+                    details: "CREATE \(desiredURL.path)\n\(error.localizedDescription)",
                     retryAction: nil
                 )
             }
@@ -1049,7 +1058,7 @@ final class VaultStore {
                 }
                 self.lastInternalWriteAt = Date()
 
-                if self.selectedNoteID?.caseInsensitiveCompare(result.fromRelativePath) == .orderedSame {
+                if self.selectedNoteID == result.fromRelativePath {
                     self.selectedNoteID = result.toRelativePath
                     self.editorLoadGeneration += 1
                 }
@@ -1060,11 +1069,11 @@ final class VaultStore {
                     .lastPathComponent
                 if announceUndo {
                     self.showToast("Renamed to \"\(newStem)\"", undoLabel: "Undo") { [weak self] in
-                        self?.renameNote(
-                            atRelativePath: result.toRelativePath,
-                            to: oldStem,
-                            inVaultRoot: vaultRoot,
-                            announceUndo: false
+                        self?.undoSiblingRename(
+                            fromRelativePath: result.toRelativePath,
+                            toExactRelativePath: result.fromRelativePath,
+                            isDirectory: false,
+                            inVaultRoot: vaultRoot
                         )
                     }
                 } else {
@@ -1141,11 +1150,11 @@ final class VaultStore {
                 let newName = (result.toRelativePath as NSString).lastPathComponent
                 if announceUndo {
                     self.showToast("Renamed folder to \"\(newName)\"", undoLabel: "Undo") { [weak self] in
-                        self?.renameFolder(
-                            atRelativePath: result.toRelativePath,
-                            to: oldName,
-                            inVaultRoot: vaultRoot,
-                            announceUndo: false
+                        self?.undoSiblingRename(
+                            fromRelativePath: result.toRelativePath,
+                            toExactRelativePath: result.fromRelativePath,
+                            isDirectory: true,
+                            inVaultRoot: vaultRoot
                         )
                     }
                 } else {
@@ -1155,6 +1164,60 @@ final class VaultStore {
                 self.reloadVault()
                 self.errorBanner = ErrorBanner(
                     summary: "Could not rename folder \"\(oldName)\"",
+                    details: error.localizedDescription,
+                    retryAction: nil
+                )
+            }
+        }
+    }
+
+    private func undoSiblingRename(
+        fromRelativePath currentRelPath: String,
+        toExactRelativePath originalRelPath: String,
+        isDirectory: Bool,
+        inVaultRoot vaultRoot: URL
+    ) {
+        guard vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else {
+            showToast("Switch back to \(vaultRoot.lastPathComponent) to undo rename.")
+            return
+        }
+
+        let displayName = isDirectory
+            ? (originalRelPath as NSString).lastPathComponent
+            : URL(fileURLWithPath: originalRelPath).deletingPathExtension().lastPathComponent
+        withFlushedEdits(
+            inVaultRoot: vaultRoot,
+            operationName: "undoing rename for \"\(displayName)\"",
+            blockingFailedDraftsMatching: { id in
+                isDirectory
+                    ? Self.folderContains(currentRelPath, path: id)
+                    : id == currentRelPath
+            }
+        ) { [weak self] in
+            guard let self else { return }
+            do {
+                self.lastInternalWriteAt = Date()
+                try FolderMover.restoreSiblingRename(
+                    fromRelativePath: currentRelPath,
+                    toExactRelativePath: originalRelPath,
+                    isDirectory: isDirectory,
+                    in: vaultRoot
+                )
+                self.lastInternalWriteAt = Date()
+
+                if isDirectory {
+                    self.remapFolderRenameUIState(from: currentRelPath, to: originalRelPath)
+                } else if self.selectedNoteID == currentRelPath {
+                    self.selectedNoteID = originalRelPath
+                    self.editorLoadGeneration += 1
+                }
+
+                self.reloadVault()
+                self.showToast(isDirectory ? "Restored folder \"\(displayName)\"" : "Restored name \"\(displayName)\"")
+            } catch {
+                self.reloadVault()
+                self.errorBanner = ErrorBanner(
+                    summary: "Could not undo rename for \"\(displayName)\"",
                     details: error.localizedDescription,
                     retryAction: nil
                 )
@@ -1194,6 +1257,20 @@ final class VaultStore {
 
     // MARK: - Duplicate Note & Folder (with 1-click Undo)
 
+    private struct FileIdentity: Equatable {
+        let systemNumber: Int
+        let fileNumber: UInt64
+
+        static func capture(at url: URL) -> FileIdentity? {
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  let sys = attrs[.systemNumber] as? Int,
+                  let num = attrs[.systemFileNumber] as? UInt64 else {
+                return nil
+            }
+            return FileIdentity(systemNumber: sys, fileNumber: num)
+        }
+    }
+
     func duplicateSelectedNote() {
         guard let note = selectedNote else { return }
         duplicateNote(note)
@@ -1204,13 +1281,16 @@ final class VaultStore {
         withFlushedEdits(
             inVaultRoot: vaultRoot,
             operationName: "duplicating \"\(note.title)\"",
-            blockingFailedDraftsMatching: { $0.caseInsensitiveCompare(note.relativePath) == .orderedSame }
+            blockingFailedDraftsMatching: { $0 == note.relativePath }
         ) { [weak self] in
             guard let self else { return }
             do {
                 self.lastInternalWriteAt = Date()
                 let result = try FolderMover.duplicateNote(atRelativePath: note.relativePath, in: vaultRoot)
                 self.lastInternalWriteAt = Date()
+                let copyURL = vaultRoot.standardizedFileURL.resolvingSymlinksInPath()
+                    .appendingPathComponent(result.copyRelativePath)
+                let copyIdentity = FileIdentity.capture(at: copyURL)
                 self.reloadVault()
 
                 let copyTitle = URL(fileURLWithPath: result.copyRelativePath)
@@ -1224,6 +1304,7 @@ final class VaultStore {
                         relativePath: result.copyRelativePath,
                         label: copyTitle,
                         isFolder: false,
+                        expectedIdentity: copyIdentity,
                         inVaultRoot: vaultRoot
                     )
                 }
@@ -1251,6 +1332,9 @@ final class VaultStore {
                 self.lastInternalWriteAt = Date()
                 let result = try FolderMover.duplicateFolder(atRelativePath: folderID, in: vaultRoot)
                 self.lastInternalWriteAt = Date()
+                let copyURL = vaultRoot.standardizedFileURL.resolvingSymlinksInPath()
+                    .appendingPathComponent(result.copyRelativePath)
+                let copyIdentity = FileIdentity.capture(at: copyURL)
                 self.reloadVault()
                 self.expandFolderAncestors(of: result.copyRelativePath)
 
@@ -1260,6 +1344,7 @@ final class VaultStore {
                         relativePath: result.copyRelativePath,
                         label: copyName,
                         isFolder: true,
+                        expectedIdentity: copyIdentity,
                         inVaultRoot: vaultRoot
                     )
                 }
@@ -1278,6 +1363,7 @@ final class VaultStore {
         relativePath: String,
         label: String,
         isFolder: Bool,
+        expectedIdentity: FileIdentity?,
         inVaultRoot vaultRoot: URL
     ) {
         guard vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else {
@@ -1291,7 +1377,7 @@ final class VaultStore {
             blockingFailedDraftsMatching: { id in
                 isFolder
                     ? Self.folderContains(relativePath, path: id)
-                    : id.caseInsensitiveCompare(relativePath) == .orderedSame
+                    : id == relativePath
             }
         ) { [weak self] in
             guard let self else { return }
@@ -1308,13 +1394,19 @@ final class VaultStore {
                     targetURL = try FolderMover.validateNotePath(relativePath, in: vaultRoot)
                 }
 
+                if let expectedIdentity, FileIdentity.capture(at: targetURL) != expectedIdentity {
+                    self.reloadVault()
+                    self.showToast("Could not undo: \"\(label)\" was modified or replaced.")
+                    return
+                }
+
                 self.lastInternalWriteAt = Date()
                 _ = try self.trashItemHandler(targetURL)
                 self.lastInternalWriteAt = Date()
 
                 if isFolder {
                     self.pruneFolderUIState(for: relativePath)
-                } else if self.selectedNoteID?.caseInsensitiveCompare(relativePath) == .orderedSame {
+                } else if self.selectedNoteID == relativePath {
                     self.selectedNoteID = nil
                 }
 
