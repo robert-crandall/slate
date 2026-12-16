@@ -632,6 +632,11 @@ enum FolderMover {
         guard isRealDirectory(at: srcURL) else {
             throw FolderMoveError.sourceNotDirectory(sourceRelPath)
         }
+        if isPackageDirectory(at: srcURL) {
+            throw FolderMoveError.packageNotSupported(
+                relativeDisplayPath(of: srcURL, vaultRoot: canonicalVault)
+            )
+        }
 
         let srcParent = srcURL.deletingLastPathComponent()
         let isVaultRootChild = canonicalPath(of: srcParent) == canonicalPath(of: canonicalVault)
