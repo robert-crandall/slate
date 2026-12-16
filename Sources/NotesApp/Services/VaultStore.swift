@@ -1555,6 +1555,7 @@ final class VaultStore {
         ) { [weak self] in
             guard let self else { return }
             if isFolder {
+                let writeStampBeforeCheck = self.lastInternalWriteAt
                 self.lastFolderDuplicateTask = Task { [weak self] in
                     let check: Result<(URL, Bool), Error> = await Task.detached(priority: .userInitiated) {
                         do {
@@ -1576,11 +1577,13 @@ final class VaultStore {
                         blockingFailedDraftsMatching: { Self.folderContains(relativePath, path: $0) }
                     ) { [weak self] in
                         guard let self else { return }
+                        let mutatedDuringCheck = self.lastInternalWriteAt != writeStampBeforeCheck
+                            || self.failedSaveDrafts.keys.contains(where: { Self.folderContains(relativePath, path: $0) })
                         switch check {
                         case .success(let (targetURL, matches)):
                             self.finishUndoDuplicate(
                                 targetURL: targetURL,
-                                matchesSnapshot: matches,
+                                matchesSnapshot: matches && !mutatedDuringCheck,
                                 relativePath: relativePath,
                                 label: label,
                                 isFolder: true
