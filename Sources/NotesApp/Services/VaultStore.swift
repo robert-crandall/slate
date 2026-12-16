@@ -50,6 +50,7 @@ final class VaultStore {
         didSet { defaults.set(useThreePaneLayout, forKey: "notesapp.useThreePaneLayout") }
     }
     var selectedFolderPath: String? = nil
+    var noteListFilterText: String = ""
     var noteListSortOrder: NoteListSortOrder = .modifiedNewest {
         didSet { defaults.set(noteListSortOrder.rawValue, forKey: "notesapp.noteListSortOrder") }
     }
@@ -172,6 +173,17 @@ final class VaultStore {
         }
     }
 
+    var filteredNotesForMiddlePane: [NoteItem] {
+        let base = notesForMiddlePane
+        let trimmed = noteListFilterText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return base }
+        let query = trimmed.lowercased()
+        return base.filter { note in
+            note.title.lowercased().contains(query) ||
+            note.previewSnippet.lowercased().contains(query)
+        }
+    }
+
     init(
         initialVaultURL: URL? = nil,
         defaults: UserDefaults = .standard,
@@ -256,7 +268,7 @@ final class VaultStore {
 
     // MARK: - Vault Loading & Indexing
 
-    func reloadVault() {
+    func reloadVault(autoSelectFallback: Bool = true) {
         let rootURL = vaultURL.standardizedFileURL.resolvingSymlinksInPath()
         let rootPrefix = rootURL.path.hasSuffix("/") ? rootURL.path : rootURL.path + "/"
         let fm = FileManager.default
@@ -361,7 +373,7 @@ final class VaultStore {
             }
         }
 
-        // Preserve selection if still valid, otherwise select first sensible note
+        // Preserve selection if still valid, otherwise optionally fall back to the first sensible note
         if let currentID = selectedNoteID, let match = allNotes.first(where: { $0.id == currentID }) {
             let activeText = failedSaveDrafts[currentID] ?? match.content
             let textChanged = activeText != editorText
@@ -371,16 +383,12 @@ final class VaultStore {
             if textChanged {
                 editorLoadGeneration += 1
             }
-        } else if let firstRecent = recentNotes.first {
+        } else if autoSelectFallback, let firstRecent = recentNotes.first {
             selectNote(firstRecent)
-        } else if let firstAny = allNotes.first {
+        } else if autoSelectFallback, let firstAny = allNotes.first {
             selectNote(firstAny)
         } else {
-            selectedNoteID = nil
-            editorText = ""
-            headings = []
-            liveWordCount = 0
-            liveLineCount = 0
+            clearSelectedNote()
         }
 
         refreshGitStatus()
@@ -482,7 +490,11 @@ final class VaultStore {
 
     // MARK: - Selection & Navigation
 
-    func selectNote(_ note: NoteItem) {
+    func selectNote(
+        _ note: NoteItem,
+        expandAncestors shouldExpandAncestors: Bool = true,
+        syncThreePaneFolder: Bool = true
+    ) {
         flushPendingSave()
         selectedNoteID = note.id
         let activeText = failedSaveDrafts[note.id] ?? note.content
@@ -491,8 +503,10 @@ final class VaultStore {
         liveLineCount = activeText.isEmpty ? 0 : activeText.components(separatedBy: .newlines).count
         externalChangeDetected = false
         editorLoadGeneration += 1
-        expandAncestors(of: note)
-        if useThreePaneLayout {
+        if shouldExpandAncestors {
+            expandAncestors(of: note)
+        }
+        if syncThreePaneFolder && useThreePaneLayout {
             if sidebarSection == .notes && !note.isArchived,
                let folder = selectedFolderPath, !folder.isEmpty {
                 let prefix = folder + "/"
@@ -510,6 +524,48 @@ final class VaultStore {
         if showInspector && inspectorTab == .history {
             refreshSelectedNoteHistory()
         }
+    }
+
+    private func clearSelectedNote() {
+        historyTask?.cancel()
+        historyTask = nil
+        selectedNoteID = nil
+        editorText = ""
+        headings = []
+        liveWordCount = 0
+        liveLineCount = 0
+        externalChangeDetected = false
+        noteHistory = []
+        isLoadingHistory = false
+    }
+
+    private func adjacentReplacementNoteID(forDeleting note: NoteItem) -> String? {
+        let candidates: [NoteItem]
+        if useThreePaneLayout {
+            candidates = filteredNotesForMiddlePane
+        } else {
+            switch sidebarSection {
+            case .recent:
+                candidates = recentNotes
+            case .notes:
+                guard !note.isArchived else { return nil }
+                candidates = allNotes.filter { !$0.isArchived && $0.folderPath == note.folderPath }
+            case .archive:
+                guard note.isArchived else { return nil }
+                candidates = allNotes.filter { $0.isArchived && $0.folderPath == note.folderPath }
+            }
+        }
+
+        guard let index = candidates.firstIndex(where: { $0.id == note.id }) else {
+            return nil
+        }
+        if candidates.indices.contains(index + 1) {
+            return candidates[index + 1].id
+        }
+        if index > 0 {
+            return candidates[index - 1].id
+        }
+        return nil
     }
 
     func updateInspectorMetrics(headings: [NoteHeading], wordCount: Int?, lineCount: Int?) {
@@ -814,8 +870,11 @@ final class VaultStore {
         operationName: String,
         blockingFailedDraftsMatching matchesDraft: @escaping @MainActor (String) -> Bool = { _ in false },
         recoverFailedDrafts: Bool = false,
+        beforeFlush: (@MainActor () -> Void)? = nil,
         action: @escaping @MainActor () -> Void
     ) {
+        beforeFlush?()
+
         let retryWholeOperation: @MainActor (Bool) -> Void = { [weak self] recover in
             guard let self,
                   self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
@@ -824,6 +883,7 @@ final class VaultStore {
                 operationName: operationName,
                 blockingFailedDraftsMatching: matchesDraft,
                 recoverFailedDrafts: recover,
+                beforeFlush: beforeFlush,
                 action: action
             )
         }
@@ -1369,35 +1429,44 @@ final class VaultStore {
 
     func deleteNote(_ note: NoteItem) {
         let vaultRoot = vaultURL
+        // Snapshot the visible list order before each flush attempt (including retries)
+        // because saving pending edits bumps `modifiedAt` and can re-sort date-ordered lists.
+        var preFlushReplacementNoteID: String?
 
         withFlushedEdits(
             inVaultRoot: vaultRoot,
             operationName: "moving \"\(note.title)\" to Trash",
-            blockingFailedDraftsMatching: { $0 == note.id }
+            blockingFailedDraftsMatching: { $0 == note.id },
+            beforeFlush: { [weak self] in
+                guard let self else { return }
+                preFlushReplacementNoteID = (self.selectedNoteID == note.id)
+                    ? self.adjacentReplacementNoteID(forDeleting: note)
+                    : nil
+            }
         ) { [weak self] in
             guard let self else { return }
+            let wasSelected = (self.selectedNoteID == note.id)
+            let replacementNoteID = wasSelected ? preFlushReplacementNoteID : nil
             let srcURL = vaultRoot.appendingPathComponent(note.relativePath)
             guard FolderMover.itemExists(at: srcURL) else {
-                self.reloadVault()
+                self.reloadVault(autoSelectFallback: false)
+                if wasSelected,
+                   let replacementNoteID,
+                   let replacement = self.allNotes.first(where: { $0.id == replacementNoteID }) {
+                    self.selectNote(replacement, expandAncestors: false, syncThreePaneFolder: false)
+                }
                 return
             }
 
             do {
                 self.lastInternalWriteAt = Date()
                 let trashedURL = try self.trashItemHandler(srcURL)
-                if note.isArchived {
-                    FolderMover.pruneEmptyArchiveDirectories(containingRelativePath: note.relativePath, in: vaultRoot)
-                }
                 self.lastInternalWriteAt = Date()
-                let wasSelected = (self.selectedNoteID == note.id)
-                self.reloadVault()
-                if wasSelected {
-                    if let next = self.recentNotes.first {
-                        self.selectNote(next)
-                    } else {
-                        self.selectedNoteID = nil
-                        self.editorText = ""
-                    }
+                self.reloadVault(autoSelectFallback: false)
+                if wasSelected,
+                   let replacementNoteID,
+                   let replacement = self.allNotes.first(where: { $0.id == replacementNoteID }) {
+                    self.selectNote(replacement, expandAncestors: false, syncThreePaneFolder: false)
                 }
                 if let trashedURL {
                     self.showToast("Moved \"\(note.title)\" to Trash", undoLabel: "Undo") { [weak self] in
@@ -1787,11 +1856,7 @@ final class VaultStore {
         if let next = fallback {
             selectNote(next)
         } else {
-            selectedNoteID = nil
-            editorText = ""
-            headings = []
-            liveWordCount = 0
-            liveLineCount = 0
+            clearSelectedNote()
         }
     }
 
@@ -2063,6 +2128,7 @@ final class VaultStore {
             self.failedSaveDrafts.removeAll()
             self.selectedNoteID = nil
             self.selectedFolderPath = nil
+            self.noteListFilterText = ""
             self.reloadVault()
             self.startWatchingVault()
             self.showToast("Opened \(url.lastPathComponent)")

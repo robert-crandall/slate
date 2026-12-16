@@ -663,4 +663,204 @@ final class VaultStoreFolderTests: XCTestCase {
         XCTAssertFalse(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Projects/.drafts/Child")))
         XCTAssertFalse(FolderMover.itemExists(at: outside.appendingPathComponent("Child")))
     }
+
+    func testDeleteSelectedNoteInTwoPaneSelectsAdjacentSiblingAndClearsWhenFolderEmpty() throws {
+        try writeNote("Projects/Alpha/A.md", content: "# A\n")
+        try writeNote("Projects/Alpha/B.md", content: "# B\n")
+        try writeNote("Projects/Alpha/C.md", content: "# C\n")
+        let newestElsewhere = try writeNote("Health/Daily.md", content: "# Daily\n")
+        // Ensure Health/Daily.md is the newest note in the vault (first in recentNotes).
+        let futureDate = Date().addingTimeInterval(120)
+        try FileManager.default.setAttributes([.modificationDate: futureDate], ofItemAtPath: newestElsewhere.path)
+
+        let store = makeStore()
+        store.useThreePaneLayout = false
+        store.sidebarSection = .notes
+        store.expandedFolders = ["Projects", "Projects/Alpha"]
+
+        // Deleting B selects next sibling C without expanding Health.
+        let noteB = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Projects/Alpha/B.md" }))
+        store.selectNote(noteB)
+        store.deleteNote(noteB)
+        XCTAssertEqual(store.selectedNoteID, "Projects/Alpha/C.md")
+        XCTAssertEqual(store.expandedFolders, ["Projects", "Projects/Alpha"])
+
+        // Deleting last item C selects previous sibling A without expanding Health.
+        let noteC = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Projects/Alpha/C.md" }))
+        store.deleteNote(noteC)
+        XCTAssertEqual(store.selectedNoteID, "Projects/Alpha/A.md")
+        XCTAssertEqual(store.expandedFolders, ["Projects", "Projects/Alpha"])
+
+        // Deleting the final remaining note A clears selection instead of jumping to Health/Daily.md.
+        let noteA = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Projects/Alpha/A.md" }))
+        store.deleteNote(noteA)
+        XCTAssertNil(store.selectedNoteID)
+        XCTAssertEqual(store.editorText, "")
+        XCTAssertEqual(store.expandedFolders, ["Projects", "Projects/Alpha"])
+    }
+
+    func testDeleteNoteInThreePanePreservesSelectedFolderAndDoesNotExpandOtherBranches() throws {
+        try writeNote("Projects/Alpha/One.md", content: "# One\n")
+        try writeNote("Projects/Alpha/Two.md", content: "# Two\n")
+        let newestElsewhere = try writeNote("Health/Newest.md", content: "# Newest\n")
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(120)],
+            ofItemAtPath: newestElsewhere.path
+        )
+
+        let store = makeStore()
+        store.useThreePaneLayout = true
+        store.sidebarSection = .notes
+        store.noteListSortOrder = .titleAscending
+        store.expandedFolders = ["Projects"]
+        store.selectedFolderPath = "Projects/Alpha"
+
+        let one = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Projects/Alpha/One.md" }))
+        store.selectNote(one)
+        store.expandedFolders = ["Projects"]
+
+        // Deleting One stays in Projects/Alpha and selects Two without expanding Health.
+        store.deleteNote(one)
+        XCTAssertEqual(store.selectedFolderPath, "Projects/Alpha")
+        XCTAssertEqual(store.selectedNoteID, "Projects/Alpha/Two.md")
+        XCTAssertEqual(store.expandedFolders, ["Projects"])
+
+        // Deleting the last note in Projects/Alpha keeps Projects/Alpha selected and clears selection.
+        let two = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Projects/Alpha/Two.md" }))
+        store.deleteNote(two)
+        XCTAssertEqual(store.selectedFolderPath, "Projects/Alpha")
+        XCTAssertNil(store.selectedNoteID)
+        XCTAssertEqual(store.expandedFolders, ["Projects"])
+
+        // In 3-pane All Notes view, deleting a note selects the next visible note without expanding its folder.
+        try writeNote("Work/ItemA.md", content: "# ItemA\n")
+        try writeNote("Work/ItemB.md", content: "# ItemB\n")
+        store.reloadVault()
+        store.selectedFolderPath = nil
+        store.expandedFolders = []
+        let itemA = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Work/ItemA.md" }))
+        store.selectNote(itemA, expandAncestors: false)
+        store.deleteNote(itemA)
+        XCTAssertEqual(store.selectedNoteID, "Work/ItemB.md")
+        XCTAssertEqual(store.expandedFolders, [])
+    }
+
+    func testDeleteUnselectedNotePreservesSelectionIncludingNilAndTreeState() throws {
+        try writeNote("Projects/Keep.md", content: "# Keep\n")
+        try writeNote("Projects/Remove.md", content: "# Remove\n")
+        try writeNote("Health/Other.md", content: "# Other\n")
+
+        let store = makeStore()
+        store.useThreePaneLayout = false
+        store.expandedFolders = ["Projects"]
+        let keep = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Projects/Keep.md" }))
+        let remove = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Projects/Remove.md" }))
+        store.selectNote(keep)
+        let genBefore = store.editorLoadGeneration
+
+        store.deleteNote(remove)
+        XCTAssertEqual(store.selectedNoteID, "Projects/Keep.md")
+        XCTAssertEqual(store.editorLoadGeneration, genBefore)
+        XCTAssertEqual(store.expandedFolders, ["Projects"])
+
+        // Deleting an unselected note when no note is selected keeps selection nil.
+        store.deleteNote(keep)
+        XCTAssertNil(store.selectedNoteID)
+        let other = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Health/Other.md" }))
+        store.deleteNote(other)
+        XCTAssertNil(store.selectedNoteID)
+        XCTAssertEqual(store.expandedFolders, ["Projects"])
+    }
+
+    func testDeleteInRecentArchiveAndFilteredThreePaneUsesPreFlushVisibleOrder() throws {
+        let now = Date()
+        let noteA = try writeNote("Work/A.md", content: "# A\n")
+        let noteB = try writeNote("Personal/B.md", content: "# B\n")
+        let noteC = try writeNote("Inbox/C.md", content: "# C\n")
+        // Use past timestamps ordered A > B > C so saving B jumps it to the top (B, A, C) if not snapshotted before flush.
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-100)], ofItemAtPath: noteA.path)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-200)], ofItemAtPath: noteB.path)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-300)], ofItemAtPath: noteC.path)
+
+        let store = makeStore()
+        store.useThreePaneLayout = false
+        store.sidebarSection = .recent
+        store.expandedFolders = []
+
+        // Edit middle Recent note B and delete immediately: pre-flush order is A, B, C so C is chosen (not A).
+        let itemB = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Personal/B.md" }))
+        store.selectNote(itemB, expandAncestors: false)
+        store.updateEditorText("# B\nEdited right before delete\n")
+        store.deleteNote(itemB)
+        XCTAssertEqual(store.selectedNoteID, "Inbox/C.md")
+        XCTAssertEqual(store.expandedFolders, [])
+
+        // Archive section (3-pane): next sibling, then deleting last note retains selectedFolderPath instead of jumping to Archive root.
+        try writeNote("_archive/Old/Alpha.md", content: "# Alpha\n")
+        try writeNote("_archive/Old/Beta.md", content: "# Beta\n")
+        try writeNote("_archive/Other/Gamma.md", content: "# Gamma\n")
+        store.reloadVault()
+        store.useThreePaneLayout = true
+        store.sidebarSection = .archive
+        store.noteListSortOrder = .titleAscending
+        store.expandedFolders = ["_archive/Old"]
+        store.selectedFolderPath = "_archive/Old"
+        let alpha = try XCTUnwrap(store.allNotes.first(where: { $0.id == "_archive/Old/Alpha.md" }))
+        store.selectNote(alpha, expandAncestors: false)
+        store.deleteNote(alpha)
+        XCTAssertEqual(store.selectedNoteID, "_archive/Old/Beta.md")
+        XCTAssertEqual(store.selectedFolderPath, "_archive/Old")
+        XCTAssertEqual(store.expandedFolders, ["_archive/Old"])
+        let beta = try XCTUnwrap(store.allNotes.first(where: { $0.id == "_archive/Old/Beta.md" }))
+        store.deleteNote(beta)
+        XCTAssertNil(store.selectedNoteID)
+        XCTAssertEqual(store.selectedFolderPath, "_archive/Old")
+        XCTAssertEqual(store.expandedFolders, ["_archive/Old"])
+
+        // Filtered 3-pane list: filter matches A and C (hides Middle), deleting A selects C then clears.
+        try writeNote("FilterDir/A Match.md", content: "# A\n")
+        try writeNote("FilterDir/B Hidden.md", content: "# B\n")
+        try writeNote("FilterDir/C Match.md", content: "# C\n")
+        store.reloadVault()
+        store.useThreePaneLayout = true
+        store.sidebarSection = .notes
+        store.noteListSortOrder = .titleAscending
+        store.selectedFolderPath = "FilterDir"
+        store.noteListFilterText = "Match"
+        let matchA = try XCTUnwrap(store.allNotes.first(where: { $0.id == "FilterDir/A Match.md" }))
+        store.selectNote(matchA)
+        store.deleteNote(matchA)
+        XCTAssertEqual(store.selectedNoteID, "FilterDir/C Match.md")
+        let matchC = try XCTUnwrap(store.allNotes.first(where: { $0.id == "FilterDir/C Match.md" }))
+        store.deleteNote(matchC)
+        XCTAssertNil(store.selectedNoteID)
+        XCTAssertEqual(store.selectedFolderPath, "FilterDir")
+    }
+
+    func testDeleteNoteRetryRefreshesReplacementSnapshotWhenSelectionChanges() throws {
+        try writeNote("Projects/A.md", content: "# A\n")
+        try writeNote("Projects/B.md", content: "# B\n")
+        try writeNote("Projects/C.md", content: "# C\n")
+
+        var shouldSucceedFlush = false
+        let store = makeStore(flushEditor: { completion in
+            completion(shouldSucceedFlush)
+        })
+        store.useThreePaneLayout = false
+        store.sidebarSection = .notes
+
+        let noteA = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Projects/A.md" }))
+        let noteB = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Projects/B.md" }))
+        store.selectNote(noteA)
+
+        // Attempt deleting unselected note B while flush fails; initial pre-flush snapshot is nil.
+        store.deleteNote(noteB)
+        let retry = try XCTUnwrap(store.errorBanner?.retryAction)
+
+        // User selects B before clicking Retry; Retry must refresh the snapshot and pick sibling C.
+        store.selectNote(noteB)
+        shouldSucceedFlush = true
+        retry()
+        XCTAssertEqual(store.selectedNoteID, "Projects/C.md")
+    }
 }
