@@ -15,6 +15,23 @@ struct SidebarScrollRequest: Equatable {
     }
 }
 
+struct RenameNoteTarget: Equatable {
+    let vaultURL: URL
+    let relativePath: String
+    let initialTitle: String
+}
+
+struct RenameFolderTarget: Equatable {
+    let vaultURL: URL
+    let folderPath: String
+    let initialName: String
+}
+
+struct NewNoteInFolderTarget: Equatable {
+    let vaultURL: URL
+    let folderPath: String
+}
+
 @MainActor
 @Observable
 final class VaultStore {
@@ -73,7 +90,9 @@ final class VaultStore {
     }
     var inspectorTab: InspectorTab = .info
     var showQuickSwitcher: Bool = false
-    var showRenamePrompt: Bool = false
+    var renameNoteTarget: RenameNoteTarget? = nil
+    var renameFolderTarget: RenameFolderTarget? = nil
+    var newNoteInFolderTarget: NewNoteInFolderTarget? = nil
     var newFolderParentPath: String? = nil
     var themeStyle: AppThemeStyle = .quietStudio {
         didSet { defaults.set(themeStyle.rawValue, forKey: "notesapp.themeStyle") }
@@ -99,6 +118,8 @@ final class VaultStore {
     let editorController = EditorBridgeController()
     private let defaults: UserDefaults
     private let trashItemHandler: (URL) throws -> URL?
+    private let revealInFinderHandler: @MainActor (URL) -> Void
+    private let copyToPasteboardHandler: @MainActor (String) -> Void
     private let flushEditorHandler: ((@escaping @MainActor (Bool) -> Void) -> Void)?
     private let flushTimeoutDuration: Duration
     private let gitService = GitService()
@@ -114,6 +135,16 @@ final class VaultStore {
         var trashedNSURL: NSURL?
         try FileManager.default.trashItem(at: url, resultingItemURL: &trashedNSURL)
         return trashedNSURL as URL?
+    }
+
+    private static func defaultRevealInFinder(at url: URL) {
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    private static func defaultCopyToPasteboard(_ text: String) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
     }
 
     private func reconcileSelectedFolderForCurrentSection() {
@@ -204,13 +235,17 @@ final class VaultStore {
         startWatching: Bool = true,
         flushTimeout: Duration = .seconds(2),
         flushEditor: ((@escaping @MainActor (Bool) -> Void) -> Void)? = nil,
-        trashItem: @escaping (URL) throws -> URL? = VaultStore.defaultTrashItem
+        trashItem: @escaping (URL) throws -> URL? = VaultStore.defaultTrashItem,
+        revealInFinder: @escaping @MainActor (URL) -> Void = VaultStore.defaultRevealInFinder,
+        copyToPasteboard: @escaping @MainActor (String) -> Void = VaultStore.defaultCopyToPasteboard
     ) {
         self.vaultURL = initialVaultURL ?? Self.defaultLiveVaultURL(defaults: defaults)
         self.defaults = defaults
         self.flushTimeoutDuration = flushTimeout
         self.flushEditorHandler = flushEditor
         self.trashItemHandler = trashItem
+        self.revealInFinderHandler = revealInFinder
+        self.copyToPasteboardHandler = copyToPasteboard
         if let rawStyle = defaults.string(forKey: "notesapp.themeStyle"),
            let style = AppThemeStyle(rawValue: rawStyle) {
             self.themeStyle = style
@@ -854,41 +889,493 @@ final class VaultStore {
         }
     }
 
+    func promptNewNote(inFolder folderID: String) {
+        newNoteInFolderTarget = NewNoteInFolderTarget(vaultURL: vaultURL, folderPath: folderID)
+    }
+
+    func createNote(title rawTitle: String, inExistingFolder folderID: String, inVaultRoot expectedVaultRoot: URL? = nil) {
+        let vaultRoot = expectedVaultRoot ?? vaultURL
+        guard vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
+
+        if FolderMover.hasDotComponent(folderID) {
+            errorBanner = ErrorBanner(
+                summary: "Could not create note",
+                details: "Creating notes inside hidden folder \"\(folderID)\" is not supported.",
+                retryAction: nil
+            )
+            return
+        }
+
+        var trimmed = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.lowercased().hasSuffix(".md") {
+            let stripped = String(trimmed.dropLast(3)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !stripped.isEmpty {
+                trimmed = stripped
+            }
+        }
+        let finalTitle: String
+        if trimmed.isEmpty {
+            finalTitle = "Untitled Note"
+        } else {
+            do {
+                finalTitle = try FolderMover.validateSingleName(trimmed, allowReservedArchive: true)
+            } catch {
+                errorBanner = ErrorBanner(
+                    summary: "Invalid note name",
+                    details: error.localizedDescription,
+                    retryAction: nil
+                )
+                return
+            }
+        }
+
+        withFlushedEdits(
+            inVaultRoot: vaultRoot,
+            operationName: "creating note \"\(finalTitle)\""
+        ) { [weak self] in
+            guard let self else { return }
+            let folderURL: URL
+            do {
+                folderURL = try FolderMover.validateFolderPath(folderID, in: vaultRoot, expectingArchived: false)
+            } catch {
+                self.errorBanner = ErrorBanner(
+                    summary: "Could not create note",
+                    details: error.localizedDescription,
+                    retryAction: nil
+                )
+                return
+            }
+
+            guard FolderMover.isRealDirectory(at: folderURL) else {
+                self.reloadVault()
+                self.errorBanner = ErrorBanner(
+                    summary: "Could not create note",
+                    details: "Folder does not exist on disk: \(folderID)",
+                    retryAction: nil
+                )
+                return
+            }
+
+            let desiredURL = folderURL.appendingPathComponent("\(finalTitle).md")
+            let destURL = FolderMover.uniqueURL(for: desiredURL, isDirectory: false)
+            let canonicalVault = vaultRoot.standardizedFileURL.resolvingSymlinksInPath()
+            let vaultPrefix = canonicalVault.path.hasSuffix("/") ? canonicalVault.path : canonicalVault.path + "/"
+            let actualRel = destURL.path.hasPrefix(vaultPrefix)
+                ? String(destURL.path.dropFirst(vaultPrefix.count))
+                : "\(folderID)/\(destURL.lastPathComponent)"
+
+            do {
+                let initialBody = "# \(finalTitle)\n\n"
+                self.lastInternalWriteAt = Date()
+                try initialBody.write(to: destURL, atomically: true, encoding: .utf8)
+                self.lastInternalWriteAt = Date()
+                self.reloadVault()
+                if let created = self.allNotes.first(where: { $0.id == actualRel }) {
+                    self.selectNote(created)
+                    self.expandAncestors(of: created)
+                }
+                self.showToast("Created \"\(actualRel)\"")
+            } catch {
+                self.errorBanner = ErrorBanner(
+                    summary: "Could not create note",
+                    details: "CREATE \(destURL.path)\n\(error.localizedDescription)",
+                    retryAction: nil
+                )
+            }
+        }
+    }
+
     // MARK: - Rename Note (with 1-click Undo)
+
+    func promptRenameNote(_ note: NoteItem) {
+        let stem = URL(fileURLWithPath: note.relativePath).deletingPathExtension().lastPathComponent
+        renameNoteTarget = RenameNoteTarget(
+            vaultURL: vaultURL,
+            relativePath: note.relativePath,
+            initialTitle: stem
+        )
+    }
+
+    func promptRenameSelectedNote() {
+        guard let note = selectedNote else { return }
+        promptRenameNote(note)
+    }
 
     func renameSelectedNote(to rawNewTitle: String, announceUndo: Bool = true) {
         guard let note = selectedNote else { return }
-        let cleanTitle = rawNewTitle
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "/", with: "-")
-        guard !cleanTitle.isEmpty, cleanTitle != note.title else { return }
+        renameNote(note, to: rawNewTitle, announceUndo: announceUndo)
+    }
 
-        flushPendingSave()
-        let srcURL = vaultURL.appendingPathComponent(note.relativePath)
-        let newRel = note.folderPath.isEmpty ? "\(cleanTitle).md" : "\(note.folderPath)/\(cleanTitle).md"
-        let dstURL = uniqueURL(for: vaultURL.appendingPathComponent(newRel))
-        let actualRel = dstURL.path.replacingOccurrences(of: vaultURL.path + "/", with: "")
-        let oldTitle = note.title
+    func renameNote(_ note: NoteItem, to rawNewTitle: String, announceUndo: Bool = true) {
+        renameNote(
+            atRelativePath: note.relativePath,
+            to: rawNewTitle,
+            inVaultRoot: vaultURL,
+            announceUndo: announceUndo
+        )
+    }
 
-        do {
-            lastInternalWriteAt = Date()
-            try FileManager.default.moveItem(at: srcURL, to: dstURL)
-            selectedNoteID = actualRel
-            reloadVault()
-            if announceUndo {
-                showToast("Renamed to \"\(cleanTitle)\"", undoLabel: "Undo") { [weak self] in
-                    self?.renameSelectedNote(to: oldTitle, announceUndo: false)
-                }
-            } else {
-                showToast("Restored name \"\(cleanTitle)\"")
+    func renameNote(
+        atRelativePath relativePath: String,
+        to rawNewTitle: String,
+        inVaultRoot vaultRoot: URL,
+        announceUndo: Bool = true
+    ) {
+        guard vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else {
+            if !announceUndo {
+                showToast("Switch back to \(vaultRoot.lastPathComponent) to undo rename.")
             }
-        } catch {
-            errorBanner = ErrorBanner(
-                summary: "Could not rename \"\(note.title)\"",
-                details: "MOVE \(srcURL.path) -> \(dstURL.path)\n\(error.localizedDescription)",
-                retryAction: nil
-            )
+            return
         }
+
+        let oldStem = URL(fileURLWithPath: relativePath).deletingPathExtension().lastPathComponent
+        let trimmed = rawNewTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        withFlushedEdits(
+            inVaultRoot: vaultRoot,
+            operationName: "renaming \"\(oldStem)\"",
+            blockingFailedDraftsMatching: { $0.caseInsensitiveCompare(relativePath) == .orderedSame }
+        ) { [weak self] in
+            guard let self else { return }
+            do {
+                self.lastInternalWriteAt = Date()
+                guard let result = try FolderMover.renameNote(
+                    fromRelativePath: relativePath,
+                    toTitle: trimmed,
+                    in: vaultRoot
+                ) else {
+                    return
+                }
+                self.lastInternalWriteAt = Date()
+
+                if self.selectedNoteID?.caseInsensitiveCompare(result.fromRelativePath) == .orderedSame {
+                    self.selectedNoteID = result.toRelativePath
+                    self.editorLoadGeneration += 1
+                }
+
+                self.reloadVault()
+                let newStem = URL(fileURLWithPath: result.toRelativePath)
+                    .deletingPathExtension()
+                    .lastPathComponent
+                if announceUndo {
+                    self.showToast("Renamed to \"\(newStem)\"", undoLabel: "Undo") { [weak self] in
+                        self?.renameNote(
+                            atRelativePath: result.toRelativePath,
+                            to: oldStem,
+                            inVaultRoot: vaultRoot,
+                            announceUndo: false
+                        )
+                    }
+                } else {
+                    self.showToast("Restored name \"\(newStem)\"")
+                }
+            } catch {
+                self.reloadVault()
+                self.errorBanner = ErrorBanner(
+                    summary: "Could not rename \"\(oldStem)\"",
+                    details: error.localizedDescription,
+                    retryAction: nil
+                )
+            }
+        }
+    }
+
+    // MARK: - Rename Folder (with 1-click Undo)
+
+    func promptRenameFolder(_ folderID: String) {
+        let name = (folderID as NSString).lastPathComponent
+        renameFolderTarget = RenameFolderTarget(
+            vaultURL: vaultURL,
+            folderPath: folderID,
+            initialName: name
+        )
+    }
+
+    func renameFolder(_ folderID: String, to rawNewName: String, announceUndo: Bool = true) {
+        renameFolder(
+            atRelativePath: folderID,
+            to: rawNewName,
+            inVaultRoot: vaultURL,
+            announceUndo: announceUndo
+        )
+    }
+
+    func renameFolder(
+        atRelativePath folderID: String,
+        to rawNewName: String,
+        inVaultRoot vaultRoot: URL,
+        announceUndo: Bool = true
+    ) {
+        guard vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else {
+            if !announceUndo {
+                showToast("Switch back to \(vaultRoot.lastPathComponent) to undo rename.")
+            }
+            return
+        }
+
+        let oldName = (folderID as NSString).lastPathComponent
+        let trimmed = rawNewName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        withFlushedEdits(
+            inVaultRoot: vaultRoot,
+            operationName: "renaming folder \"\(oldName)\"",
+            blockingFailedDraftsMatching: { Self.folderContains(folderID, path: $0) }
+        ) { [weak self] in
+            guard let self else { return }
+            do {
+                self.lastInternalWriteAt = Date()
+                guard let result = try FolderMover.renameFolder(
+                    fromRelativePath: folderID,
+                    toName: trimmed,
+                    in: vaultRoot
+                ) else {
+                    return
+                }
+                self.lastInternalWriteAt = Date()
+
+                self.remapFolderRenameUIState(from: result.fromRelativePath, to: result.toRelativePath)
+                self.reloadVault()
+
+                let newName = (result.toRelativePath as NSString).lastPathComponent
+                if announceUndo {
+                    self.showToast("Renamed folder to \"\(newName)\"", undoLabel: "Undo") { [weak self] in
+                        self?.renameFolder(
+                            atRelativePath: result.toRelativePath,
+                            to: oldName,
+                            inVaultRoot: vaultRoot,
+                            announceUndo: false
+                        )
+                    }
+                } else {
+                    self.showToast("Restored folder \"\(newName)\"")
+                }
+            } catch {
+                self.reloadVault()
+                self.errorBanner = ErrorBanner(
+                    summary: "Could not rename folder \"\(oldName)\"",
+                    details: error.localizedDescription,
+                    retryAction: nil
+                )
+            }
+        }
+    }
+
+    private static func remapPath(_ path: String, from oldPrefix: String, to newPrefix: String) -> String {
+        if path == oldPrefix {
+            return newPrefix
+        }
+        if path.hasPrefix(oldPrefix + "/") {
+            return newPrefix + String(path.dropFirst(oldPrefix.count))
+        }
+        return path
+    }
+
+    private func remapFolderRenameUIState(from oldFolderPath: String, to newFolderPath: String) {
+        if let selected = selectedFolderPath {
+            selectedFolderPath = Self.remapPath(selected, from: oldFolderPath, to: newFolderPath)
+        }
+        expandedFolders = Set(expandedFolders.map { Self.remapPath($0, from: oldFolderPath, to: newFolderPath) })
+        if let noteID = selectedNoteID {
+            let remapped = Self.remapPath(noteID, from: oldFolderPath, to: newFolderPath)
+            if remapped != noteID {
+                selectedNoteID = remapped
+                editorLoadGeneration += 1
+            }
+        }
+        if let scrollReq = sidebarScrollRequest {
+            let remapped = Self.remapPath(scrollReq.folderID, from: oldFolderPath, to: newFolderPath)
+            if remapped != scrollReq.folderID {
+                sidebarScrollRequest = SidebarScrollRequest(folderID: remapped)
+            }
+        }
+    }
+
+    // MARK: - Duplicate Note & Folder (with 1-click Undo)
+
+    func duplicateSelectedNote() {
+        guard let note = selectedNote else { return }
+        duplicateNote(note)
+    }
+
+    func duplicateNote(_ note: NoteItem) {
+        let vaultRoot = vaultURL
+        withFlushedEdits(
+            inVaultRoot: vaultRoot,
+            operationName: "duplicating \"\(note.title)\"",
+            blockingFailedDraftsMatching: { $0.caseInsensitiveCompare(note.relativePath) == .orderedSame }
+        ) { [weak self] in
+            guard let self else { return }
+            do {
+                self.lastInternalWriteAt = Date()
+                let result = try FolderMover.duplicateNote(atRelativePath: note.relativePath, in: vaultRoot)
+                self.lastInternalWriteAt = Date()
+                self.reloadVault()
+
+                let copyTitle = URL(fileURLWithPath: result.copyRelativePath)
+                    .deletingPathExtension()
+                    .lastPathComponent
+                if let created = self.allNotes.first(where: { $0.id == result.copyRelativePath }) {
+                    self.selectNote(created)
+                }
+                self.showToast("Duplicated \"\(note.title)\"", undoLabel: "Undo") { [weak self] in
+                    self?.undoDuplicate(
+                        relativePath: result.copyRelativePath,
+                        label: copyTitle,
+                        isFolder: false,
+                        inVaultRoot: vaultRoot
+                    )
+                }
+            } catch {
+                self.reloadVault()
+                self.errorBanner = ErrorBanner(
+                    summary: "Could not duplicate \"\(note.title)\"",
+                    details: error.localizedDescription,
+                    retryAction: nil
+                )
+            }
+        }
+    }
+
+    func duplicateFolder(_ folderID: String) {
+        let vaultRoot = vaultURL
+        let folderName = (folderID as NSString).lastPathComponent
+        withFlushedEdits(
+            inVaultRoot: vaultRoot,
+            operationName: "duplicating folder \"\(folderName)\"",
+            blockingFailedDraftsMatching: { Self.folderContains(folderID, path: $0) }
+        ) { [weak self] in
+            guard let self else { return }
+            do {
+                self.lastInternalWriteAt = Date()
+                let result = try FolderMover.duplicateFolder(atRelativePath: folderID, in: vaultRoot)
+                self.lastInternalWriteAt = Date()
+                self.reloadVault()
+                self.expandFolderAncestors(of: result.copyRelativePath)
+
+                let copyName = (result.copyRelativePath as NSString).lastPathComponent
+                self.showToast("Duplicated folder \"\(folderName)\"", undoLabel: "Undo") { [weak self] in
+                    self?.undoDuplicate(
+                        relativePath: result.copyRelativePath,
+                        label: copyName,
+                        isFolder: true,
+                        inVaultRoot: vaultRoot
+                    )
+                }
+            } catch {
+                self.reloadVault()
+                self.errorBanner = ErrorBanner(
+                    summary: "Could not duplicate folder \"\(folderName)\"",
+                    details: error.localizedDescription,
+                    retryAction: nil
+                )
+            }
+        }
+    }
+
+    private func undoDuplicate(
+        relativePath: String,
+        label: String,
+        isFolder: Bool,
+        inVaultRoot vaultRoot: URL
+    ) {
+        guard vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else {
+            showToast("Switch back to \(vaultRoot.lastPathComponent) to undo duplicate.")
+            return
+        }
+
+        withFlushedEdits(
+            inVaultRoot: vaultRoot,
+            operationName: "undoing duplicate \"\(label)\"",
+            blockingFailedDraftsMatching: { id in
+                isFolder
+                    ? Self.folderContains(relativePath, path: id)
+                    : id.caseInsensitiveCompare(relativePath) == .orderedSame
+            }
+        ) { [weak self] in
+            guard let self else { return }
+            do {
+                let targetURL: URL
+                if isFolder {
+                    targetURL = try FolderMover.validateFolderPath(relativePath, in: vaultRoot)
+                    guard FolderMover.isRealDirectory(at: targetURL) else {
+                        self.reloadVault()
+                        self.showToast("Could not undo: \"\(label)\" was already moved or removed.")
+                        return
+                    }
+                } else {
+                    targetURL = try FolderMover.validateNotePath(relativePath, in: vaultRoot)
+                }
+
+                self.lastInternalWriteAt = Date()
+                _ = try self.trashItemHandler(targetURL)
+                self.lastInternalWriteAt = Date()
+
+                if isFolder {
+                    self.pruneFolderUIState(for: relativePath)
+                } else if self.selectedNoteID?.caseInsensitiveCompare(relativePath) == .orderedSame {
+                    self.selectedNoteID = nil
+                }
+
+                self.reloadVault()
+                self.showToast("Removed duplicate \"\(label)\"")
+            } catch FolderMoveError.sourceNotRegularFile, FolderMoveError.sourceNotDirectory {
+                self.reloadVault()
+                self.showToast("Could not undo: \"\(label)\" was already moved or removed.")
+            } catch {
+                self.reloadVault()
+                self.errorBanner = ErrorBanner(
+                    summary: "Could not undo duplicate \"\(label)\"",
+                    details: error.localizedDescription,
+                    retryAction: nil
+                )
+            }
+        }
+    }
+
+    // MARK: - Reveal in Finder & Copy Relative Path
+
+    func revealSelectedNote() {
+        guard let note = selectedNote else { return }
+        revealNote(note)
+    }
+
+    func revealNote(_ note: NoteItem) {
+        do {
+            let url = try FolderMover.validateNotePath(note.relativePath, in: vaultURL)
+            revealInFinderHandler(url)
+        } catch {
+            showToast("Could not reveal \"\(note.title)\": file not found.")
+        }
+    }
+
+    func revealFolder(_ folderID: String) {
+        do {
+            let url = try FolderMover.validateFolderPath(folderID, in: vaultURL)
+            guard FolderMover.isRealDirectory(at: url) else {
+                showToast("Could not reveal folder: not found on disk.")
+                return
+            }
+            revealInFinderHandler(url)
+        } catch {
+            showToast("Could not reveal folder: not found on disk.")
+        }
+    }
+
+    func copySelectedNoteRelativePath() {
+        guard let note = selectedNote else { return }
+        copyRelativePath(for: note)
+    }
+
+    func copyRelativePath(for note: NoteItem) {
+        copyToPasteboardHandler(note.relativePath)
+        showToast("Copied path \"\(note.relativePath)\"")
+    }
+
+    func copyRelativePath(forFolder folderID: String) {
+        copyToPasteboardHandler(folderID)
+        showToast("Copied path \"\(folderID)\"")
     }
 
     // MARK: - Unified Flush Boundary

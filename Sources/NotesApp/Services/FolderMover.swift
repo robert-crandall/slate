@@ -3,11 +3,15 @@ import Darwin
 
 enum FolderMoveError: LocalizedError, Equatable {
     case invalidPath(String)
+    case invalidName(String)
     case unsafeSymlinkAncestor(String)
+    case unsafeSymlinkDescendant(String)
+    case packageNotSupported(String)
     case archiveCaseConflict(String)
     case overlappingPaths
     case sourceNotDirectory(String)
     case sourceNotRegularFile(String)
+    case destinationExists(String)
     case conflictingAttachment(String)
     case typeConflict(String)
     case undoConflict(String)
@@ -16,8 +20,14 @@ enum FolderMoveError: LocalizedError, Equatable {
         switch self {
         case .invalidPath(let path):
             return "Invalid folder path: \(path)"
+        case .invalidName(let name):
+            return "Invalid name \"\(name)\". Use a single non-hidden name without path separators."
         case .unsafeSymlinkAncestor(let path):
             return "Refusing to move through or onto symlinked path: \(path)"
+        case .unsafeSymlinkDescendant(let path):
+            return "Refusing to copy folder containing symlink: \(path)"
+        case .packageNotSupported(let path):
+            return "Refusing to copy macOS package: \(path)"
         case .archiveCaseConflict(let actualName):
             return "Vault contains \"\(actualName)\" with different casing than \"_archive\". Rename it to \"_archive\" before archiving folders."
         case .overlappingPaths:
@@ -26,6 +36,8 @@ enum FolderMoveError: LocalizedError, Equatable {
             return "Folder does not exist on disk: \(path)"
         case .sourceNotRegularFile(let path):
             return "Note does not exist as a regular Markdown file on disk: \(path)"
+        case .destinationExists(let path):
+            return "\"\(path)\" already exists."
         case .conflictingAttachment(let path):
             return "Destination already contains attachment \"\(path)\". Move or rename it before archiving/restoring."
         case .typeConflict(let path):
@@ -34,6 +46,26 @@ enum FolderMoveError: LocalizedError, Equatable {
             return "Could not undo cleanly because \"\(path)\" now exists at the original location."
         }
     }
+}
+
+struct NoteRenameResult: Sendable, Equatable {
+    let fromRelativePath: String
+    let toRelativePath: String
+}
+
+struct FolderRenameResult: Sendable, Equatable {
+    let fromRelativePath: String
+    let toRelativePath: String
+}
+
+struct NoteDuplicateResult: Sendable, Equatable {
+    let sourceRelativePath: String
+    let copyRelativePath: String
+}
+
+struct FolderDuplicateResult: Sendable, Equatable {
+    let sourceRelativePath: String
+    let copyRelativePath: String
 }
 
 struct NoteMoveResult: Sendable, Equatable {
@@ -503,6 +535,309 @@ enum FolderMover {
 
     private static func canonicalPath(of url: URL) -> String {
         (try? url.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath) ?? url.standardizedFileURL.path
+    }
+
+    // MARK: - Single-Component Name Validation, Rename & Duplicate
+
+    static func validateSingleName(
+        _ rawName: String,
+        allowReservedArchive: Bool = false
+    ) throws -> String {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed != ".",
+              trimmed != "..",
+              !trimmed.hasPrefix("."),
+              !trimmed.contains("/"),
+              !trimmed.contains("\\"),
+              !trimmed.contains(":"),
+              !trimmed.contains("\0"),
+              !isIgnoredTopLevel(trimmed) else {
+            throw FolderMoveError.invalidName(trimmed)
+        }
+        if !allowReservedArchive && trimmed.lowercased() == "_archive" {
+            throw FolderMoveError.invalidName(trimmed)
+        }
+        return trimmed
+    }
+
+    static func hasDotComponent(_ relativePath: String) -> Bool {
+        relativePath.split(separator: "/").contains(where: { $0.hasPrefix(".") })
+    }
+
+    /// Renames a single Markdown note in place within its current folder.
+    /// Handles case-only renames on case-insensitive APFS via a unique temporary sibling hop with rollback.
+    /// Returns `nil` when the filename is unchanged.
+    static func renameNote(
+        fromRelativePath sourceRelPath: String,
+        toTitle rawNewTitle: String,
+        in vaultRoot: URL
+    ) throws -> NoteRenameResult? {
+        let canonicalVault = canonicalVaultRoot(vaultRoot)
+        let srcURL = try validateNotePath(sourceRelPath, in: vaultRoot)
+
+        var stemInput = rawNewTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if stemInput.lowercased().hasSuffix(".md") {
+            let stripped = String(stemInput.dropLast(3)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !stripped.isEmpty {
+                stemInput = stripped
+            }
+        }
+        let cleanTitle = try validateSingleName(stemInput, allowReservedArchive: true)
+        let newFileName = "\(cleanTitle).md"
+        if srcURL.lastPathComponent == newFileName {
+            return nil
+        }
+
+        let dstURL = srcURL.deletingLastPathComponent().appendingPathComponent(newFileName)
+        _ = try validateExistingAncestors(of: dstURL, inside: vaultRoot, allowSymlinkLeaf: false)
+
+        try performSiblingRename(from: srcURL, to: dstURL, canonicalVault: canonicalVault)
+        return NoteRenameResult(
+            fromRelativePath: relativeDisplayPath(of: srcURL, vaultRoot: canonicalVault),
+            toRelativePath: relativeDisplayPath(of: dstURL, vaultRoot: canonicalVault)
+        )
+    }
+
+    /// Renames a folder in place within its current parent directory (active or inside `_archive/`).
+    /// Rejects dot-folders, reserved `_archive`, collisions, traversal, and symlinked paths.
+    /// Handles case-only renames on case-insensitive APFS via a unique temporary sibling hop with rollback.
+    /// Returns `nil` when the folder name is unchanged.
+    static func renameFolder(
+        fromRelativePath sourceRelPath: String,
+        toName rawNewName: String,
+        in vaultRoot: URL
+    ) throws -> FolderRenameResult? {
+        guard !hasDotComponent(sourceRelPath) else {
+            throw FolderMoveError.invalidPath(sourceRelPath)
+        }
+        let canonicalVault = canonicalVaultRoot(vaultRoot)
+        let srcURL = try validateFolderPath(sourceRelPath, in: vaultRoot)
+        guard isRealDirectory(at: srcURL) else {
+            throw FolderMoveError.sourceNotDirectory(sourceRelPath)
+        }
+
+        let cleanName = try validateSingleName(rawNewName, allowReservedArchive: false)
+        if srcURL.lastPathComponent == cleanName {
+            return nil
+        }
+
+        let dstURL = srcURL.deletingLastPathComponent().appendingPathComponent(cleanName)
+        _ = try validateExistingAncestors(of: dstURL, inside: vaultRoot, allowSymlinkLeaf: false)
+
+        try performSiblingRename(from: srcURL, to: dstURL, canonicalVault: canonicalVault)
+        return FolderRenameResult(
+            fromRelativePath: relativeDisplayPath(of: srcURL, vaultRoot: canonicalVault),
+            toRelativePath: relativeDisplayPath(of: dstURL, vaultRoot: canonicalVault)
+        )
+    }
+
+    private static func performSiblingRename(
+        from srcURL: URL,
+        to dstURL: URL,
+        canonicalVault: URL
+    ) throws {
+        let fm = FileManager.default
+        if itemExists(at: dstURL) {
+            let isCaseOnlySameItem =
+                srcURL.lastPathComponent.caseInsensitiveCompare(dstURL.lastPathComponent) == .orderedSame
+                && canonicalPath(of: srcURL) == canonicalPath(of: dstURL)
+            guard isCaseOnlySameItem else {
+                throw FolderMoveError.destinationExists(
+                    relativeDisplayPath(of: dstURL, vaultRoot: canonicalVault)
+                )
+            }
+
+            let parent = srcURL.deletingLastPathComponent()
+            var tempURL: URL
+            repeat {
+                tempURL = parent.appendingPathComponent(".slate-rename-\(UUID().uuidString)")
+            } while itemExists(at: tempURL)
+
+            try fm.moveItem(at: srcURL, to: tempURL)
+            do {
+                try fm.moveItem(at: tempURL, to: dstURL)
+            } catch {
+                try? fm.moveItem(at: tempURL, to: srcURL)
+                throw error
+            }
+            return
+        }
+
+        try fm.moveItem(at: srcURL, to: dstURL)
+    }
+
+    /// Strips a trailing `" Copy"` or `" Copy <N>"` suffix so duplicating `"Foo Copy"` yields `"Foo Copy 2"`.
+    private static func copyBaseName(from stem: String) -> String {
+        if stem.hasSuffix(" Copy") {
+            let stripped = String(stem.dropLast(" Copy".count))
+            if !stripped.isEmpty { return stripped }
+        }
+        if let range = stem.range(of: " Copy ", options: .backwards) {
+            let suffix = stem[range.upperBound...]
+            if !suffix.isEmpty && suffix.allSatisfy(\.isNumber) {
+                let stripped = String(stem[..<range.lowerBound])
+                if !stripped.isEmpty { return stripped }
+            }
+        }
+        return stem
+    }
+
+    /// Allocates a unique sibling copy URL (`<name> Copy`, `<name> Copy 2`, ...),
+    /// checking both `lstat` and case-insensitive directory entries.
+    static func nextCopyURL(for srcURL: URL, isDirectory: Bool) -> URL {
+        let dir = srcURL.deletingLastPathComponent()
+        let existingLower = Set(
+            (try? FileManager.default.contentsOfDirectory(atPath: dir.path))?.map { $0.lowercased() } ?? []
+        )
+        let ext = isDirectory ? "" : srcURL.pathExtension
+        let rawStem = (isDirectory || ext.isEmpty)
+            ? srcURL.lastPathComponent
+            : srcURL.deletingPathExtension().lastPathComponent
+        let base = copyBaseName(from: rawStem)
+
+        func makeCandidate(counter: Int) -> URL {
+            let stem = counter == 1 ? "\(base) Copy" : "\(base) Copy \(counter)"
+            let name = ext.isEmpty ? stem : "\(stem).\(ext)"
+            return dir.appendingPathComponent(name)
+        }
+
+        var counter = 1
+        while true {
+            let candidate = makeCandidate(counter: counter)
+            if !itemExists(at: candidate) && !existingLower.contains(candidate.lastPathComponent.lowercased()) {
+                return candidate
+            }
+            counter += 1
+        }
+    }
+
+    /// Duplicates a single Markdown note into a unique sibling copy without mutating its bytes or frontmatter.
+    static func duplicateNote(
+        atRelativePath sourceRelPath: String,
+        in vaultRoot: URL
+    ) throws -> NoteDuplicateResult {
+        let canonicalVault = canonicalVaultRoot(vaultRoot)
+        let srcURL = try validateNotePath(sourceRelPath, in: vaultRoot)
+        let dstURL = nextCopyURL(for: srcURL, isDirectory: false)
+        _ = try validateExistingAncestors(of: dstURL, inside: vaultRoot, allowSymlinkLeaf: false)
+
+        try FileManager.default.copyItem(at: srcURL, to: dstURL)
+        return NoteDuplicateResult(
+            sourceRelativePath: relativeDisplayPath(of: srcURL, vaultRoot: canonicalVault),
+            copyRelativePath: relativeDisplayPath(of: dstURL, vaultRoot: canonicalVault)
+        )
+    }
+
+    /// Recursively duplicates a folder into a unique sibling copy (`<name> Copy`, `<name> Copy 2`, ...),
+    /// preserving active vs `_archive/` location. Rejects symlinks, macOS packages, dot-folders, and traversal.
+    /// Copies into a hidden temporary sibling first so no partial copy is exposed on failure.
+    static func duplicateFolder(
+        atRelativePath sourceRelPath: String,
+        in vaultRoot: URL
+    ) throws -> FolderDuplicateResult {
+        guard !hasDotComponent(sourceRelPath) else {
+            throw FolderMoveError.invalidPath(sourceRelPath)
+        }
+        let canonicalVault = canonicalVaultRoot(vaultRoot)
+        let srcURL = try validateFolderPath(sourceRelPath, in: vaultRoot)
+        guard isRealDirectory(at: srcURL) else {
+            throw FolderMoveError.sourceNotDirectory(sourceRelPath)
+        }
+
+        try preflightFolderCopy(at: srcURL, canonicalVault: canonicalVault)
+
+        let dstURL = nextCopyURL(for: srcURL, isDirectory: true)
+        _ = try validateExistingAncestors(of: dstURL, inside: vaultRoot, allowSymlinkLeaf: false)
+        guard !pathsOverlap(srcURL, dstURL) else {
+            throw FolderMoveError.overlappingPaths
+        }
+
+        let fm = FileManager.default
+        let parent = srcURL.deletingLastPathComponent()
+        var tempURL: URL
+        repeat {
+            tempURL = parent.appendingPathComponent(".slate-copy-\(UUID().uuidString)")
+        } while itemExists(at: tempURL)
+
+        do {
+            try fm.createDirectory(at: tempURL, withIntermediateDirectories: false)
+            try copyDirectoryContents(from: srcURL, to: tempURL, canonicalVault: canonicalVault)
+            try fm.moveItem(at: tempURL, to: dstURL)
+            return FolderDuplicateResult(
+                sourceRelativePath: relativeDisplayPath(of: srcURL, vaultRoot: canonicalVault),
+                copyRelativePath: relativeDisplayPath(of: dstURL, vaultRoot: canonicalVault)
+            )
+        } catch {
+            if itemExists(at: tempURL) {
+                try? fm.removeItem(at: tempURL)
+            }
+            throw error
+        }
+    }
+
+    private static func isPackageDirectory(at url: URL) -> Bool {
+        (try? url.resourceValues(forKeys: [.isPackageKey]).isPackage) == true
+    }
+
+    private static func preflightFolderCopy(at dirURL: URL, canonicalVault: URL) throws {
+        let fm = FileManager.default
+        let children = try fm.contentsOfDirectory(atPath: dirURL.path).sorted()
+        for name in children {
+            if name == ".DS_Store" { continue }
+            let childURL = dirURL.appendingPathComponent(name)
+            if isSymbolicLink(at: childURL) {
+                throw FolderMoveError.unsafeSymlinkDescendant(
+                    relativeDisplayPath(of: childURL, vaultRoot: canonicalVault)
+                )
+            }
+            if isRealDirectory(at: childURL) {
+                if isPackageDirectory(at: childURL) {
+                    throw FolderMoveError.packageNotSupported(
+                        relativeDisplayPath(of: childURL, vaultRoot: canonicalVault)
+                    )
+                }
+                try preflightFolderCopy(at: childURL, canonicalVault: canonicalVault)
+            } else if !isRegularFile(at: childURL) {
+                throw FolderMoveError.invalidPath(
+                    relativeDisplayPath(of: childURL, vaultRoot: canonicalVault)
+                )
+            }
+        }
+    }
+
+    private static func copyDirectoryContents(
+        from srcDir: URL,
+        to dstDir: URL,
+        canonicalVault: URL
+    ) throws {
+        let fm = FileManager.default
+        let children = try fm.contentsOfDirectory(atPath: srcDir.path).sorted()
+        for name in children {
+            if name == ".DS_Store" { continue }
+            let srcChild = srcDir.appendingPathComponent(name)
+            let dstChild = dstDir.appendingPathComponent(name)
+            if isSymbolicLink(at: srcChild) {
+                throw FolderMoveError.unsafeSymlinkDescendant(
+                    relativeDisplayPath(of: srcChild, vaultRoot: canonicalVault)
+                )
+            }
+            if isRealDirectory(at: srcChild) {
+                if isPackageDirectory(at: srcChild) {
+                    throw FolderMoveError.packageNotSupported(
+                        relativeDisplayPath(of: srcChild, vaultRoot: canonicalVault)
+                    )
+                }
+                try fm.createDirectory(at: dstChild, withIntermediateDirectories: false)
+                try copyDirectoryContents(from: srcChild, to: dstChild, canonicalVault: canonicalVault)
+            } else if isRegularFile(at: srcChild) {
+                try fm.copyItem(at: srcChild, to: dstChild)
+            } else {
+                throw FolderMoveError.invalidPath(
+                    relativeDisplayPath(of: srcChild, vaultRoot: canonicalVault)
+                )
+            }
+        }
     }
 
     // MARK: - Internal Helpers

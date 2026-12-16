@@ -448,4 +448,124 @@ final class FolderMoverTests: XCTestCase {
         XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Projects/Spec.md")))
         XCTAssertTrue(FolderMover.isRealDirectory(at: preExistingArchiveDir))
     }
+
+    func testRenameNoteCaseOnlyCollisionAndValidation() throws {
+        try writeFile("Projects/spec.md", content: "# Spec\n")
+        try writeFile("Projects/Other.md", content: "# Other\n")
+
+        // Case-only rename on APFS must update exact directory entry casing without colliding.
+        let caseRenamed = try XCTUnwrap(FolderMover.renameNote(
+            fromRelativePath: "Projects/spec.md",
+            toTitle: "Spec",
+            in: vaultRoot
+        ))
+        XCTAssertEqual(caseRenamed.fromRelativePath, "Projects/spec.md")
+        XCTAssertEqual(caseRenamed.toRelativePath, "Projects/Spec.md")
+        let entries = try FileManager.default.contentsOfDirectory(
+            atPath: vaultRoot.appendingPathComponent("Projects").path
+        )
+        XCTAssertTrue(entries.contains("Spec.md"))
+        XCTAssertFalse(entries.contains("spec.md"))
+
+        // Exact same name is a no-op.
+        XCTAssertNil(try FolderMover.renameNote(fromRelativePath: "Projects/Spec.md", toTitle: "Spec", in: vaultRoot))
+
+        // Collision rejects without overwriting.
+        XCTAssertThrowsError(try FolderMover.renameNote(
+            fromRelativePath: "Projects/Spec.md",
+            toTitle: "Other",
+            in: vaultRoot
+        )) { error in
+            XCTAssertEqual(error as? FolderMoveError, .destinationExists("Projects/Other.md"))
+        }
+
+        // Traversal, hidden names, path separators, and symlinks are rejected.
+        XCTAssertThrowsError(try FolderMover.renameNote(fromRelativePath: "Projects/Spec.md", toTitle: "../Escape", in: vaultRoot))
+        XCTAssertThrowsError(try FolderMover.renameNote(fromRelativePath: "Projects/Spec.md", toTitle: ".hidden", in: vaultRoot))
+        XCTAssertThrowsError(try FolderMover.renameNote(fromRelativePath: "Projects/Spec.md", toTitle: "Sub/Name", in: vaultRoot))
+
+        let outside = tempRoot.appendingPathComponent("outside.md")
+        try "# Outside\n".write(to: outside, atomically: true, encoding: .utf8)
+        let symNote = vaultRoot.appendingPathComponent("Projects/Sym.md")
+        try FileManager.default.createSymbolicLink(at: symNote, withDestinationURL: outside)
+        XCTAssertThrowsError(try FolderMover.renameNote(fromRelativePath: "Projects/Sym.md", toTitle: "Renamed", in: vaultRoot)) { error in
+            XCTAssertEqual(error as? FolderMoveError, .unsafeSymlinkAncestor("Projects/Sym.md"))
+        }
+    }
+
+    func testRenameFolderCaseOnlyCollisionArchiveAndDotValidation() throws {
+        try writeFile("projects/Alpha.md", content: "# Alpha\n")
+        try writeFile("Work/Beta.md", content: "# Beta\n")
+        try writeFile("_archive/Old/Gamma.md", content: "# Gamma\n")
+        try writeFile(".secret/Note.md", content: "# Secret\n")
+
+        // Case-only rename on APFS
+        let caseRenamed = try XCTUnwrap(FolderMover.renameFolder(
+            fromRelativePath: "projects",
+            toName: "Projects",
+            in: vaultRoot
+        ))
+        XCTAssertEqual(caseRenamed.fromRelativePath, "projects")
+        XCTAssertEqual(caseRenamed.toRelativePath, "Projects")
+        let rootEntries = try FileManager.default.contentsOfDirectory(atPath: vaultRoot.path)
+        XCTAssertTrue(rootEntries.contains("Projects"))
+        XCTAssertFalse(rootEntries.contains("projects"))
+
+        // Archived folder rename preserves `_archive/` parent
+        let archiveRenamed = try XCTUnwrap(FolderMover.renameFolder(
+            fromRelativePath: "_archive/Old",
+            toName: "Legacy",
+            in: vaultRoot
+        ))
+        XCTAssertEqual(archiveRenamed.toRelativePath, "_archive/Legacy")
+        XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("_archive/Legacy/Gamma.md")))
+
+        // Collision, reserved `_archive`, dot-folder source & target are rejected
+        XCTAssertThrowsError(try FolderMover.renameFolder(fromRelativePath: "Projects", toName: "Work", in: vaultRoot)) { error in
+            XCTAssertEqual(error as? FolderMoveError, .destinationExists("Work"))
+        }
+        XCTAssertThrowsError(try FolderMover.renameFolder(fromRelativePath: "Projects", toName: "_archive", in: vaultRoot))
+        XCTAssertThrowsError(try FolderMover.renameFolder(fromRelativePath: "Projects", toName: ".hidden", in: vaultRoot))
+        XCTAssertThrowsError(try FolderMover.renameFolder(fromRelativePath: ".secret", toName: "Visible", in: vaultRoot))
+    }
+
+    func testDuplicateNoteAndFolderNumberingBytesArchiveAndSymlinkSafety() throws {
+        let originalBytes = "# Plain Note\n\nNo frontmatter added.\n"
+        try writeFile("Projects/Spec.md", content: originalBytes)
+
+        let copy1 = try FolderMover.duplicateNote(atRelativePath: "Projects/Spec.md", in: vaultRoot)
+        XCTAssertEqual(copy1.copyRelativePath, "Projects/Spec Copy.md")
+        XCTAssertEqual(
+            try String(contentsOf: vaultRoot.appendingPathComponent(copy1.copyRelativePath), encoding: .utf8),
+            originalBytes
+        )
+
+        let copy2 = try FolderMover.duplicateNote(atRelativePath: "Projects/Spec.md", in: vaultRoot)
+        XCTAssertEqual(copy2.copyRelativePath, "Projects/Spec Copy 2.md")
+
+        // Duplicating "Spec Copy.md" continues numbering instead of "Spec Copy Copy.md"
+        let copy3 = try FolderMover.duplicateNote(atRelativePath: "Projects/Spec Copy.md", in: vaultRoot)
+        XCTAssertEqual(copy3.copyRelativePath, "Projects/Spec Copy 3.md")
+
+        // Archived folder duplication preserves `_archive/` location
+        try writeFile("_archive/Old/Sub/Doc.md", content: "# Doc\n")
+        let archCopy = try FolderMover.duplicateFolder(atRelativePath: "_archive/Old", in: vaultRoot)
+        XCTAssertEqual(archCopy.copyRelativePath, "_archive/Old Copy")
+        XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("_archive/Old Copy/Sub/Doc.md")))
+
+        // Symlink inside folder rejects copy and leaves no partial copy behind
+        let outside = tempRoot.appendingPathComponent("secret.txt")
+        try "secret".write(to: outside, atomically: true, encoding: .utf8)
+        try writeFile("HasLink/Good.md", content: "# Good\n")
+        try FileManager.default.createSymbolicLink(
+            at: vaultRoot.appendingPathComponent("HasLink/Escape.txt"),
+            withDestinationURL: outside
+        )
+        XCTAssertThrowsError(try FolderMover.duplicateFolder(atRelativePath: "HasLink", in: vaultRoot)) { error in
+            XCTAssertEqual(error as? FolderMoveError, .unsafeSymlinkDescendant("HasLink/Escape.txt"))
+        }
+        XCTAssertFalse(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("HasLink Copy")))
+        let rootEntries = try FileManager.default.contentsOfDirectory(atPath: vaultRoot.path)
+        XCTAssertFalse(rootEntries.contains(where: { $0.hasPrefix(".slate-copy-") }))
+    }
 }

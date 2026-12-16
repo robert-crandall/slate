@@ -7,6 +7,8 @@ struct ContentView: View {
 
     @State private var showErrorDetails = false
     @State private var renameDraft: String = ""
+    @State private var renameFolderDraft: String = ""
+    @State private var newNoteDraft: String = ""
     @State private var newFolderDraft: String = ""
 
     private var effectiveScheme: ColorScheme {
@@ -106,19 +108,95 @@ struct ContentView: View {
         .animation(.easeOut(duration: 0.14), value: store.showSidebar)
         .animation(.easeOut(duration: 0.14), value: store.useThreePaneLayout)
         .animation(.easeOut(duration: 0.16), value: store.toast)
-        .onChange(of: store.showRenamePrompt) { _, isShowing in
-            if isShowing {
-                renameDraft = store.selectedNote?.title ?? ""
+        .onChange(of: store.renameNoteTarget) { _, target in
+            if let target {
+                renameDraft = target.initialTitle
             }
         }
-        .alert("Rename Note", isPresented: $store.showRenamePrompt) {
+        .alert(
+            "Rename Note",
+            isPresented: Binding(
+                get: { store.renameNoteTarget != nil },
+                set: { isPresented in
+                    if !isPresented {
+                        store.renameNoteTarget = nil
+                    }
+                }
+            ),
+            presenting: store.renameNoteTarget
+        ) { target in
             TextField("Note title", text: $renameDraft)
             Button("Rename") {
-                store.renameSelectedNote(to: renameDraft)
+                let draft = renameDraft
+                store.renameNote(
+                    atRelativePath: target.relativePath,
+                    to: draft,
+                    inVaultRoot: target.vaultURL
+                )
             }
             Button("Cancel", role: .cancel) {}
-        } message: {
+        } message: { _ in
             Text("Enter a new filename (without .md).")
+        }
+        .onChange(of: store.renameFolderTarget) { _, target in
+            if let target {
+                renameFolderDraft = target.initialName
+            }
+        }
+        .alert(
+            "Rename Folder",
+            isPresented: Binding(
+                get: { store.renameFolderTarget != nil },
+                set: { isPresented in
+                    if !isPresented {
+                        store.renameFolderTarget = nil
+                    }
+                }
+            ),
+            presenting: store.renameFolderTarget
+        ) { target in
+            TextField("Folder name", text: $renameFolderDraft)
+            Button("Rename") {
+                let draft = renameFolderDraft
+                store.renameFolder(
+                    atRelativePath: target.folderPath,
+                    to: draft,
+                    inVaultRoot: target.vaultURL
+                )
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { target in
+            Text("Rename \"\(target.initialName)\".")
+        }
+        .onChange(of: store.newNoteInFolderTarget) { _, target in
+            if target != nil {
+                newNoteDraft = ""
+            }
+        }
+        .alert(
+            "New Note",
+            isPresented: Binding(
+                get: { store.newNoteInFolderTarget != nil },
+                set: { isPresented in
+                    if !isPresented {
+                        store.newNoteInFolderTarget = nil
+                    }
+                }
+            ),
+            presenting: store.newNoteInFolderTarget
+        ) { target in
+            TextField("Note title", text: $newNoteDraft)
+            Button("Create") {
+                let draft = newNoteDraft
+                store.createNote(
+                    title: draft,
+                    inExistingFolder: target.folderPath,
+                    inVaultRoot: target.vaultURL
+                )
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { target in
+            Text("Create a note inside \(target.folderPath)/.")
         }
     }
 
