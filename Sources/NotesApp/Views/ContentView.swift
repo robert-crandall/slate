@@ -49,6 +49,32 @@ struct ContentView: View {
                 }
             }
             .background(palette.canvas)
+            .onChange(of: store.newFolderParentPath) { _, parentPath in
+                if parentPath != nil {
+                    newFolderDraft = ""
+                }
+            }
+            .alert(
+                "New Folder",
+                isPresented: Binding(
+                    get: { store.newFolderParentPath != nil },
+                    set: { isPresented in
+                        if !isPresented {
+                            store.newFolderParentPath = nil
+                        }
+                    }
+                ),
+                presenting: store.newFolderParentPath
+            ) { parentFolderID in
+                TextField("Folder name", text: $newFolderDraft)
+                Button("Create") {
+                    let name = newFolderDraft
+                    store.createFolder(named: name, inside: parentFolderID)
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { parentFolderID in
+                Text("Create a subfolder inside \(parentFolderID)/.")
+            }
 
             // Quick Switcher overlay (⌘K / ⇧⌘O)
             if store.showQuickSwitcher {
@@ -93,32 +119,6 @@ struct ContentView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Enter a new filename (without .md).")
-        }
-        .onChange(of: store.newFolderParentPath) { _, parentPath in
-            if parentPath != nil {
-                newFolderDraft = ""
-            }
-        }
-        .alert(
-            "New Folder",
-            isPresented: Binding(
-                get: { store.newFolderParentPath != nil },
-                set: { isPresented in
-                    if !isPresented {
-                        store.newFolderParentPath = nil
-                    }
-                }
-            ),
-            presenting: store.newFolderParentPath
-        ) { parentFolderID in
-            TextField("Folder name", text: $newFolderDraft)
-            Button("Create") {
-                let name = newFolderDraft
-                store.createFolder(named: name, inside: parentFolderID)
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: { parentFolderID in
-            Text("Create a subfolder inside \(parentFolderID)/.")
         }
     }
 
