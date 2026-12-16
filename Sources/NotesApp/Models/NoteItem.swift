@@ -39,6 +39,25 @@ enum NoteDropDestination: Hashable, Sendable {
     case archiveSection
 }
 
+struct FolderBreadcrumb: Identifiable, Hashable, Sendable {
+    let id: String
+    let name: String
+
+    static func breadcrumbs(forFolderPath folderPath: String, isArchived: Bool) -> [FolderBreadcrumb] {
+        guard !folderPath.isEmpty else { return [] }
+        var parts = folderPath.split(separator: "/").map(String.init)
+        var acc = ""
+        if isArchived, parts.first == "_archive" {
+            parts.removeFirst()
+            acc = "_archive"
+        }
+        return parts.map { part in
+            acc = acc.isEmpty ? part : "\(acc)/\(part)"
+            return FolderBreadcrumb(id: acc, name: part)
+        }
+    }
+}
+
 struct NoteItem: Identifiable, Hashable, Sendable {
     /// Vault-relative POSIX path, e.g. "Projects/Roadmap.md" or "_archive/Old Note.md"
     let id: String
@@ -57,6 +76,10 @@ struct NoteItem: Identifiable, Hashable, Sendable {
 
     var pathComponents: [String] {
         relativePath.split(separator: "/").map(String.init)
+    }
+
+    var folderBreadcrumbs: [FolderBreadcrumb] {
+        FolderBreadcrumb.breadcrumbs(forFolderPath: folderPath, isArchived: isArchived)
     }
 
     var displayFolder: String {

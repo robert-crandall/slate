@@ -2,6 +2,19 @@ import Foundation
 import AppKit
 import Observation
 
+struct SidebarScrollRequest: Equatable {
+    let id = UUID()
+    let folderID: String
+
+    var rootFolderID: String {
+        let parts = folderID.split(separator: "/").map(String.init)
+        if parts.first == "_archive", parts.count >= 2 {
+            return "_archive/\(parts[1])"
+        }
+        return parts.first ?? folderID
+    }
+}
+
 @MainActor
 @Observable
 final class VaultStore {
@@ -50,6 +63,7 @@ final class VaultStore {
         didSet { defaults.set(useThreePaneLayout, forKey: "notesapp.useThreePaneLayout") }
     }
     var selectedFolderPath: String? = nil
+    var sidebarScrollRequest: SidebarScrollRequest? = nil
     var noteListFilterText: String = ""
     var noteListSortOrder: NoteListSortOrder = .modifiedNewest {
         didSet { defaults.set(noteListSortOrder.rawValue, forKey: "notesapp.noteListSortOrder") }
@@ -655,18 +669,37 @@ final class VaultStore {
         expandFolderAncestors(of: note.folderPath)
     }
 
+    func jumpToFolder(_ folderID: String) {
+        let isArchivedTarget = folderID.hasPrefix("_archive/")
+        let targetID = resolveIndexedFolderPath(folderID, expectingArchived: isArchivedTarget) ?? folderID
+        showSidebar = true
+        sidebarSection = isArchivedTarget ? .archive : .notes
+        expandFolderAncestors(of: targetID)
+        if useThreePaneLayout {
+            selectedFolderPath = targetID
+        }
+        sidebarScrollRequest = SidebarScrollRequest(folderID: targetID)
+    }
+
+    func jumpToArchiveSection() {
+        showSidebar = true
+        sidebarSection = .archive
+        selectedFolderPath = nil
+        sidebarScrollRequest = nil
+    }
+
+    func consumeSidebarScrollRequest(_ id: UUID) {
+        if sidebarScrollRequest?.id == id {
+            sidebarScrollRequest = nil
+        }
+    }
+
     private func expandFolderAncestors(of folderPath: String) {
-        guard !folderPath.isEmpty, folderPath != "_archive" else { return }
-        var parts = folderPath.split(separator: "/").map(String.init)
-        var acc = ""
-        if parts.first == "_archive" {
-            parts.removeFirst()
-            acc = "_archive"
-        }
-        for part in parts {
-            acc = acc.isEmpty ? part : "\(acc)/\(part)"
-            expandedFolders.insert(acc)
-        }
+        let crumbs = FolderBreadcrumb.breadcrumbs(
+            forFolderPath: folderPath,
+            isArchived: folderPath == "_archive" || folderPath.hasPrefix("_archive/")
+        )
+        expandedFolders.formUnion(crumbs.map(\.id))
     }
 
     func openWikilink(_ rawTarget: String) {

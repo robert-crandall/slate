@@ -863,4 +863,106 @@ final class VaultStoreFolderTests: XCTestCase {
         retry()
         XCTAssertEqual(store.selectedNoteID, "Projects/C.md")
     }
+
+    func testFolderBreadcrumbsBuildAccuratePathsForActiveArchivedAndNestedArchiveNames() throws {
+        try writeNote("Loose.md", content: "# Loose\n")
+        try writeNote("Projects/Alpha/Sub/Spec.md", content: "# Spec\n")
+        try writeNote("Projects/_archive/Keep.md", content: "# Keep\n")
+        try writeNote("_archive/ArchivedLoose.md", content: "# ArchivedLoose\n")
+        try writeNote("_archive/Work/Q1/Report.md", content: "# Report\n")
+
+        let store = makeStore()
+
+        let loose = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Loose.md" }))
+        XCTAssertEqual(loose.folderBreadcrumbs, [])
+
+        let nested = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Projects/Alpha/Sub/Spec.md" }))
+        XCTAssertEqual(nested.folderBreadcrumbs, [
+            FolderBreadcrumb(id: "Projects", name: "Projects"),
+            FolderBreadcrumb(id: "Projects/Alpha", name: "Alpha"),
+            FolderBreadcrumb(id: "Projects/Alpha/Sub", name: "Sub")
+        ])
+
+        let nestedArchiveNamed = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Projects/_archive/Keep.md" }))
+        XCTAssertFalse(nestedArchiveNamed.isArchived)
+        XCTAssertEqual(nestedArchiveNamed.folderBreadcrumbs, [
+            FolderBreadcrumb(id: "Projects", name: "Projects"),
+            FolderBreadcrumb(id: "Projects/_archive", name: "_archive")
+        ])
+
+        let archivedLoose = try XCTUnwrap(store.allNotes.first(where: { $0.id == "_archive/ArchivedLoose.md" }))
+        XCTAssertTrue(archivedLoose.isArchived)
+        XCTAssertEqual(archivedLoose.folderBreadcrumbs, [])
+
+        let archivedNested = try XCTUnwrap(store.allNotes.first(where: { $0.id == "_archive/Work/Q1/Report.md" }))
+        XCTAssertTrue(archivedNested.isArchived)
+        XCTAssertEqual(archivedNested.folderBreadcrumbs, [
+            FolderBreadcrumb(id: "_archive/Work", name: "Work"),
+            FolderBreadcrumb(id: "_archive/Work/Q1", name: "Q1")
+        ])
+    }
+
+    func testJumpToFolderAndArchiveRevealSidebarExpandAncestorsAndRequestScroll() throws {
+        try writeNote("Projects/Alpha/Sub/Spec.md", content: "# Spec\n")
+        try writeNote("_archive/Work/Q1/Report.md", content: "# Report\n")
+
+        let store = makeStore()
+        let spec = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Projects/Alpha/Sub/Spec.md" }))
+        store.selectNote(spec)
+        let genBefore = store.editorLoadGeneration
+
+        // Jumping from Recent with hidden sidebar reveals sidebar, switches to Notes, expands target, and emits scroll request.
+        store.showSidebar = false
+        store.useThreePaneLayout = true
+        store.sidebarSection = .recent
+        store.expandedFolders = []
+        store.jumpToFolder("Projects/Alpha")
+
+        XCTAssertTrue(store.showSidebar)
+        XCTAssertEqual(store.sidebarSection, .notes)
+        XCTAssertEqual(store.selectedFolderPath, "Projects/Alpha")
+        XCTAssertTrue(store.expandedFolders.contains("Projects"))
+        XCTAssertTrue(store.expandedFolders.contains("Projects/Alpha"))
+        XCTAssertEqual(store.selectedNoteID, "Projects/Alpha/Sub/Spec.md")
+        XCTAssertEqual(store.editorLoadGeneration, genBefore)
+
+        let firstRequest = try XCTUnwrap(store.sidebarScrollRequest)
+        XCTAssertEqual(firstRequest.folderID, "Projects/Alpha")
+        XCTAssertEqual(firstRequest.rootFolderID, "Projects")
+
+        // Re-clicking the same breadcrumb generates a fresh request ID so scroll re-triggers.
+        store.jumpToFolder("Projects/Alpha")
+        let secondRequest = try XCTUnwrap(store.sidebarScrollRequest)
+        XCTAssertNotEqual(secondRequest.id, firstRequest.id)
+        store.consumeSidebarScrollRequest(firstRequest.id)
+        XCTAssertEqual(store.sidebarScrollRequest?.id, secondRequest.id)
+        store.consumeSidebarScrollRequest(secondRequest.id)
+        XCTAssertNil(store.sidebarScrollRequest)
+
+        // Jumping to an archived folder switches to Archive and sets rootFolderID properly.
+        store.jumpToFolder("_archive/Work/Q1")
+        XCTAssertEqual(store.sidebarSection, .archive)
+        XCTAssertEqual(store.selectedFolderPath, "_archive/Work/Q1")
+        XCTAssertTrue(store.expandedFolders.contains("_archive/Work"))
+        XCTAssertTrue(store.expandedFolders.contains("_archive/Work/Q1"))
+        XCTAssertEqual(store.sidebarScrollRequest?.rootFolderID, "_archive/Work")
+
+        // Jumping to Archive badge clears selectedFolderPath and keeps sidebar visible in Archive.
+        store.showSidebar = false
+        store.jumpToArchiveSection()
+        XCTAssertTrue(store.showSidebar)
+        XCTAssertEqual(store.sidebarSection, .archive)
+        XCTAssertNil(store.selectedFolderPath)
+        XCTAssertNil(store.sidebarScrollRequest)
+
+        // In 2-pane mode, jumping expands and requests scroll without mutating 3-pane selectedFolderPath.
+        store.useThreePaneLayout = false
+        store.selectedFolderPath = "Other"
+        store.expandedFolders = []
+        store.jumpToFolder("Projects/Alpha")
+        XCTAssertEqual(store.sidebarSection, .notes)
+        XCTAssertTrue(store.expandedFolders.contains("Projects/Alpha"))
+        XCTAssertEqual(store.selectedFolderPath, "Other")
+        XCTAssertEqual(store.sidebarScrollRequest?.folderID, "Projects/Alpha")
+    }
 }

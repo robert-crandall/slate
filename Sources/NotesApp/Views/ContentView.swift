@@ -292,52 +292,56 @@ struct ContentView: View {
     }
 
     private func breadcrumbBar(for note: NoteItem) -> some View {
-        HStack(spacing: 5) {
+        let crumbs = note.folderBreadcrumbs
+
+        return HStack(spacing: 2) {
             if note.isArchived {
-                Text("Archive")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(palette.warning)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(
-                        RoundedRectangle(cornerRadius: 4)
-                            .fill(palette.warningSoft)
-                    )
+                BreadcrumbSegmentButton(
+                    title: "Archive",
+                    helpText: "Show Archive in sidebar",
+                    isArchive: true,
+                    palette: palette
+                ) {
+                    store.jumpToArchiveSection()
+                }
+                .padding(.trailing, 3)
             }
 
-            let folderParts = note.folderPath
-                .replacingOccurrences(of: "_archive/", with: "")
-                .split(separator: "/")
-                .map(String.init)
-                .filter { $0 != "_archive" }
+            ForEach(Array(crumbs.enumerated()), id: \.element.id) { idx, crumb in
+                BreadcrumbSegmentButton(
+                    title: crumb.name,
+                    helpText: "Show \(crumb.id) in sidebar",
+                    isArchive: false,
+                    palette: palette
+                ) {
+                    store.jumpToFolder(crumb.id)
+                }
 
-            ForEach(Array(folderParts.enumerated()), id: \.offset) { idx, part in
-                Text(part)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(palette.inkMuted)
-                    .lineLimit(1)
-                if idx < folderParts.count - 1 {
+                if idx < crumbs.count - 1 {
                     Text("/")
                         .font(.system(size: 12))
                         .foregroundStyle(palette.inkMuted.opacity(0.6))
                 }
             }
 
-            if !folderParts.isEmpty {
+            if !crumbs.isEmpty {
                 Text("/")
                     .font(.system(size: 12))
                     .foregroundStyle(palette.inkMuted.opacity(0.6))
+                    .padding(.trailing, 3)
             }
 
             Text(note.title)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(palette.inkPrimary)
                 .lineLimit(1)
+                .layoutPriority(1)
 
             if store.gitStatus.dirtyPaths.contains(note.relativePath) {
                 Circle()
                     .fill(palette.warning)
                     .frame(width: 6, height: 6)
+                    .padding(.leading, 3)
                     .help("Uncommitted changes")
             }
         }
@@ -521,5 +525,42 @@ struct ContentView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .background(palette.dangerSoft)
+    }
+}
+
+private struct BreadcrumbSegmentButton: View {
+    let title: String
+    let helpText: String
+    let isArchive: Bool
+    let palette: Palette
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(isArchive ? .system(size: 12, weight: .medium) : .system(size: 12.5))
+                .foregroundStyle(isArchive ? palette.warning : (isHovering ? palette.inkPrimary : palette.inkMuted))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .padding(.horizontal, isArchive ? 6 : 4)
+                .padding(.vertical, isArchive ? 2 : 3)
+                .background(
+                    RoundedRectangle(cornerRadius: isArchive ? 4 : Radius.chip)
+                        .fill(
+                            isArchive
+                                ? (isHovering ? palette.warning.opacity(0.22) : palette.warningSoft)
+                                : (isHovering ? palette.accentSoft : Color.clear)
+                        )
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            isHovering = hovering
+        }
+        .help(helpText)
+        .accessibilityHint(helpText)
     }
 }
