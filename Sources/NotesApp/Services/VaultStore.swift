@@ -1494,34 +1494,39 @@ final class VaultStore {
 
                 guard let self else { return }
                 guard self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
-                self.lastInternalWriteAt = Date()
+                self.withFlushedEdits(
+                    inVaultRoot: vaultRoot,
+                    operationName: "finishing folder duplication for \"\(folderName)\""
+                ) { [weak self] in
+                    guard let self else { return }
+                    self.lastInternalWriteAt = Date()
+                    switch outcome {
+                    case .success(let (result, copySnapshot)):
+                        self.reloadVault()
+                        self.expandFolderAncestors(of: result.copyRelativePath)
 
-                switch outcome {
-                case .success(let (result, copySnapshot)):
-                    self.reloadVault()
-                    self.expandFolderAncestors(of: result.copyRelativePath)
-
-                    let copyName = (result.copyRelativePath as NSString).lastPathComponent
-                    if let copySnapshot {
-                        self.showToast("Duplicated folder \"\(folderName)\"", undoLabel: "Undo") { [weak self] in
-                            self?.undoDuplicate(
-                                relativePath: result.copyRelativePath,
-                                label: copyName,
-                                isFolder: true,
-                                expectedSnapshot: copySnapshot,
-                                inVaultRoot: vaultRoot
-                            )
+                        let copyName = (result.copyRelativePath as NSString).lastPathComponent
+                        if let copySnapshot {
+                            self.showToast("Duplicated folder \"\(folderName)\"", undoLabel: "Undo") { [weak self] in
+                                self?.undoDuplicate(
+                                    relativePath: result.copyRelativePath,
+                                    label: copyName,
+                                    isFolder: true,
+                                    expectedSnapshot: copySnapshot,
+                                    inVaultRoot: vaultRoot
+                                )
+                            }
+                        } else {
+                            self.showToast("Duplicated folder \"\(folderName)\"")
                         }
-                    } else {
-                        self.showToast("Duplicated folder \"\(folderName)\"")
+                    case .failure(let error):
+                        self.reloadVault()
+                        self.errorBanner = ErrorBanner(
+                            summary: "Could not duplicate folder \"\(folderName)\"",
+                            details: error.localizedDescription,
+                            retryAction: nil
+                        )
                     }
-                case .failure(let error):
-                    self.reloadVault()
-                    self.errorBanner = ErrorBanner(
-                        summary: "Could not duplicate folder \"\(folderName)\"",
-                        details: error.localizedDescription,
-                        retryAction: nil
-                    )
                 }
             }
         }
@@ -1549,48 +1554,100 @@ final class VaultStore {
             }
         ) { [weak self] in
             guard let self else { return }
-            do {
-                let targetURL: URL
-                if isFolder {
-                    targetURL = try FolderMover.validateFolderPath(relativePath, in: vaultRoot)
-                    guard FolderMover.isRealDirectory(at: targetURL) else {
-                        self.reloadVault()
-                        self.showToast("Could not undo: \"\(label)\" was already moved or removed.")
-                        return
+            if isFolder {
+                self.lastFolderDuplicateTask = Task { [weak self] in
+                    let check: Result<(URL, Bool), Error> = await Task.detached(priority: .userInitiated) {
+                        do {
+                            let url = try FolderMover.validateFolderPath(relativePath, in: vaultRoot)
+                            guard FolderMover.isRealDirectory(at: url) else {
+                                throw FolderMoveError.sourceNotDirectory(relativePath)
+                            }
+                            let matches = DuplicateSnapshot.capture(at: url, isFolder: true) == expectedSnapshot
+                            return .success((url, matches))
+                        } catch {
+                            return .failure(error)
+                        }
+                    }.value
+                    guard let self else { return }
+                    guard self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
+                    self.withFlushedEdits(
+                        inVaultRoot: vaultRoot,
+                        operationName: "undoing duplicate \"\(label)\"",
+                        blockingFailedDraftsMatching: { Self.folderContains(relativePath, path: $0) }
+                    ) { [weak self] in
+                        guard let self else { return }
+                        switch check {
+                        case .success(let (targetURL, matches)):
+                            self.finishUndoDuplicate(
+                                targetURL: targetURL,
+                                matchesSnapshot: matches,
+                                relativePath: relativePath,
+                                label: label,
+                                isFolder: true
+                            )
+                        case .failure(let error):
+                            self.handleUndoDuplicateError(error, label: label)
+                        }
                     }
-                } else {
-                    targetURL = try FolderMover.validateNotePath(relativePath, in: vaultRoot)
                 }
-
-                guard DuplicateSnapshot.capture(at: targetURL, isFolder: isFolder) == expectedSnapshot else {
-                    self.reloadVault()
-                    self.showToast("Could not undo: \"\(label)\" was modified or replaced.")
-                    return
-                }
-
-                self.lastInternalWriteAt = Date()
-                _ = try self.trashItemHandler(targetURL)
-                self.lastInternalWriteAt = Date()
-
-                if isFolder {
-                    self.pruneFolderUIState(for: relativePath)
-                } else if self.selectedNoteID == relativePath {
-                    self.selectedNoteID = nil
-                }
-
-                self.reloadVault()
-                self.showToast("Removed duplicate \"\(label)\"")
-            } catch FolderMoveError.sourceNotRegularFile, FolderMoveError.sourceNotDirectory {
-                self.reloadVault()
-                self.showToast("Could not undo: \"\(label)\" was already moved or removed.")
-            } catch {
-                self.reloadVault()
-                self.errorBanner = ErrorBanner(
-                    summary: "Could not undo duplicate \"\(label)\"",
-                    details: error.localizedDescription,
-                    retryAction: nil
-                )
+                return
             }
+
+            do {
+                let targetURL = try FolderMover.validateNotePath(relativePath, in: vaultRoot)
+                let matches = DuplicateSnapshot.capture(at: targetURL, isFolder: false) == expectedSnapshot
+                self.finishUndoDuplicate(
+                    targetURL: targetURL,
+                    matchesSnapshot: matches,
+                    relativePath: relativePath,
+                    label: label,
+                    isFolder: false
+                )
+            } catch {
+                self.handleUndoDuplicateError(error, label: label)
+            }
+        }
+    }
+
+    private func finishUndoDuplicate(
+        targetURL: URL,
+        matchesSnapshot: Bool,
+        relativePath: String,
+        label: String,
+        isFolder: Bool
+    ) {
+        guard matchesSnapshot else {
+            reloadVault()
+            showToast("Could not undo: \"\(label)\" was modified or replaced.")
+            return
+        }
+        do {
+            lastInternalWriteAt = Date()
+            _ = try trashItemHandler(targetURL)
+            lastInternalWriteAt = Date()
+            if isFolder {
+                pruneFolderUIState(for: relativePath)
+            } else if selectedNoteID == relativePath {
+                selectedNoteID = nil
+            }
+            reloadVault()
+            showToast("Removed duplicate \"\(label)\"")
+        } catch {
+            handleUndoDuplicateError(error, label: label)
+        }
+    }
+
+    private func handleUndoDuplicateError(_ error: Error, label: String) {
+        reloadVault()
+        switch error {
+        case FolderMoveError.sourceNotRegularFile, FolderMoveError.sourceNotDirectory:
+            showToast("Could not undo: \"\(label)\" was already moved or removed.")
+        default:
+            errorBanner = ErrorBanner(
+                summary: "Could not undo duplicate \"\(label)\"",
+                details: error.localizedDescription,
+                retryAction: nil
+            )
         }
     }
 

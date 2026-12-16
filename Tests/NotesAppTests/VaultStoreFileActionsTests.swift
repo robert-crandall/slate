@@ -266,6 +266,7 @@ final class VaultStoreFileActionsTests: XCTestCase {
 
         let undoActive = try XCTUnwrap(store.toast?.undoAction)
         undoActive()
+        await store.lastFolderDuplicateTask?.value
         XCTAssertFalse(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Projects Copy")))
         XCTAssertTrue(FolderMover.isRealDirectory(at: trashRoot.appendingPathComponent("Projects Copy")))
 
@@ -408,6 +409,7 @@ final class VaultStoreFileActionsTests: XCTestCase {
             try FileManager.default.setAttributes([.modificationDate: originalMtime], ofItemAtPath: copiedChild.path)
         }
         undoAction()
+        await store.lastFolderDuplicateTask?.value
         XCTAssertTrue(FolderMover.itemExists(at: copiedChild))
         XCTAssertEqual(try String(contentsOf: copiedChild, encoding: .utf8), "# A2\n")
         XCTAssertTrue(store.toast?.text.contains("modified or replaced") == true)
@@ -418,6 +420,7 @@ final class VaultStoreFileActionsTests: XCTestCase {
         let undoAction2 = try XCTUnwrap(store.toast?.undoAction)
         try writeNote("Projects Copy 2/NewWork.md", content: "# Keep me\n")
         undoAction2()
+        await store.lastFolderDuplicateTask?.value
 
         XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Projects Copy 2/NewWork.md")))
         XCTAssertTrue(store.toast?.text.contains("modified or replaced") == true)
