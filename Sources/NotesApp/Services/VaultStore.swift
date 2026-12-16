@@ -50,6 +50,7 @@ final class VaultStore {
         didSet { defaults.set(useThreePaneLayout, forKey: "notesapp.useThreePaneLayout") }
     }
     var selectedFolderPath: String? = nil
+    var noteListFilterText: String = ""
     var noteListSortOrder: NoteListSortOrder = .modifiedNewest {
         didSet { defaults.set(noteListSortOrder.rawValue, forKey: "notesapp.noteListSortOrder") }
     }
@@ -169,6 +170,17 @@ final class VaultStore {
             return base.sorted { $0.modifiedAt < $1.modifiedAt }
         case .titleAscending:
             return base.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        }
+    }
+
+    var filteredNotesForMiddlePane: [NoteItem] {
+        let base = notesForMiddlePane
+        let trimmed = noteListFilterText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return base }
+        let query = trimmed.lowercased()
+        return base.filter { note in
+            note.title.lowercased().contains(query) ||
+            note.previewSnippet.lowercased().contains(query)
         }
     }
 
@@ -530,7 +542,7 @@ final class VaultStore {
     private func adjacentReplacementNoteID(forDeleting note: NoteItem) -> String? {
         let candidates: [NoteItem]
         if useThreePaneLayout {
-            candidates = notesForMiddlePane
+            candidates = filteredNotesForMiddlePane
         } else {
             switch sidebarSection {
             case .recent:
@@ -1413,6 +1425,8 @@ final class VaultStore {
 
     func deleteNote(_ note: NoteItem) {
         let vaultRoot = vaultURL
+        // Snapshot the visible list order before flushing edits can bump `modifiedAt` and re-sort date-ordered lists.
+        let preFlushReplacementNoteID = (selectedNoteID == note.id) ? adjacentReplacementNoteID(forDeleting: note) : nil
 
         withFlushedEdits(
             inVaultRoot: vaultRoot,
@@ -1421,7 +1435,7 @@ final class VaultStore {
         ) { [weak self] in
             guard let self else { return }
             let wasSelected = (self.selectedNoteID == note.id)
-            let replacementNoteID = wasSelected ? self.adjacentReplacementNoteID(forDeleting: note) : nil
+            let replacementNoteID = wasSelected ? preFlushReplacementNoteID : nil
             let srcURL = vaultRoot.appendingPathComponent(note.relativePath)
             guard FolderMover.itemExists(at: srcURL) else {
                 self.reloadVault(autoSelectFallback: false)

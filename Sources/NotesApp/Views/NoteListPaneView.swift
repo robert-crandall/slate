@@ -4,7 +4,6 @@ struct NoteListPaneView: View {
     @Bindable var store: VaultStore
     let palette: Palette
 
-    @State private var filterText: String = ""
     @State private var showFilterField: Bool = false
     @State private var showingNewNotePopover: Bool = false
     @State private var newNoteTitle: String = ""
@@ -34,14 +33,7 @@ struct NoteListPaneView: View {
     }
 
     private var filteredNotes: [NoteItem] {
-        let base = store.notesForMiddlePane
-        let trimmed = filterText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return base }
-        let query = trimmed.lowercased()
-        return base.filter { note in
-            note.title.lowercased().contains(query) ||
-            note.previewSnippet.lowercased().contains(query)
-        }
+        store.filteredNotesForMiddlePane
     }
 
     private struct DateGroup: Identifiable {
@@ -111,7 +103,7 @@ struct NoteListPaneView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     if notes.isEmpty {
-                        Text(filterText.isEmpty ? "No notes in this view." : "No matching notes.")
+                        Text(store.noteListFilterText.isEmpty ? "No notes in this view." : "No matching notes.")
                             .font(.system(size: 13))
                             .foregroundStyle(palette.inkMuted)
                             .padding(.horizontal, 14)
@@ -157,7 +149,7 @@ struct NoteListPaneView: View {
 
             Button {
                 showFilterField.toggle()
-                if !showFilterField { filterText = "" }
+                if !showFilterField { store.noteListFilterText = "" }
             } label: {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 12.5))
@@ -249,13 +241,13 @@ struct NoteListPaneView: View {
             Image(systemName: "line.3.horizontal.decrease")
                 .font(.system(size: 11.5))
                 .foregroundStyle(palette.inkMuted)
-            TextField("Filter \(paneTitle)…", text: $filterText)
+            TextField("Filter \(paneTitle)…", text: $store.noteListFilterText)
                 .textFieldStyle(.plain)
                 .font(.system(size: 12.5))
                 .foregroundStyle(palette.inkPrimary)
-            if !filterText.isEmpty {
+            if !store.noteListFilterText.isEmpty {
                 Button {
-                    filterText = ""
+                    store.noteListFilterText = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 12))

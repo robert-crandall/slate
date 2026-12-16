@@ -771,4 +771,61 @@ final class VaultStoreFolderTests: XCTestCase {
         XCTAssertNil(store.selectedNoteID)
         XCTAssertEqual(store.expandedFolders, ["Projects"])
     }
+
+    func testDeleteInRecentArchiveAndFilteredThreePaneUsesPreFlushVisibleOrder() throws {
+        let now = Date()
+        let noteA = try writeNote("Work/A.md", content: "# A\n")
+        let noteB = try writeNote("Personal/B.md", content: "# B\n")
+        let noteC = try writeNote("Inbox/C.md", content: "# C\n")
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(300)], ofItemAtPath: noteA.path)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(200)], ofItemAtPath: noteB.path)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(100)], ofItemAtPath: noteC.path)
+
+        let store = makeStore()
+        store.useThreePaneLayout = false
+        store.sidebarSection = .recent
+        store.expandedFolders = []
+
+        // Edit middle Recent note B and delete immediately: pre-flush order is A, B, C so C is chosen (not A).
+        let itemB = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Personal/B.md" }))
+        store.selectNote(itemB, expandAncestors: false)
+        store.updateEditorText("# B\nEdited right before delete\n")
+        store.deleteNote(itemB)
+        XCTAssertEqual(store.selectedNoteID, "Inbox/C.md")
+        XCTAssertEqual(store.expandedFolders, [])
+
+        // Archive section: next sibling, previous sibling, then nil without jumping to active notes.
+        try writeNote("_archive/Old/Alpha.md", content: "# Alpha\n")
+        try writeNote("_archive/Old/Beta.md", content: "# Beta\n")
+        store.reloadVault()
+        store.sidebarSection = .archive
+        store.expandedFolders = ["_archive/Old"]
+        let alpha = try XCTUnwrap(store.allNotes.first(where: { $0.id == "_archive/Old/Alpha.md" }))
+        store.selectNote(alpha, expandAncestors: false)
+        store.deleteNote(alpha)
+        XCTAssertEqual(store.selectedNoteID, "_archive/Old/Beta.md")
+        XCTAssertEqual(store.expandedFolders, ["_archive/Old"])
+        let beta = try XCTUnwrap(store.allNotes.first(where: { $0.id == "_archive/Old/Beta.md" }))
+        store.deleteNote(beta)
+        XCTAssertNil(store.selectedNoteID)
+
+        // Filtered 3-pane list: filter matches A and C (hides Middle), deleting A selects C then clears.
+        try writeNote("FilterDir/A Match.md", content: "# A\n")
+        try writeNote("FilterDir/B Hidden.md", content: "# B\n")
+        try writeNote("FilterDir/C Match.md", content: "# C\n")
+        store.reloadVault()
+        store.useThreePaneLayout = true
+        store.sidebarSection = .notes
+        store.noteListSortOrder = .titleAscending
+        store.selectedFolderPath = "FilterDir"
+        store.noteListFilterText = "Match"
+        let matchA = try XCTUnwrap(store.allNotes.first(where: { $0.id == "FilterDir/A Match.md" }))
+        store.selectNote(matchA)
+        store.deleteNote(matchA)
+        XCTAssertEqual(store.selectedNoteID, "FilterDir/C Match.md")
+        let matchC = try XCTUnwrap(store.allNotes.first(where: { $0.id == "FilterDir/C Match.md" }))
+        store.deleteNote(matchC)
+        XCTAssertNil(store.selectedNoteID)
+        XCTAssertEqual(store.selectedFolderPath, "FilterDir")
+    }
 }
