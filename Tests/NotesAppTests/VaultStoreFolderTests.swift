@@ -777,9 +777,10 @@ final class VaultStoreFolderTests: XCTestCase {
         let noteA = try writeNote("Work/A.md", content: "# A\n")
         let noteB = try writeNote("Personal/B.md", content: "# B\n")
         let noteC = try writeNote("Inbox/C.md", content: "# C\n")
-        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(300)], ofItemAtPath: noteA.path)
-        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(200)], ofItemAtPath: noteB.path)
-        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(100)], ofItemAtPath: noteC.path)
+        // Use past timestamps ordered A > B > C so saving B jumps it to the top (B, A, C) if not snapshotted before flush.
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-100)], ofItemAtPath: noteA.path)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-200)], ofItemAtPath: noteB.path)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-300)], ofItemAtPath: noteC.path)
 
         let store = makeStore()
         store.useThreePaneLayout = false
@@ -794,20 +795,27 @@ final class VaultStoreFolderTests: XCTestCase {
         XCTAssertEqual(store.selectedNoteID, "Inbox/C.md")
         XCTAssertEqual(store.expandedFolders, [])
 
-        // Archive section: next sibling, previous sibling, then nil without jumping to active notes.
+        // Archive section (3-pane): next sibling, then deleting last note retains selectedFolderPath instead of jumping to Archive root.
         try writeNote("_archive/Old/Alpha.md", content: "# Alpha\n")
         try writeNote("_archive/Old/Beta.md", content: "# Beta\n")
+        try writeNote("_archive/Other/Gamma.md", content: "# Gamma\n")
         store.reloadVault()
+        store.useThreePaneLayout = true
         store.sidebarSection = .archive
+        store.noteListSortOrder = .titleAscending
         store.expandedFolders = ["_archive/Old"]
+        store.selectedFolderPath = "_archive/Old"
         let alpha = try XCTUnwrap(store.allNotes.first(where: { $0.id == "_archive/Old/Alpha.md" }))
         store.selectNote(alpha, expandAncestors: false)
         store.deleteNote(alpha)
         XCTAssertEqual(store.selectedNoteID, "_archive/Old/Beta.md")
+        XCTAssertEqual(store.selectedFolderPath, "_archive/Old")
         XCTAssertEqual(store.expandedFolders, ["_archive/Old"])
         let beta = try XCTUnwrap(store.allNotes.first(where: { $0.id == "_archive/Old/Beta.md" }))
         store.deleteNote(beta)
         XCTAssertNil(store.selectedNoteID)
+        XCTAssertEqual(store.selectedFolderPath, "_archive/Old")
+        XCTAssertEqual(store.expandedFolders, ["_archive/Old"])
 
         // Filtered 3-pane list: filter matches A and C (hides Middle), deleting A selects C then clears.
         try writeNote("FilterDir/A Match.md", content: "# A\n")
@@ -827,5 +835,32 @@ final class VaultStoreFolderTests: XCTestCase {
         store.deleteNote(matchC)
         XCTAssertNil(store.selectedNoteID)
         XCTAssertEqual(store.selectedFolderPath, "FilterDir")
+    }
+
+    func testDeleteNoteRetryRefreshesReplacementSnapshotWhenSelectionChanges() throws {
+        try writeNote("Projects/A.md", content: "# A\n")
+        try writeNote("Projects/B.md", content: "# B\n")
+        try writeNote("Projects/C.md", content: "# C\n")
+
+        var shouldSucceedFlush = false
+        let store = makeStore(flushEditor: { completion in
+            completion(shouldSucceedFlush)
+        })
+        store.useThreePaneLayout = false
+        store.sidebarSection = .notes
+
+        let noteA = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Projects/A.md" }))
+        let noteB = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Projects/B.md" }))
+        store.selectNote(noteA)
+
+        // Attempt deleting unselected note B while flush fails; initial pre-flush snapshot is nil.
+        store.deleteNote(noteB)
+        let retry = try XCTUnwrap(store.errorBanner?.retryAction)
+
+        // User selects B before clicking Retry; Retry must refresh the snapshot and pick sibling C.
+        store.selectNote(noteB)
+        shouldSucceedFlush = true
+        retry()
+        XCTAssertEqual(store.selectedNoteID, "Projects/C.md")
     }
 }

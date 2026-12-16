@@ -870,8 +870,11 @@ final class VaultStore {
         operationName: String,
         blockingFailedDraftsMatching matchesDraft: @escaping @MainActor (String) -> Bool = { _ in false },
         recoverFailedDrafts: Bool = false,
+        beforeFlush: (@MainActor () -> Void)? = nil,
         action: @escaping @MainActor () -> Void
     ) {
+        beforeFlush?()
+
         let retryWholeOperation: @MainActor (Bool) -> Void = { [weak self] recover in
             guard let self,
                   self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
@@ -880,6 +883,7 @@ final class VaultStore {
                 operationName: operationName,
                 blockingFailedDraftsMatching: matchesDraft,
                 recoverFailedDrafts: recover,
+                beforeFlush: beforeFlush,
                 action: action
             )
         }
@@ -1425,13 +1429,20 @@ final class VaultStore {
 
     func deleteNote(_ note: NoteItem) {
         let vaultRoot = vaultURL
-        // Snapshot the visible list order before flushing edits can bump `modifiedAt` and re-sort date-ordered lists.
-        let preFlushReplacementNoteID = (selectedNoteID == note.id) ? adjacentReplacementNoteID(forDeleting: note) : nil
+        // Snapshot the visible list order before each flush attempt (including retries)
+        // because saving pending edits bumps `modifiedAt` and can re-sort date-ordered lists.
+        var preFlushReplacementNoteID: String?
 
         withFlushedEdits(
             inVaultRoot: vaultRoot,
             operationName: "moving \"\(note.title)\" to Trash",
-            blockingFailedDraftsMatching: { $0 == note.id }
+            blockingFailedDraftsMatching: { $0 == note.id },
+            beforeFlush: { [weak self] in
+                guard let self else { return }
+                preFlushReplacementNoteID = (self.selectedNoteID == note.id)
+                    ? self.adjacentReplacementNoteID(forDeleting: note)
+                    : nil
+            }
         ) { [weak self] in
             guard let self else { return }
             let wasSelected = (self.selectedNoteID == note.id)
@@ -1450,9 +1461,6 @@ final class VaultStore {
             do {
                 self.lastInternalWriteAt = Date()
                 let trashedURL = try self.trashItemHandler(srcURL)
-                if note.isArchived {
-                    FolderMover.pruneEmptyArchiveDirectories(containingRelativePath: note.relativePath, in: vaultRoot)
-                }
                 self.lastInternalWriteAt = Date()
                 self.reloadVault(autoSelectFallback: false)
                 if wasSelected,
