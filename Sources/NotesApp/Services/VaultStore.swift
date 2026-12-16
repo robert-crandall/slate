@@ -2,6 +2,19 @@ import Foundation
 import AppKit
 import Observation
 
+struct SidebarScrollRequest: Equatable {
+    let id = UUID()
+    let folderID: String
+
+    var rootFolderID: String {
+        let parts = folderID.split(separator: "/").map(String.init)
+        if parts.first == "_archive", parts.count >= 2 {
+            return "_archive/\(parts[1])"
+        }
+        return parts.first ?? folderID
+    }
+}
+
 @MainActor
 @Observable
 final class VaultStore {
@@ -50,6 +63,7 @@ final class VaultStore {
         didSet { defaults.set(useThreePaneLayout, forKey: "notesapp.useThreePaneLayout") }
     }
     var selectedFolderPath: String? = nil
+    var sidebarScrollRequest: SidebarScrollRequest? = nil
     var noteListFilterText: String = ""
     var noteListSortOrder: NoteListSortOrder = .modifiedNewest {
         didSet { defaults.set(noteListSortOrder.rawValue, forKey: "notesapp.noteListSortOrder") }
@@ -653,6 +667,34 @@ final class VaultStore {
 
     func expandAncestors(of note: NoteItem) {
         expandFolderAncestors(of: note.folderPath)
+    }
+
+    func jumpToFolder(_ folderID: String) {
+        guard !folderID.isEmpty else { return }
+        if folderID == "_archive" {
+            jumpToArchiveSection()
+            return
+        }
+        let isArchivedTarget = folderID.hasPrefix("_archive/")
+        let targetID = resolveIndexedFolderPath(folderID, expectingArchived: isArchivedTarget) ?? folderID
+        showSidebar = true
+        sidebarSection = isArchivedTarget ? .archive : .notes
+        expandFolderAncestors(of: targetID)
+        selectedFolderPath = targetID
+        sidebarScrollRequest = SidebarScrollRequest(folderID: targetID)
+    }
+
+    func jumpToArchiveSection() {
+        showSidebar = true
+        sidebarSection = .archive
+        selectedFolderPath = nil
+        sidebarScrollRequest = nil
+    }
+
+    func consumeSidebarScrollRequest(_ id: UUID) {
+        if sidebarScrollRequest?.id == id {
+            sidebarScrollRequest = nil
+        }
     }
 
     private func expandFolderAncestors(of folderPath: String) {

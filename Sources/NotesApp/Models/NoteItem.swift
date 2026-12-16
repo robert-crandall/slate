@@ -39,6 +39,11 @@ enum NoteDropDestination: Hashable, Sendable {
     case archiveSection
 }
 
+struct FolderBreadcrumb: Identifiable, Hashable, Sendable {
+    let id: String
+    let name: String
+}
+
 struct NoteItem: Identifiable, Hashable, Sendable {
     /// Vault-relative POSIX path, e.g. "Projects/Roadmap.md" or "_archive/Old Note.md"
     let id: String
@@ -57,6 +62,23 @@ struct NoteItem: Identifiable, Hashable, Sendable {
 
     var pathComponents: [String] {
         relativePath.split(separator: "/").map(String.init)
+    }
+
+    var folderBreadcrumbs: [FolderBreadcrumb] {
+        guard !folderPath.isEmpty else { return [] }
+        var parts = folderPath.split(separator: "/").map(String.init)
+        var acc = ""
+        if isArchived, parts.first == "_archive" {
+            parts.removeFirst()
+            acc = "_archive"
+        }
+        var result: [FolderBreadcrumb] = []
+        result.reserveCapacity(parts.count)
+        for part in parts {
+            acc = acc.isEmpty ? part : "\(acc)/\(part)"
+            result.append(FolderBreadcrumb(id: acc, name: part))
+        }
+        return result
     }
 
     var displayFolder: String {

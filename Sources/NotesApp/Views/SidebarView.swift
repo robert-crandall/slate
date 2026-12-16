@@ -77,20 +77,31 @@ struct SidebarView: View {
             Rectangle().fill(palette.hairline).frame(height: 1)
 
             // Main scrollable list / tree
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    if store.useThreePaneLayout {
-                        if store.sidebarSection == .archive {
-                            if !store.archivedRootFolders.isEmpty {
-                                Text("ARCHIVED FOLDERS")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .tracking(0.6)
-                                    .foregroundStyle(palette.inkMuted)
-                                    .padding(.horizontal, 12)
-                                    .padding(.top, 6)
-                                    .padding(.bottom, 4)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        if store.useThreePaneLayout {
+                            if store.sidebarSection == .archive {
+                                if !store.archivedRootFolders.isEmpty {
+                                    Text("ARCHIVED FOLDERS")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .tracking(0.6)
+                                        .foregroundStyle(palette.inkMuted)
+                                        .padding(.horizontal, 12)
+                                        .padding(.top, 6)
+                                        .padding(.bottom, 4)
 
-                                ForEach(store.archivedRootFolders) { folder in
+                                    ForEach(store.archivedRootFolders) { folder in
+                                        FolderTreeRow(
+                                            folder: folder,
+                                            depth: 0,
+                                            store: store,
+                                            palette: palette
+                                        )
+                                    }
+                                }
+                            } else {
+                                ForEach(store.rootFolders) { folder in
                                     FolderTreeRow(
                                         folder: folder,
                                         depth: 0,
@@ -100,51 +111,9 @@ struct SidebarView: View {
                                 }
                             }
                         } else {
-                            ForEach(store.rootFolders) { folder in
-                                FolderTreeRow(
-                                    folder: folder,
-                                    depth: 0,
-                                    store: store,
-                                    palette: palette
-                                )
-                            }
-                        }
-                    } else {
-                        switch store.sidebarSection {
-                        case .notes:
-                            ForEach(store.rootFolders) { folder in
-                                FolderTreeRow(
-                                    folder: folder,
-                                    depth: 0,
-                                    store: store,
-                                    palette: palette
-                                )
-                            }
-                            if !store.rootLooseNotes.isEmpty {
-                                rootSectionHeader(
-                                    title: "VAULT ROOT",
-                                    destination: .folder("")
-                                )
-
-                                ForEach(store.rootLooseNotes) { note in
-                                    noteRow(note, depth: 0, showFolder: false)
-                                }
-                            }
-
-                        case .recent:
-                            if store.recentNotes.isEmpty {
-                                emptyStrip("No recent notes.")
-                            } else {
-                                ForEach(store.recentNotes) { note in
-                                    noteRow(note, depth: 0, showFolder: true)
-                                }
-                            }
-
-                        case .archive:
-                            if store.archivedNotes.isEmpty && store.archivedRootFolders.isEmpty {
-                                emptyStrip("Archive is empty.")
-                            } else {
-                                ForEach(store.archivedRootFolders) { folder in
+                            switch store.sidebarSection {
+                            case .notes:
+                                ForEach(store.rootFolders) { folder in
                                     FolderTreeRow(
                                         folder: folder,
                                         depth: 0,
@@ -152,24 +121,71 @@ struct SidebarView: View {
                                         palette: palette
                                     )
                                 }
-                                if !store.archivedLooseNotes.isEmpty {
-                                    if !store.archivedRootFolders.isEmpty {
-                                        rootSectionHeader(
-                                            title: "ARCHIVE ROOT",
-                                            destination: .folder("_archive")
+                                if !store.rootLooseNotes.isEmpty {
+                                    rootSectionHeader(
+                                        title: "VAULT ROOT",
+                                        destination: .folder("")
+                                    )
+
+                                    ForEach(store.rootLooseNotes) { note in
+                                        noteRow(note, depth: 0, showFolder: false)
+                                    }
+                                }
+
+                            case .recent:
+                                if store.recentNotes.isEmpty {
+                                    emptyStrip("No recent notes.")
+                                } else {
+                                    ForEach(store.recentNotes) { note in
+                                        noteRow(note, depth: 0, showFolder: true)
+                                    }
+                                }
+
+                            case .archive:
+                                if store.archivedNotes.isEmpty && store.archivedRootFolders.isEmpty {
+                                    emptyStrip("Archive is empty.")
+                                } else {
+                                    ForEach(store.archivedRootFolders) { folder in
+                                        FolderTreeRow(
+                                            folder: folder,
+                                            depth: 0,
+                                            store: store,
+                                            palette: palette
                                         )
                                     }
+                                    if !store.archivedLooseNotes.isEmpty {
+                                        if !store.archivedRootFolders.isEmpty {
+                                            rootSectionHeader(
+                                                title: "ARCHIVE ROOT",
+                                                destination: .folder("_archive")
+                                            )
+                                        }
 
-                                    ForEach(store.archivedLooseNotes) { note in
-                                        archivedNoteRow(note)
+                                        ForEach(store.archivedLooseNotes) { note in
+                                            archivedNoteRow(note)
+                                        }
                                     }
                                 }
                             }
                         }
                     }
+                    .padding(.vertical, 8)
+                    .padding(.horizontal, 8)
                 }
-                .padding(.vertical, 8)
-                .padding(.horizontal, 8)
+                .task(id: store.sidebarScrollRequest?.id) {
+                    guard let request = store.sidebarScrollRequest else { return }
+                    try? await Task.sleep(for: .milliseconds(50))
+                    guard !Task.isCancelled else { return }
+                    if request.rootFolderID != request.folderID {
+                        proxy.scrollTo(request.rootFolderID, anchor: .top)
+                        try? await Task.sleep(for: .milliseconds(25))
+                        guard !Task.isCancelled else { return }
+                    }
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        proxy.scrollTo("folder:\(request.folderID)", anchor: .center)
+                    }
+                    store.consumeSidebarScrollRequest(request.id)
+                }
             }
 
             Rectangle().fill(palette.hairline).frame(height: 1)
@@ -767,6 +783,7 @@ private struct FolderTreeRow: View {
                     )
                 }
             }
+            .id("folder:\(folder.id)")
             .contentShape(Rectangle())
             .onHover { hovering in
                 isHoveringHeader = hovering
