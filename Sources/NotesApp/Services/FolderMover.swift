@@ -28,7 +28,7 @@ enum FolderMoveError: LocalizedError, Equatable {
         case .unsafeSymlinkDescendant(let path):
             return "Refusing to copy folder containing symlink: \(path)"
         case .packageNotSupported(let path):
-            return "Refusing to copy macOS package: \(path)"
+            return "macOS packages are not supported for this action: \(path)"
         case .archiveCaseConflict(let actualName):
             return "Vault contains \"\(actualName)\" with different casing than \"_archive\". Rename it to \"_archive\" before archiving folders."
         case .overlappingPaths:
@@ -551,7 +551,7 @@ enum FolderMover {
         guard !trimmed.isEmpty,
               trimmed != ".",
               trimmed != "..",
-              !trimmed.hasPrefix("."),
+              trimmed.unicodeScalars.first != ".",
               !hasForbiddenScalar,
               !isIgnoredTopLevel(trimmed) else {
             throw FolderMoveError.invalidName(trimmed)
@@ -563,7 +563,7 @@ enum FolderMover {
     }
 
     static func hasDotComponent(_ relativePath: String) -> Bool {
-        relativePath.split(separator: "/").contains(where: { $0.hasPrefix(".") })
+        relativePath.split(separator: "/").contains(where: { $0.unicodeScalars.first == "." })
     }
 
     private static func isPackageFileName(_ name: String) -> Bool {
@@ -803,6 +803,11 @@ enum FolderMover {
         let srcURL = try validateFolderPath(sourceRelPath, in: vaultRoot)
         guard isRealDirectory(at: srcURL) else {
             throw FolderMoveError.sourceNotDirectory(sourceRelPath)
+        }
+        if isPackageDirectory(at: srcURL) {
+            throw FolderMoveError.packageNotSupported(
+                relativeDisplayPath(of: srcURL, vaultRoot: canonicalVault)
+            )
         }
 
         let dstURL = nextCopyURL(for: srcURL, isDirectory: true)

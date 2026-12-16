@@ -794,9 +794,10 @@ final class VaultStore {
     private func persistText(_ text: String, forNoteID noteID: String) -> Bool {
         let fileURL = vaultURL.appendingPathComponent(noteID)
         do {
+            let preWriteIdentity = FileIdentity.capture(at: fileURL)
             lastInternalWriteAt = Date()
             try text.write(to: fileURL, atomically: true, encoding: .utf8)
-            refreshActiveUndoRenameIdentityIfMatching(fileURL)
+            refreshActiveUndoRenameIdentityIfMatching(fileURL, preWriteIdentity: preWriteIdentity)
             failedSaveDrafts.removeValue(forKey: noteID)
             if let idx = allNotes.firstIndex(where: { $0.id == noteID }) {
                 let old = allNotes[idx]
@@ -1186,10 +1187,14 @@ final class VaultStore {
 
     private var activeUndoRenameTarget: (url: URL, identity: FileIdentity)?
 
-    private func refreshActiveUndoRenameIdentityIfMatching(_ fileURL: URL) {
+    private func refreshActiveUndoRenameIdentityIfMatching(_ fileURL: URL, preWriteIdentity: FileIdentity?) {
         guard let target = activeUndoRenameTarget else { return }
         let resolvedFile = fileURL.standardizedFileURL.resolvingSymlinksInPath()
         guard target.url.standardizedFileURL.resolvingSymlinksInPath() == resolvedFile else { return }
+        guard preWriteIdentity == target.identity else {
+            activeUndoRenameTarget = nil
+            return
+        }
         if let refreshed = FileIdentity.capture(at: resolvedFile) {
             activeUndoRenameTarget = (url: target.url, identity: refreshed)
         }
