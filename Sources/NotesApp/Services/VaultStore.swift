@@ -345,7 +345,8 @@ final class VaultStore {
                 let rel = String(filePath.dropFirst(rootPrefix.count))
                 let components = rel.split(separator: "/").map(String.init)
                 let firstComponent = components.first ?? ""
-                if FolderMover.isIgnoredTopLevel(firstComponent) {
+                if FolderMover.isIgnoredTopLevel(firstComponent) ||
+                   components.contains(where: { $0.hasPrefix(".slate-copy-") }) {
                     enumerator.skipDescendants()
                     continue
                 }
@@ -1585,9 +1586,10 @@ final class VaultStore {
                             || self.failedSaveDrafts.keys.contains(where: { Self.folderContains(relativePath, path: $0) })
                         switch check {
                         case .success(let (targetURL, matches)):
+                            let rootIdentityMatches = FileIdentity.capture(at: targetURL) == expectedSnapshot.entries["."]?.identity
                             self.finishUndoDuplicate(
                                 targetURL: targetURL,
-                                matchesSnapshot: matches && !mutatedDuringCheck,
+                                matchesSnapshot: matches && !mutatedDuringCheck && rootIdentityMatches,
                                 relativePath: relativePath,
                                 label: label,
                                 isFolder: true
