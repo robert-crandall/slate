@@ -244,7 +244,7 @@ final class VaultStoreFileActionsTests: XCTestCase {
         )
     }
 
-    func testDuplicateFolderFlushesEditsPreservesArchiveLocationAndUndoes() throws {
+    func testDuplicateFolderFlushesEditsPreservesArchiveLocationAndUndoes() async throws {
         try writeNote("Projects/Alpha.md", content: "# Alpha\n")
         try writeNote("_archive/Old/Legacy.md", content: "# Legacy\n")
 
@@ -254,6 +254,7 @@ final class VaultStoreFileActionsTests: XCTestCase {
         store.updateEditorText("# Alpha Flushed\n")
 
         store.duplicateFolder("Projects")
+        await store.lastFolderDuplicateTask?.value
 
         XCTAssertTrue(FolderMover.isRealDirectory(at: vaultRoot.appendingPathComponent("Projects Copy")))
         XCTAssertEqual(
@@ -270,6 +271,7 @@ final class VaultStoreFileActionsTests: XCTestCase {
 
         // Duplicating an archived folder preserves `_archive/` parent.
         store.duplicateFolder("_archive/Old")
+        await store.lastFolderDuplicateTask?.value
         XCTAssertTrue(FolderMover.isRealDirectory(at: vaultRoot.appendingPathComponent("_archive/Old Copy")))
         XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("_archive/Old Copy/Legacy.md")))
     }
@@ -347,6 +349,18 @@ final class VaultStoreFileActionsTests: XCTestCase {
         store.createNote(title: "Nope", inExistingFolder: "DoesNotExist")
         XCTAssertNotNil(store.errorBanner)
         XCTAssertFalse(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("DoesNotExist")))
+
+        // Rejects macOS package directories and subfolders inside packages.
+        try writeNote("App.bundle/Sub/Inside.md", content: "# Inside\n")
+        store.errorBanner = nil
+        store.createNote(title: "Nope", inExistingFolder: "App.bundle")
+        XCTAssertNotNil(store.errorBanner)
+        XCTAssertFalse(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("App.bundle/Nope.md")))
+
+        store.errorBanner = nil
+        store.createNote(title: "Nope", inExistingFolder: "App.bundle/Sub")
+        XCTAssertNotNil(store.errorBanner)
+        XCTAssertFalse(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("App.bundle/Sub/Nope.md")))
     }
 
     func testCreateNoteInFolderCollisionNumberingAndDanglingSymlink() throws {
@@ -374,19 +388,38 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Projects/Spec 4.md")))
     }
 
-    func testDuplicateFolderUndoRefusesWhenChildAddedOrEdited() throws {
-        try writeNote("Projects/A.md", content: "# A\n")
+    func testDuplicateFolderUndoRefusesWhenChildAddedOrEdited() async throws {
+        try writeNote("Projects/A.md", content: "# A1\n")
         let store = makeStore()
 
         store.duplicateFolder("Projects")
-        XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Projects Copy/A.md")))
+        await store.lastFolderDuplicateTask?.value
+        let copiedChild = vaultRoot.appendingPathComponent("Projects Copy/A.md")
+        XCTAssertTrue(FolderMover.itemExists(at: copiedChild))
         let undoAction = try XCTUnwrap(store.toast?.undoAction)
 
-        // Adding a new file inside the duplicated folder must prevent Undo from trashing it.
-        try writeNote("Projects Copy/NewWork.md", content: "# Keep me\n")
+        // Same-length in-place edit with restored mtime still triggers content-digest mismatch.
+        let originalMtime = try FileManager.default.attributesOfItem(atPath: copiedChild.path)[.modificationDate]
+        let fh = try FileHandle(forWritingTo: copiedChild)
+        try fh.seek(toOffset: 0)
+        try fh.write(contentsOf: Data("# A2\n".utf8))
+        try fh.close()
+        if let originalMtime {
+            try FileManager.default.setAttributes([.modificationDate: originalMtime], ofItemAtPath: copiedChild.path)
+        }
         undoAction()
+        XCTAssertTrue(FolderMover.itemExists(at: copiedChild))
+        XCTAssertEqual(try String(contentsOf: copiedChild, encoding: .utf8), "# A2\n")
+        XCTAssertTrue(store.toast?.text.contains("modified or replaced") == true)
 
-        XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Projects Copy/NewWork.md")))
+        // Adding a new file inside a fresh duplicate also prevents Undo from trashing it.
+        store.duplicateFolder("Projects")
+        await store.lastFolderDuplicateTask?.value
+        let undoAction2 = try XCTUnwrap(store.toast?.undoAction)
+        try writeNote("Projects Copy 2/NewWork.md", content: "# Keep me\n")
+        undoAction2()
+
+        XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Projects Copy 2/NewWork.md")))
         XCTAssertTrue(store.toast?.text.contains("modified or replaced") == true)
     }
 

@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import CryptoKit
 import Observation
 
 struct SidebarScrollRequest: Equatable {
@@ -958,6 +959,15 @@ final class VaultStore {
                 return
             }
 
+            if FolderMover.hasPackageComponent(at: folderURL, inside: vaultRoot) {
+                self.errorBanner = ErrorBanner(
+                    summary: "Could not create note",
+                    details: FolderMoveError.packageNotSupported(folderID).localizedDescription,
+                    retryAction: nil
+                )
+                return
+            }
+
             let desiredURL = folderURL.appendingPathComponent("\(finalTitle).md")
             let canonicalVault = vaultRoot.standardizedFileURL.resolvingSymlinksInPath()
             let vaultPrefix = canonicalVault.path.hasSuffix("/") ? canonicalVault.path : canonicalVault.path + "/"
@@ -1304,7 +1314,7 @@ final class VaultStore {
 
     // MARK: - Duplicate Note & Folder (with 1-click Undo)
 
-    private struct FileIdentity: Equatable {
+    private struct FileIdentity: Equatable, Sendable {
         let systemNumber: Int
         let fileNumber: UInt64
 
@@ -1318,11 +1328,12 @@ final class VaultStore {
         }
     }
 
-    private struct DuplicateEntryFingerprint: Equatable {
+    private struct DuplicateEntryFingerprint: Equatable, Sendable {
         let isDirectory: Bool
         let identity: FileIdentity
         let size: UInt64?
         let modifiedAt: Date?
+        let contentDigest: Data?
 
         static func capture(at url: URL, isDirectory: Bool) -> DuplicateEntryFingerprint? {
             guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
@@ -1332,15 +1343,31 @@ final class VaultStore {
             }
             let identity = FileIdentity(systemNumber: sys, fileNumber: num)
             if isDirectory {
-                return DuplicateEntryFingerprint(isDirectory: true, identity: identity, size: nil, modifiedAt: nil)
+                return DuplicateEntryFingerprint(
+                    isDirectory: true,
+                    identity: identity,
+                    size: nil,
+                    modifiedAt: nil,
+                    contentDigest: nil
+                )
             }
+            guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
+                return nil
+            }
+            let digest = Data(SHA256.hash(data: data))
             let size = (attrs[.size] as? NSNumber)?.uint64Value
             let modified = attrs[.modificationDate] as? Date
-            return DuplicateEntryFingerprint(isDirectory: false, identity: identity, size: size, modifiedAt: modified)
+            return DuplicateEntryFingerprint(
+                isDirectory: false,
+                identity: identity,
+                size: size,
+                modifiedAt: modified,
+                contentDigest: digest
+            )
         }
     }
 
-    private struct DuplicateSnapshot: Equatable {
+    private struct DuplicateSnapshot: Equatable, Sendable {
         let entries: [String: DuplicateEntryFingerprint]
 
         static func capture(at url: URL, isFolder: Bool) -> DuplicateSnapshot? {
@@ -1438,6 +1465,8 @@ final class VaultStore {
         }
     }
 
+    var lastFolderDuplicateTask: Task<Void, Never>?
+
     func duplicateFolder(_ folderID: String) {
         let vaultRoot = vaultURL
         let folderName = (folderID as NSString).lastPathComponent
@@ -1447,37 +1476,53 @@ final class VaultStore {
             blockingFailedDraftsMatching: { Self.folderContains(folderID, path: $0) }
         ) { [weak self] in
             guard let self else { return }
-            do {
-                self.lastInternalWriteAt = Date()
-                let result = try FolderMover.duplicateFolder(atRelativePath: folderID, in: vaultRoot)
-                self.lastInternalWriteAt = Date()
-                let copyURL = vaultRoot.standardizedFileURL.resolvingSymlinksInPath()
-                    .appendingPathComponent(result.copyRelativePath)
-                let copySnapshot = DuplicateSnapshot.capture(at: copyURL, isFolder: true)
-                self.reloadVault()
-                self.expandFolderAncestors(of: result.copyRelativePath)
-
-                let copyName = (result.copyRelativePath as NSString).lastPathComponent
-                if let copySnapshot {
-                    self.showToast("Duplicated folder \"\(folderName)\"", undoLabel: "Undo") { [weak self] in
-                        self?.undoDuplicate(
-                            relativePath: result.copyRelativePath,
-                            label: copyName,
-                            isFolder: true,
-                            expectedSnapshot: copySnapshot,
-                            inVaultRoot: vaultRoot
-                        )
+            self.lastInternalWriteAt = Date()
+            self.lastFolderDuplicateTask = Task { [weak self] in
+                let outcome: Result<(FolderDuplicateResult, DuplicateSnapshot?), Error> = await Task.detached(
+                    priority: .userInitiated
+                ) {
+                    do {
+                        let result = try FolderMover.duplicateFolder(atRelativePath: folderID, in: vaultRoot)
+                        let copyURL = vaultRoot.standardizedFileURL.resolvingSymlinksInPath()
+                            .appendingPathComponent(result.copyRelativePath)
+                        let copySnapshot = DuplicateSnapshot.capture(at: copyURL, isFolder: true)
+                        return .success((result, copySnapshot))
+                    } catch {
+                        return .failure(error)
                     }
-                } else {
-                    self.showToast("Duplicated folder \"\(folderName)\"")
+                }.value
+
+                guard let self else { return }
+                guard self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
+                self.lastInternalWriteAt = Date()
+
+                switch outcome {
+                case .success(let (result, copySnapshot)):
+                    self.reloadVault()
+                    self.expandFolderAncestors(of: result.copyRelativePath)
+
+                    let copyName = (result.copyRelativePath as NSString).lastPathComponent
+                    if let copySnapshot {
+                        self.showToast("Duplicated folder \"\(folderName)\"", undoLabel: "Undo") { [weak self] in
+                            self?.undoDuplicate(
+                                relativePath: result.copyRelativePath,
+                                label: copyName,
+                                isFolder: true,
+                                expectedSnapshot: copySnapshot,
+                                inVaultRoot: vaultRoot
+                            )
+                        }
+                    } else {
+                        self.showToast("Duplicated folder \"\(folderName)\"")
+                    }
+                case .failure(let error):
+                    self.reloadVault()
+                    self.errorBanner = ErrorBanner(
+                        summary: "Could not duplicate folder \"\(folderName)\"",
+                        details: error.localizedDescription,
+                        retryAction: nil
+                    )
                 }
-            } catch {
-                self.reloadVault()
-                self.errorBanner = ErrorBanner(
-                    summary: "Could not duplicate folder \"\(folderName)\"",
-                    details: error.localizedDescription,
-                    retryAction: nil
-                )
             }
         }
     }

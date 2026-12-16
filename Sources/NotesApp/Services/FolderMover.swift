@@ -866,8 +866,28 @@ enum FolderMover {
         try? fm.removeItem(at: url)
     }
 
-    private static func isPackageDirectory(at url: URL) -> Bool {
+    static func isPackageDirectory(at url: URL) -> Bool {
         (try? url.resourceValues(forKeys: [.isPackageKey]).isPackage) == true
+    }
+
+    static func hasPackageComponent(at url: URL, inside vaultRoot: URL) -> Bool {
+        let canonicalVault = canonicalVaultRoot(vaultRoot)
+        let vaultPath = canonicalPath(of: canonicalVault)
+        var current = url.standardizedFileURL.resolvingSymlinksInPath()
+        while true {
+            let currentPath = canonicalPath(of: current)
+            if currentPath == vaultPath || !currentPath.hasPrefix(vaultPath + "/") {
+                return false
+            }
+            if isPackageDirectory(at: current) {
+                return true
+            }
+            let parent = current.deletingLastPathComponent()
+            if parent.path == current.path {
+                return false
+            }
+            current = parent
+        }
     }
 
     private static func copyDirectoryContents(
