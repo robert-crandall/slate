@@ -176,11 +176,10 @@ struct SidebarView: View {
                     guard let request = store.sidebarScrollRequest else { return }
                     try? await Task.sleep(for: .milliseconds(50))
                     guard !Task.isCancelled else { return }
-                    if request.rootFolderID != request.folderID {
-                        proxy.scrollTo(request.rootFolderID, anchor: .top)
-                        try? await Task.sleep(for: .milliseconds(25))
-                        guard !Task.isCancelled else { return }
-                    }
+                    // Always scroll to the top-level ForEach ID first so LazyVStack materializes off-screen root rows.
+                    proxy.scrollTo(request.rootFolderID, anchor: .top)
+                    try? await Task.sleep(for: .milliseconds(25))
+                    guard !Task.isCancelled else { return }
                     withAnimation(.easeOut(duration: 0.16)) {
                         proxy.scrollTo("folder:\(request.folderID)", anchor: .center)
                     }

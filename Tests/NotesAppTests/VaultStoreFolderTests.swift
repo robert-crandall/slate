@@ -954,5 +954,15 @@ final class VaultStoreFolderTests: XCTestCase {
         XCTAssertEqual(store.sidebarSection, .archive)
         XCTAssertNil(store.selectedFolderPath)
         XCTAssertNil(store.sidebarScrollRequest)
+
+        // In 2-pane mode, jumping expands and requests scroll without mutating 3-pane selectedFolderPath.
+        store.useThreePaneLayout = false
+        store.selectedFolderPath = "Other"
+        store.expandedFolders = []
+        store.jumpToFolder("Projects/Alpha")
+        XCTAssertEqual(store.sidebarSection, .notes)
+        XCTAssertTrue(store.expandedFolders.contains("Projects/Alpha"))
+        XCTAssertEqual(store.selectedFolderPath, "Other")
+        XCTAssertEqual(store.sidebarScrollRequest?.folderID, "Projects/Alpha")
     }
 }

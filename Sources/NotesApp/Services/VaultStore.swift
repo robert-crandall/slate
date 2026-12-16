@@ -670,17 +670,14 @@ final class VaultStore {
     }
 
     func jumpToFolder(_ folderID: String) {
-        guard !folderID.isEmpty else { return }
-        if folderID == "_archive" {
-            jumpToArchiveSection()
-            return
-        }
         let isArchivedTarget = folderID.hasPrefix("_archive/")
         let targetID = resolveIndexedFolderPath(folderID, expectingArchived: isArchivedTarget) ?? folderID
         showSidebar = true
         sidebarSection = isArchivedTarget ? .archive : .notes
         expandFolderAncestors(of: targetID)
-        selectedFolderPath = targetID
+        if useThreePaneLayout {
+            selectedFolderPath = targetID
+        }
         sidebarScrollRequest = SidebarScrollRequest(folderID: targetID)
     }
 
@@ -698,17 +695,11 @@ final class VaultStore {
     }
 
     private func expandFolderAncestors(of folderPath: String) {
-        guard !folderPath.isEmpty, folderPath != "_archive" else { return }
-        var parts = folderPath.split(separator: "/").map(String.init)
-        var acc = ""
-        if parts.first == "_archive" {
-            parts.removeFirst()
-            acc = "_archive"
-        }
-        for part in parts {
-            acc = acc.isEmpty ? part : "\(acc)/\(part)"
-            expandedFolders.insert(acc)
-        }
+        let crumbs = FolderBreadcrumb.breadcrumbs(
+            forFolderPath: folderPath,
+            isArchived: folderPath == "_archive" || folderPath.hasPrefix("_archive/")
+        )
+        expandedFolders.formUnion(crumbs.map(\.id))
     }
 
     func openWikilink(_ rawTarget: String) {

@@ -299,15 +299,8 @@ struct ContentView: View {
                 BreadcrumbSegmentButton(
                     title: "Archive",
                     helpText: "Show Archive in sidebar",
-                    accessibilityLabel: "Show Archive in sidebar",
-                    foreground: palette.warning,
-                    hoverForeground: palette.warning,
-                    background: palette.warningSoft,
-                    hoverBackground: palette.warning.opacity(0.22),
-                    font: .system(size: 12, weight: .medium),
-                    horizontalPadding: 6,
-                    verticalPadding: 2,
-                    cornerRadius: 4
+                    isArchive: true,
+                    palette: palette
                 ) {
                     store.jumpToArchiveSection()
                 }
@@ -318,15 +311,8 @@ struct ContentView: View {
                 BreadcrumbSegmentButton(
                     title: crumb.name,
                     helpText: "Show \(crumb.id) in sidebar",
-                    accessibilityLabel: "Show \(crumb.name) in sidebar",
-                    foreground: palette.inkMuted,
-                    hoverForeground: palette.inkPrimary,
-                    background: Color.clear,
-                    hoverBackground: palette.accentSoft,
-                    font: .system(size: 12.5),
-                    horizontalPadding: 4,
-                    verticalPadding: 3,
-                    cornerRadius: Radius.chip
+                    isArchive: false,
+                    palette: palette
                 ) {
                     store.jumpToFolder(crumb.id)
                 }
@@ -545,15 +531,8 @@ struct ContentView: View {
 private struct BreadcrumbSegmentButton: View {
     let title: String
     let helpText: String
-    let accessibilityLabel: String
-    let foreground: Color
-    let hoverForeground: Color
-    let background: Color
-    let hoverBackground: Color
-    let font: Font
-    let horizontalPadding: CGFloat
-    let verticalPadding: CGFloat
-    let cornerRadius: CGFloat
+    let isArchive: Bool
+    let palette: Palette
     let action: () -> Void
 
     @State private var isHovering = false
@@ -561,15 +540,19 @@ private struct BreadcrumbSegmentButton: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(font)
-                .foregroundStyle(isHovering ? hoverForeground : foreground)
+                .font(isArchive ? .system(size: 12, weight: .medium) : .system(size: 12.5))
+                .foregroundStyle(isArchive ? palette.warning : (isHovering ? palette.inkPrimary : palette.inkMuted))
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .padding(.horizontal, horizontalPadding)
-                .padding(.vertical, verticalPadding)
+                .padding(.horizontal, isArchive ? 6 : 4)
+                .padding(.vertical, isArchive ? 2 : 3)
                 .background(
-                    RoundedRectangle(cornerRadius: cornerRadius)
-                        .fill(isHovering ? hoverBackground : background)
+                    RoundedRectangle(cornerRadius: isArchive ? 4 : Radius.chip)
+                        .fill(
+                            isArchive
+                                ? (isHovering ? palette.warning.opacity(0.22) : palette.warningSoft)
+                                : (isHovering ? palette.accentSoft : Color.clear)
+                        )
                 )
                 .contentShape(Rectangle())
         }
@@ -578,6 +561,6 @@ private struct BreadcrumbSegmentButton: View {
             isHovering = hovering
         }
         .help(helpText)
-        .accessibilityLabel(accessibilityLabel)
+        .accessibilityHint(helpText)
     }
 }

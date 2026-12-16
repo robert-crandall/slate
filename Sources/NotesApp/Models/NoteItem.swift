@@ -42,6 +42,20 @@ enum NoteDropDestination: Hashable, Sendable {
 struct FolderBreadcrumb: Identifiable, Hashable, Sendable {
     let id: String
     let name: String
+
+    static func breadcrumbs(forFolderPath folderPath: String, isArchived: Bool) -> [FolderBreadcrumb] {
+        guard !folderPath.isEmpty else { return [] }
+        var parts = folderPath.split(separator: "/").map(String.init)
+        var acc = ""
+        if isArchived, parts.first == "_archive" {
+            parts.removeFirst()
+            acc = "_archive"
+        }
+        return parts.map { part in
+            acc = acc.isEmpty ? part : "\(acc)/\(part)"
+            return FolderBreadcrumb(id: acc, name: part)
+        }
+    }
 }
 
 struct NoteItem: Identifiable, Hashable, Sendable {
@@ -65,20 +79,7 @@ struct NoteItem: Identifiable, Hashable, Sendable {
     }
 
     var folderBreadcrumbs: [FolderBreadcrumb] {
-        guard !folderPath.isEmpty else { return [] }
-        var parts = folderPath.split(separator: "/").map(String.init)
-        var acc = ""
-        if isArchived, parts.first == "_archive" {
-            parts.removeFirst()
-            acc = "_archive"
-        }
-        var result: [FolderBreadcrumb] = []
-        result.reserveCapacity(parts.count)
-        for part in parts {
-            acc = acc.isEmpty ? part : "\(acc)/\(part)"
-            result.append(FolderBreadcrumb(id: acc, name: part))
-        }
-        return result
+        FolderBreadcrumb.breadcrumbs(forFolderPath: folderPath, isArchived: isArchived)
     }
 
     var displayFolder: String {
