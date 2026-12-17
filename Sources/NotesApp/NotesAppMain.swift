@@ -149,9 +149,25 @@ struct NotesAppMain: App {
                 .keyboardShortcut("f", modifiers: .command)
 
                 Button("Rename Note…") {
-                    store.showRenamePrompt = true
+                    store.promptRenameSelectedNote()
                 }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
+                .disabled(store.selectedNote == nil)
+
+                Button("Duplicate Note") {
+                    store.duplicateSelectedNote()
+                }
+                .disabled(store.selectedNote == nil)
+
+                Button("Reveal in Finder") {
+                    store.revealSelectedNote()
+                }
+                .disabled(store.selectedNote == nil)
+
+                Button("Copy Relative Path") {
+                    store.copySelectedNoteRelativePath()
+                }
+                .disabled(store.selectedNote == nil)
 
                 Divider()
 
@@ -170,6 +186,26 @@ struct NotesAppMain: App {
 
                 let selectedFolder = store.isThreePaneVisible ? store.selectedFolderPath : nil
                 let isArchivedFolder = selectedFolder?.hasPrefix("_archive/") == true
+                let isDotFolder = selectedFolder.map { FolderMover.hasDotComponent($0) } ?? false
+
+                Button("Rename Folder…") {
+                    guard let folder = selectedFolder else { return }
+                    store.promptRenameFolder(folder)
+                }
+                .disabled(selectedFolder == nil || isDotFolder)
+
+                Button("Duplicate Folder") {
+                    guard let folder = selectedFolder else { return }
+                    store.duplicateFolder(folder)
+                }
+                .disabled(selectedFolder == nil || isDotFolder)
+
+                Button("Reveal Folder in Finder") {
+                    guard let folder = selectedFolder else { return }
+                    store.revealFolder(folder)
+                }
+                .disabled(selectedFolder == nil)
+
                 Button(isArchivedFolder ? "Restore Folder" : "Archive Folder") {
                     guard let folder = selectedFolder else { return }
                     if isArchivedFolder {

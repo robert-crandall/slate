@@ -327,25 +327,7 @@ struct NoteListPaneView: View {
             NoteDragPreview(title: note.title, isArchived: note.isArchived, palette: palette)
         }
         .contextMenu {
-            if note.isArchived {
-                Button {
-                    store.unarchiveNote(note)
-                } label: {
-                    Label("Restore from Archive", systemImage: "arrow.uturn.backward")
-                }
-            } else {
-                Button {
-                    store.archiveNote(note)
-                } label: {
-                    Label("Archive Note", systemImage: "archivebox")
-                }
-            }
-            Divider()
-            Button(role: .destructive) {
-                store.deleteNote(note)
-            } label: {
-                Label("Move to Trash", systemImage: "trash")
-            }
+            NoteActionsMenuContent(note: note, store: store)
         }
     }
 }

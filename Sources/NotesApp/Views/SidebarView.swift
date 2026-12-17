@@ -431,17 +431,7 @@ struct SidebarView: View {
             NoteDragPreview(title: note.title, isArchived: note.isArchived, palette: palette)
         }
         .contextMenu {
-            Button {
-                store.archiveNote(note)
-            } label: {
-                Label("Archive Note", systemImage: "archivebox")
-            }
-            Divider()
-            Button(role: .destructive) {
-                store.deleteNote(note)
-            } label: {
-                Label("Move to Trash", systemImage: "trash")
-            }
+            NoteActionsMenuContent(note: note, store: store)
         }
     }
 
@@ -492,17 +482,7 @@ struct SidebarView: View {
             NoteDragPreview(title: note.title, isArchived: note.isArchived, palette: palette)
         }
         .contextMenu {
-            Button {
-                store.unarchiveNote(note)
-            } label: {
-                Label("Restore from Archive", systemImage: "arrow.uturn.backward")
-            }
-            Divider()
-            Button(role: .destructive) {
-                store.deleteNote(note)
-            } label: {
-                Label("Move to Trash", systemImage: "trash")
-            }
+            NoteActionsMenuContent(note: note, store: store)
         }
     }
 
@@ -587,7 +567,57 @@ struct FolderActionsMenuContent: View {
     let isArchived: Bool
     @Bindable var store: VaultStore
 
+    private var isDotFolder: Bool {
+        FolderMover.hasDotComponent(folderID)
+    }
+
     var body: some View {
+        if !isArchived && !isDotFolder {
+            Button {
+                store.promptNewNote(inFolder: folderID)
+            } label: {
+                Label("New Note…", systemImage: "square.and.pencil")
+            }
+
+            Button {
+                store.promptNewFolder(inside: folderID)
+            } label: {
+                Label("New Folder…", systemImage: "folder.badge.plus")
+            }
+
+            Divider()
+        }
+
+        if !isDotFolder {
+            Button {
+                store.promptRenameFolder(folderID)
+            } label: {
+                Label("Rename Folder…", systemImage: "pencil")
+            }
+
+            Button {
+                store.duplicateFolder(folderID)
+            } label: {
+                Label("Duplicate Folder", systemImage: "plus.square.on.square")
+            }
+
+            Divider()
+        }
+
+        Button {
+            store.revealFolder(folderID)
+        } label: {
+            Label("Reveal in Finder", systemImage: "folder")
+        }
+
+        Button {
+            store.copyRelativePath(forFolder: folderID)
+        } label: {
+            Label("Copy Relative Path", systemImage: "doc.on.doc")
+        }
+
+        Divider()
+
         if isArchived {
             Button {
                 store.unarchiveFolder(folderID)
@@ -595,16 +625,6 @@ struct FolderActionsMenuContent: View {
                 Label("Restore Folder", systemImage: "arrow.uturn.backward")
             }
         } else {
-            if !folderID.split(separator: "/").contains(where: { $0.hasPrefix(".") }) {
-                Button {
-                    store.promptNewFolder(inside: folderID)
-                } label: {
-                    Label("New Folder…", systemImage: "folder.badge.plus")
-                }
-
-                Divider()
-            }
-
             Button {
                 store.archiveFolder(folderID)
             } label: {
@@ -842,25 +862,7 @@ private struct FolderTreeRow: View {
                             NoteDragPreview(title: note.title, isArchived: note.isArchived, palette: palette)
                         }
                         .contextMenu {
-                            if note.isArchived {
-                                Button {
-                                    store.unarchiveNote(note)
-                                } label: {
-                                    Label("Restore from Archive", systemImage: "arrow.uturn.backward")
-                                }
-                            } else {
-                                Button {
-                                    store.archiveNote(note)
-                                } label: {
-                                    Label("Archive Note", systemImage: "archivebox")
-                                }
-                            }
-                            Divider()
-                            Button(role: .destructive) {
-                                store.deleteNote(note)
-                            } label: {
-                                Label("Move to Trash", systemImage: "trash")
-                            }
+                            NoteActionsMenuContent(note: note, store: store)
                         }
                     }
                 }
