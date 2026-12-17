@@ -1600,6 +1600,13 @@ final class VaultStore {
                     return
                 }
 
+                // Immediately remove staged subtree from UI so notes inside it cannot be selected or edited during verification.
+                if let sel = self.selectedNoteID, Self.folderContains(relativePath, path: sel) {
+                    self.selectedNoteID = nil
+                }
+                self.pruneFolderUIState(for: relativePath)
+                self.reloadVault(autoSelectFallback: false)
+
                 self.lastFolderDuplicateTask = Task { [weak self] in
                     let matches = await Task.detached(priority: .userInitiated) {
                         let ok = DuplicateSnapshot.capture(at: stagedURL, isFolder: true) == expectedSnapshot
@@ -1623,15 +1630,21 @@ final class VaultStore {
                         }
                         return
                     }
-                    self.lastInternalWriteAt = Date()
-                    self.finishUndoDuplicate(
-                        targetURL: matches ? stagedURL : targetURL,
-                        matchesSnapshot: matches,
-                        relativePath: relativePath,
-                        label: label,
-                        isFolder: true,
-                        stagingRollback: matches ? (originalURL: targetURL, stagingDir: stagingDir) : nil
-                    )
+                    self.withFlushedEdits(
+                        inVaultRoot: vaultRoot,
+                        operationName: "undoing duplicate \"\(label)\""
+                    ) { [weak self] in
+                        guard let self else { return }
+                        self.lastInternalWriteAt = Date()
+                        self.finishUndoDuplicate(
+                            targetURL: matches ? stagedURL : targetURL,
+                            matchesSnapshot: matches,
+                            relativePath: relativePath,
+                            label: label,
+                            isFolder: true,
+                            stagingRollback: matches ? (originalURL: targetURL, stagingDir: stagingDir) : nil
+                        )
+                    }
                 }
                 return
             }
@@ -1654,11 +1667,13 @@ final class VaultStore {
 
     nonisolated private static func restoreStagedUndoFolder(stagedURL: URL, originalURL: URL, stagingDir: URL) {
         let fm = FileManager.default
-        if fm.fileExists(atPath: stagedURL.path) {
-            let destination = fm.fileExists(atPath: originalURL.path)
-                ? FolderMover.uniqueURL(for: originalURL, isDirectory: true)
-                : originalURL
-            try? fm.moveItem(at: stagedURL, to: destination)
+        if FolderMover.itemExists(at: stagedURL) {
+            let destination = FolderMover.uniqueURL(for: originalURL, isDirectory: true)
+            do {
+                try fm.moveItem(at: stagedURL, to: destination)
+            } catch {
+                return
+            }
         }
         try? fm.removeItem(at: stagingDir)
     }
