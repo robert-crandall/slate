@@ -1630,20 +1630,36 @@ final class VaultStore {
                         }
                         return
                     }
-                    self.withFlushedEdits(
-                        inVaultRoot: vaultRoot,
-                        operationName: "undoing duplicate \"\(label)\""
-                    ) { [weak self] in
-                        guard let self else { return }
+                    if matches {
+                        do {
+                            self.lastInternalWriteAt = Date()
+                            _ = try self.trashItemHandler(stagedURL)
+                            try? FileManager.default.removeItem(at: stagingDir)
+                            self.lastInternalWriteAt = Date()
+                            self.showToast("Removed duplicate \"\(label)\"")
+                        } catch {
+                            Self.restoreStagedUndoFolder(
+                                stagedURL: stagedURL,
+                                originalURL: targetURL,
+                                stagingDir: stagingDir
+                            )
+                            self.lastInternalWriteAt = Date()
+                            self.withFlushedEdits(
+                                inVaultRoot: vaultRoot,
+                                operationName: "undoing duplicate \"\(label)\""
+                            ) { [weak self] in
+                                self?.handleUndoDuplicateError(error, label: label)
+                            }
+                        }
+                    } else {
                         self.lastInternalWriteAt = Date()
-                        self.finishUndoDuplicate(
-                            targetURL: matches ? stagedURL : targetURL,
-                            matchesSnapshot: matches,
-                            relativePath: relativePath,
-                            label: label,
-                            isFolder: true,
-                            stagingRollback: matches ? (originalURL: targetURL, stagingDir: stagingDir) : nil
-                        )
+                        self.withFlushedEdits(
+                            inVaultRoot: vaultRoot,
+                            operationName: "undoing duplicate \"\(label)\""
+                        ) { [weak self] in
+                            self?.reloadVault()
+                            self?.showToast("Could not undo: \"\(label)\" was modified or replaced.")
+                        }
                     }
                 }
                 return
@@ -1683,8 +1699,7 @@ final class VaultStore {
         matchesSnapshot: Bool,
         relativePath: String,
         label: String,
-        isFolder: Bool,
-        stagingRollback: (originalURL: URL, stagingDir: URL)? = nil
+        isFolder: Bool
     ) {
         guard matchesSnapshot else {
             reloadVault()
@@ -1694,9 +1709,6 @@ final class VaultStore {
         do {
             lastInternalWriteAt = Date()
             _ = try trashItemHandler(targetURL)
-            if let stagingRollback {
-                try? FileManager.default.removeItem(at: stagingRollback.stagingDir)
-            }
             lastInternalWriteAt = Date()
             if isFolder {
                 pruneFolderUIState(for: relativePath)
@@ -1706,13 +1718,6 @@ final class VaultStore {
             reloadVault()
             showToast("Removed duplicate \"\(label)\"")
         } catch {
-            if let stagingRollback {
-                Self.restoreStagedUndoFolder(
-                    stagedURL: targetURL,
-                    originalURL: stagingRollback.originalURL,
-                    stagingDir: stagingRollback.stagingDir
-                )
-            }
             handleUndoDuplicateError(error, label: label)
         }
     }
