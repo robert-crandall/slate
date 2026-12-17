@@ -1560,44 +1560,78 @@ final class VaultStore {
         ) { [weak self] in
             guard let self else { return }
             if isFolder {
-                let writeStampBeforeCheck = self.lastInternalWriteAt
-                self.lastFolderDuplicateTask = Task { [weak self] in
-                    let check: Result<(URL, Bool), Error> = await Task.detached(priority: .userInitiated) {
-                        do {
-                            let url = try FolderMover.validateFolderPath(relativePath, in: vaultRoot)
-                            guard FolderMover.isRealDirectory(at: url) else {
-                                throw FolderMoveError.sourceNotDirectory(relativePath)
-                            }
-                            let matches = DuplicateSnapshot.capture(at: url, isFolder: true) == expectedSnapshot
-                            return .success((url, matches))
-                        } catch {
-                            return .failure(error)
-                        }
-                    }.value
-                    guard let self else { return }
-                    guard self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
-                    self.withFlushedEdits(
-                        inVaultRoot: vaultRoot,
-                        operationName: "undoing duplicate \"\(label)\"",
-                        blockingFailedDraftsMatching: { Self.folderContains(relativePath, path: $0) }
-                    ) { [weak self] in
-                        guard let self else { return }
-                        let mutatedDuringCheck = self.lastInternalWriteAt != writeStampBeforeCheck
-                            || self.failedSaveDrafts.keys.contains(where: { Self.folderContains(relativePath, path: $0) })
-                        switch check {
-                        case .success(let (targetURL, matches)):
-                            let rootIdentityMatches = FileIdentity.capture(at: targetURL) == expectedSnapshot.entries["."]?.identity
-                            self.finishUndoDuplicate(
-                                targetURL: targetURL,
-                                matchesSnapshot: matches && !mutatedDuringCheck && rootIdentityMatches,
-                                relativePath: relativePath,
-                                label: label,
-                                isFolder: true
-                            )
-                        case .failure(let error):
-                            self.handleUndoDuplicateError(error, label: label)
-                        }
+                let targetURL: URL
+                do {
+                    targetURL = try FolderMover.validateFolderPath(relativePath, in: vaultRoot)
+                    guard FolderMover.isRealDirectory(at: targetURL) else {
+                        throw FolderMoveError.sourceNotDirectory(relativePath)
                     }
+                } catch {
+                    self.handleUndoDuplicateError(error, label: label)
+                    return
+                }
+
+                guard FileIdentity.capture(at: targetURL) == expectedSnapshot.entries["."]?.identity else {
+                    self.finishUndoDuplicate(
+                        targetURL: targetURL,
+                        matchesSnapshot: false,
+                        relativePath: relativePath,
+                        label: label,
+                        isFolder: true
+                    )
+                    return
+                }
+
+                let stagingDir = targetURL.deletingLastPathComponent()
+                    .appendingPathComponent(".slate-copy-undo-\(UUID().uuidString)", isDirectory: true)
+                let stagedURL = stagingDir.appendingPathComponent(targetURL.lastPathComponent, isDirectory: true)
+                do {
+                    try FileManager.default.createDirectory(
+                        at: stagingDir,
+                        withIntermediateDirectories: false,
+                        attributes: [.posixPermissions: 0o700]
+                    )
+                    self.lastInternalWriteAt = Date()
+                    try FileManager.default.moveItem(at: targetURL, to: stagedURL)
+                    self.lastInternalWriteAt = Date()
+                } catch {
+                    try? FileManager.default.removeItem(at: stagingDir)
+                    self.handleUndoDuplicateError(error, label: label)
+                    return
+                }
+
+                self.lastFolderDuplicateTask = Task { [weak self] in
+                    let matches = await Task.detached(priority: .userInitiated) {
+                        let ok = DuplicateSnapshot.capture(at: stagedURL, isFolder: true) == expectedSnapshot
+                        if !ok {
+                            Self.restoreStagedUndoFolder(
+                                stagedURL: stagedURL,
+                                originalURL: targetURL,
+                                stagingDir: stagingDir
+                            )
+                        }
+                        return ok
+                    }.value
+                    guard let self,
+                          self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else {
+                        if matches {
+                            Self.restoreStagedUndoFolder(
+                                stagedURL: stagedURL,
+                                originalURL: targetURL,
+                                stagingDir: stagingDir
+                            )
+                        }
+                        return
+                    }
+                    self.lastInternalWriteAt = Date()
+                    self.finishUndoDuplicate(
+                        targetURL: matches ? stagedURL : targetURL,
+                        matchesSnapshot: matches,
+                        relativePath: relativePath,
+                        label: label,
+                        isFolder: true,
+                        stagingRollback: matches ? (originalURL: targetURL, stagingDir: stagingDir) : nil
+                    )
                 }
                 return
             }
@@ -1618,12 +1652,24 @@ final class VaultStore {
         }
     }
 
+    nonisolated private static func restoreStagedUndoFolder(stagedURL: URL, originalURL: URL, stagingDir: URL) {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: stagedURL.path) {
+            let destination = fm.fileExists(atPath: originalURL.path)
+                ? FolderMover.uniqueURL(for: originalURL, isDirectory: true)
+                : originalURL
+            try? fm.moveItem(at: stagedURL, to: destination)
+        }
+        try? fm.removeItem(at: stagingDir)
+    }
+
     private func finishUndoDuplicate(
         targetURL: URL,
         matchesSnapshot: Bool,
         relativePath: String,
         label: String,
-        isFolder: Bool
+        isFolder: Bool,
+        stagingRollback: (originalURL: URL, stagingDir: URL)? = nil
     ) {
         guard matchesSnapshot else {
             reloadVault()
@@ -1633,6 +1679,9 @@ final class VaultStore {
         do {
             lastInternalWriteAt = Date()
             _ = try trashItemHandler(targetURL)
+            if let stagingRollback {
+                try? FileManager.default.removeItem(at: stagingRollback.stagingDir)
+            }
             lastInternalWriteAt = Date()
             if isFolder {
                 pruneFolderUIState(for: relativePath)
@@ -1642,6 +1691,13 @@ final class VaultStore {
             reloadVault()
             showToast("Removed duplicate \"\(label)\"")
         } catch {
+            if let stagingRollback {
+                Self.restoreStagedUndoFolder(
+                    stagedURL: targetURL,
+                    originalURL: stagingRollback.originalURL,
+                    stagingDir: stagingRollback.stagingDir
+                )
+            }
             handleUndoDuplicateError(error, label: label)
         }
     }
