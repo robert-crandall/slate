@@ -1582,7 +1582,7 @@ final class VaultStore {
                     return
                 }
 
-                let stagingDir = targetURL.deletingLastPathComponent()
+                let stagingDir = vaultRoot
                     .appendingPathComponent(".slate-copy-undo-\(UUID().uuidString)", isDirectory: true)
                 let stagedURL = stagingDir.appendingPathComponent(targetURL.lastPathComponent, isDirectory: true)
                 do {
@@ -1614,7 +1614,8 @@ final class VaultStore {
                             Self.restoreStagedUndoFolder(
                                 stagedURL: stagedURL,
                                 originalURL: targetURL,
-                                stagingDir: stagingDir
+                                stagingDir: stagingDir,
+                                vaultRoot: vaultRoot
                             )
                         }
                         return ok
@@ -1625,7 +1626,8 @@ final class VaultStore {
                             Self.restoreStagedUndoFolder(
                                 stagedURL: stagedURL,
                                 originalURL: targetURL,
-                                stagingDir: stagingDir
+                                stagingDir: stagingDir,
+                                vaultRoot: vaultRoot
                             )
                         }
                         return
@@ -1641,7 +1643,8 @@ final class VaultStore {
                             Self.restoreStagedUndoFolder(
                                 stagedURL: stagedURL,
                                 originalURL: targetURL,
-                                stagingDir: stagingDir
+                                stagingDir: stagingDir,
+                                vaultRoot: vaultRoot
                             )
                             self.lastInternalWriteAt = Date()
                             self.withFlushedEdits(
@@ -1681,10 +1684,18 @@ final class VaultStore {
         }
     }
 
-    nonisolated private static func restoreStagedUndoFolder(stagedURL: URL, originalURL: URL, stagingDir: URL) {
+    nonisolated private static func restoreStagedUndoFolder(
+        stagedURL: URL,
+        originalURL: URL,
+        stagingDir: URL,
+        vaultRoot: URL
+    ) {
         let fm = FileManager.default
         if FolderMover.itemExists(at: stagedURL) {
-            let destination = FolderMover.uniqueURL(for: originalURL, isDirectory: true)
+            let preferredTarget = FolderMover.isRealDirectory(at: originalURL.deletingLastPathComponent())
+                ? originalURL
+                : vaultRoot.appendingPathComponent(stagedURL.lastPathComponent, isDirectory: true)
+            let destination = FolderMover.uniqueURL(for: preferredTarget, isDirectory: true)
             do {
                 try fm.moveItem(at: stagedURL, to: destination)
             } catch {
