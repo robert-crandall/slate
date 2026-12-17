@@ -1613,7 +1613,7 @@ final class VaultStore {
                         if !ok {
                             Self.restoreStagedUndoFolder(
                                 stagedURL: stagedURL,
-                                originalURL: targetURL,
+                                originalRelativePath: relativePath,
                                 stagingDir: stagingDir,
                                 vaultRoot: vaultRoot
                             )
@@ -1625,7 +1625,7 @@ final class VaultStore {
                         if matches {
                             Self.restoreStagedUndoFolder(
                                 stagedURL: stagedURL,
-                                originalURL: targetURL,
+                                originalRelativePath: relativePath,
                                 stagingDir: stagingDir,
                                 vaultRoot: vaultRoot
                             )
@@ -1642,7 +1642,7 @@ final class VaultStore {
                         } catch {
                             Self.restoreStagedUndoFolder(
                                 stagedURL: stagedURL,
-                                originalURL: targetURL,
+                                originalRelativePath: relativePath,
                                 stagingDir: stagingDir,
                                 vaultRoot: vaultRoot
                             )
@@ -1686,15 +1686,19 @@ final class VaultStore {
 
     nonisolated private static func restoreStagedUndoFolder(
         stagedURL: URL,
-        originalURL: URL,
+        originalRelativePath: String,
         stagingDir: URL,
         vaultRoot: URL
     ) {
         let fm = FileManager.default
         if FolderMover.itemExists(at: stagedURL) {
-            let preferredTarget = FolderMover.isRealDirectory(at: originalURL.deletingLastPathComponent())
-                ? originalURL
-                : vaultRoot.appendingPathComponent(stagedURL.lastPathComponent, isDirectory: true)
+            let preferredTarget: URL
+            if let validatedOriginal = try? FolderMover.validateFolderPath(originalRelativePath, in: vaultRoot),
+               FolderMover.isRealDirectory(at: validatedOriginal.deletingLastPathComponent()) {
+                preferredTarget = validatedOriginal
+            } else {
+                preferredTarget = vaultRoot.appendingPathComponent(stagedURL.lastPathComponent, isDirectory: true)
+            }
             let destination = FolderMover.uniqueURL(for: preferredTarget, isDirectory: true)
             do {
                 try fm.moveItem(at: stagedURL, to: destination)
