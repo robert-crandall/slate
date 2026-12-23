@@ -159,6 +159,7 @@ final class VaultStore {
         var baseline: Data
         var generation: Int
         var recoveryID: String?
+        var isRecoveryCopy = false
     }
     // Keep the last open of inactive notes for web messages arriving after navigation.
     private var sessions: [String: EditingSession] = [:]
@@ -849,7 +850,12 @@ final class VaultStore {
         while visited.insert(id).inserted {
             guard let session = sessions[id] else { return id == path ? .stale : .ambiguous }
             guard session.generation == generation else { return .stale }
+            // Ordinary notes accept late saves against their last baseline. Recovery stays with the live editor.
+            if session.isRecoveryCopy || session.recoveryID != nil {
+                guard generation == editorLoadGeneration, selectedNoteID != nil else { return .stale }
+            }
             guard let next = session.recoveryID else { return .note(id) }
+            if failedSaveDrafts[id] != nil { return .ambiguous }
             id = next
         }
         return .ambiguous
@@ -865,10 +871,9 @@ final class VaultStore {
         case .stale:
             return
         case .ambiguous:
-            if generation == editorLoadGeneration {
-                persistText(markdown, forNoteID: path)
-            }
-            return
+            // Anchor the draft to its source until persistText selects the new exclusive copy.
+            selectedNoteID = path
+            id = path
         case .note(let target):
             id = target
         }
@@ -876,7 +881,7 @@ final class VaultStore {
             self.headings = headings
             if let wordCount { self.liveWordCount = wordCount }
             if let lineCount { self.liveLineCount = lineCount }
-            guard !markdown.utf8.elementsEqual(editorText.utf8) else { return }
+            guard sessions[id]?.recoveryID != nil || !markdown.utf8.elementsEqual(editorText.utf8) else { return }
             editorText = markdown
         }
         persistText(markdown, forNoteID: id)
@@ -1016,7 +1021,7 @@ final class VaultStore {
         editorText = newText
 
         guard let noteID = selectedNoteID else { return }
-        if sessions[noteID]?.baseline.elementsEqual(newText.utf8) == true {
+        if let session = sessions[noteID], session.recoveryID == nil, session.baseline.elementsEqual(newText.utf8) {
             saveTask?.cancel()
             saveTask = nil
             discardRevertedDraft(for: noteID)
@@ -1091,9 +1096,9 @@ final class VaultStore {
                 reportRecovery("Slate couldn't restore the previous version of \(noteID). It is at \(backup.path).")
                 throw error
             case .conflict, .unsupportedSwap:
-                let copyID = try createConflictCopy(data, for: noteID, at: destination)
+                let copyID = try createConflictCopy(data, for: noteID, at: fileURL)
                 sessions[noteID]?.recoveryID = copyID
-                sessions[copyID] = EditingSession(baseline: data, generation: session.generation)
+                sessions[copyID] = EditingSession(baseline: data, generation: session.generation, isRecoveryCopy: true)
                 failedSaveDrafts.removeValue(forKey: noteID)
                 if case .unsupportedSwap = result {
                     reportRecovery("This volume doesn't support atomic swaps. Slate left \(noteID) unchanged and saved your edits in \(copyID).")
@@ -1146,8 +1151,8 @@ final class VaultStore {
         }
     }
 
-    private func createConflictCopy(_ data: Data, for noteID: String, at destination: URL?) throws -> String {
-        let stem = vaultURL.appendingPathComponent(noteID).deletingPathExtension().lastPathComponent
+    private func createConflictCopy(_ data: Data, for noteID: String, at fileURL: URL) throws -> String {
+        let stem = fileURL.deletingPathExtension().lastPathComponent
         let name = (stem.utf8.count < 220 ? stem : "Note") + " (Slate conflict).md"
         var reserved = Set(failedSaveDrafts.keys)
         if let selectedNoteID { reserved.insert(selectedNoteID) }
@@ -1165,7 +1170,7 @@ final class VaultStore {
         }
 
         let folder = (noteID as NSString).deletingLastPathComponent
-        if !folder.isEmpty, let destination, let validated = try indexedNoteURL(destination) {
+        if !folder.isEmpty, let validated = try indexedNoteURL(fileURL) {
             let parent = validated.deletingLastPathComponent()
             if FolderMover.isRealDirectory(at: parent) {
                 do {
