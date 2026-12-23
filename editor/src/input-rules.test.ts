@@ -51,6 +51,19 @@ test("typing unknown links in the middle of a task saves literal wiki syntax and
   expect(parse(result.source).doc.toJSON()).toEqual(editor.getJSON());
 });
 
+test("HTML import preserves leading zeros and boolean-looking wiki link attributes", () => {
+  const { editor, original } = createEditor();
+  const link = editor.schema.nodes.wikiLink;
+  const rule = link.spec.parseDOM?.find(rule => rule.tag === "span[data-wiki-link]");
+  if (!rule?.getAttrs) throw new Error("Missing wiki link HTML parser");
+  const attributes = new Map([["target", "007"], ["data-wiki-link", "007"], ["heading", "01"], ["alias", "false"]]);
+  const attrs = rule.getAttrs({ getAttribute: (name: string) => attributes.get(name) ?? null } as HTMLElement);
+  if (!attrs) throw new Error("Wiki link HTML was rejected");
+  expect(attrs.alias).toBe("false");
+  editor.view.dispatch(editor.state.tr.replaceSelectionWith(link.create(attrs)));
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe("[[007#01|false]]");
+});
+
 test("undo restores the typed brackets in a bullet, not the preceding text", () => {
   const { editor } = createEditor();
   editor.registerPlugin(history());
@@ -106,6 +119,17 @@ test("the closing backtick still turns a literal link into inline code", () => {
   type(editor, "e]]`");
   const result = save({ original, doc: editor.getJSON() });
   expect(result.source.trimEnd()).toBe("`see [[Note]]`");
+});
+
+test("closing backticks around an existing link lets the next link form outside code", () => {
+  const { editor, original } = createEditor("[[Plan]]");
+  editor.commands.setTextSelection(1);
+  type(editor, "`");
+  editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+  type(editor, "` [[Next]]");
+  const expected = "`[[Plan]]` [[Next]]";
+  expect(editor.getJSON()).toEqual(parse(expected).doc.toJSON());
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe(expected);
 });
 
 test("applying inline code to a selection preserves the link syntax inside the code span", () => {
@@ -214,6 +238,24 @@ test("a list in a table keeps literal link text and does not offer completion", 
   expect(editor.state.doc.textContent).toContain("[[Note]] Row");
   const result = save({ original, doc: editor.getJSON() });
   expect(parse(result.source).doc.textContent).toContain("[[Note]] Row");
+});
+
+test("moving a multi-pipe link into a table header keeps both columns and the literal link", () => {
+  const { editor, original } = createEditor("| Header | Next |\n| --- | --- |\n| Row | End |\n\n[[Note|a|b]]\n");
+  const { doc, tr } = editor.state;
+  const link = doc.lastChild!.firstChild!;
+  tr.delete(doc.firstChild!.nodeSize, doc.content.size);
+  doc.descendants((node, pos) => {
+    if (node.text === "Header") tr.replaceWith(pos, pos + node.nodeSize, link);
+  });
+  editor.view.dispatch(tr);
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.verified).toBe(true);
+  const table = parse(result.source).doc.firstChild!;
+  expect(table.type.name).toBe("table");
+  expect(table.firstChild!.childCount).toBe(2);
+  expect(table.firstChild!.firstChild!.textContent).toBe("[[Note|a|b]]");
+  expect(table.firstChild!.lastChild!.textContent).toBe("Next");
 });
 
 test("table cells convert a single alias but keep an extra pipe literal in the same cell", () => {

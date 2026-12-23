@@ -142,10 +142,10 @@ function createWikiLinkNode(callbacks: EditorCallbacks) {
     },
     addAttributes() {
       return {
-        target: { default: "" },
-        heading: { default: null },
-        blockId: { default: null },
-        alias: { default: null },
+        target: { default: "", parseHTML: el => el.getAttribute("target") },
+        heading: { default: null, parseHTML: el => el.getAttribute("heading") },
+        blockId: { default: null, parseHTML: el => el.getAttribute("blockId") },
+        alias: { default: null, parseHTML: el => el.getAttribute("alias") },
       };
     },
     parseHTML() {
@@ -396,11 +396,13 @@ function createCodeBlockChromeExtension(callbacks: EditorCallbacks) {
             const tr = state.tr;
             doc.nodesBetween(from, end.b, (node, pos, parent) => {
               if (node.type !== schema.nodes.wikiLink) return;
-              if (!parent?.type.spec.code && !schema.marks.code.isInSet(node.marks)) return;
+              const unsafeTableAlias = node.attrs.alias?.includes("|") &&
+                findParentNodeClosestToPos(doc.resolve(pos), ancestor => ancestor.type === schema.nodes.table);
+              if (!unsafeTableAlias && !parent?.type.spec.code && !schema.marks.code.isInSet(node.marks)) return;
               const start = tr.mapping.map(pos);
               tr.replaceWith(start, start + node.nodeSize, schema.text(wikiSyntax(node), node.marks));
             });
-            return tr.docChanged ? tr : null;
+            return tr.docChanged ? tr.setStoredMarks(state.storedMarks) : null;
           },
           props: {
             nodeViews: {
