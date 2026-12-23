@@ -2643,6 +2643,18 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(try NoteFile.read(source), original)
     }
 
+    func testMovedLinksDistinguishNetworkAddressesBeforePercentDecoding() throws {
+        try writeNote("Plan.md")
+        let original = "[local](%2F%2FPlan.md#Next) [network](//server/Plan.md)"
+        let ref = try writeNote("Work/Ref.md", content: original)
+        let store = makeStore()
+        store.openWikiLink("Plan")
+        store.renameSelectedNote(to: "New")
+        XCTAssertEqual(try NoteFile.read(ref), "[local](/New.md#Next) [network](//server/Plan.md)")
+        try XCTUnwrap(store.toast?.undoAction)()
+        XCTAssertEqual(try NoteFile.read(ref), original)
+    }
+
     func testMovedLinksUseFreshBodyRangesAndUnambiguousTargets() throws {
         try writeNote("Team/Plan.md")
         try writeNote("Other/Plan.md")

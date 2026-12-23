@@ -68,7 +68,7 @@ struct WikiLinkEdits {
             if isWikiNote { return index.notes.resolve(target, strict: strict) }
             if isImage { return index.images.resolve(target, from: note).map(index.images.markdownKey) }
             let path = self.path
-            guard !path.hasSuffix("/"), !path.hasPrefix("//"), !path.contains("\\") else { return nil }
+            guard !path.hasSuffix("/"), !path.contains("\\") else { return nil }
             return VaultImageIndex.relativePath(path, from: path.hasPrefix("/") ? "" : note).map(index.images.markdownKey)
         }
 
