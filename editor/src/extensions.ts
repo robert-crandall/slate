@@ -396,7 +396,8 @@ function createCodeBlockChromeExtension(callbacks: EditorCallbacks) {
             const tr = state.tr;
             doc.nodesBetween(from, end.b, (node, pos, parent) => {
               if (node.type !== schema.nodes.wikiLink) return;
-              const unsafeTableAlias = node.attrs.alias?.includes("|") &&
+              // Only unescaped pipes split a table cell. Saved aliases can already contain \|.
+              const unsafeTableAlias = /(?:^|[^\\])(?:\\\\)*\|/.test(node.attrs.alias ?? "") &&
                 findParentNodeClosestToPos(doc.resolve(pos), ancestor => ancestor.type === schema.nodes.table);
               if (!unsafeTableAlias && !parent?.type.spec.code && !schema.marks.code.isInSet(node.marks)) return;
               const start = tr.mapping.map(pos);

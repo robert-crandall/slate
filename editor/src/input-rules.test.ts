@@ -3,6 +3,7 @@ import { Editor } from "@tiptap/core";
 import { history } from "@tiptap/pm/history";
 import { parse, save } from "../vendor/lydie-markdown/src/index";
 import { buildExtensions } from "./extensions";
+import { loadNoteContent } from "./load-note";
 import { completeWikiLink, wikiTrigger } from "./wiki-link";
 
 function createEditor(source = "") {
@@ -238,6 +239,18 @@ test("a list in a table keeps literal link text and does not offer completion", 
   expect(editor.state.doc.textContent).toContain("[[Note]] Row");
   const result = save({ original, doc: editor.getJSON() });
   expect(parse(result.source).doc.textContent).toContain("[[Note]] Row");
+});
+
+test("editing another paragraph preserves a saved table link with an escaped alias pipe", () => {
+  const source = "| [[Note\\|a\\|b]] | X |\n| --- | --- |\n| Row | Y |\n\nEnd\n";
+  const original = parse(source);
+  const { editor } = createEditor();
+  loadNoteContent(editor, original);
+  editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+  type(editor, "!");
+  const cell = editor.state.doc.firstChild!.firstChild!.firstChild!;
+  expect(cell.firstChild!.firstChild!.type.name).toBe("wikiLink");
+  expect(save({ original, doc: editor.getJSON() }).source).toBe(source.replace("End", "End!"));
 });
 
 test("moving a multi-pipe link into a table header keeps both columns and the literal link", () => {
