@@ -553,6 +553,53 @@ body {
   background: transparent;
 }
 
+.link-editor {
+  width: min(340px, 94vw);
+  padding: 16px;
+  color: var(--ink);
+  background: var(--surface-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-card);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
+  font-size: 13px;
+}
+
+.link-editor label {
+  display: block;
+  margin-bottom: 10px;
+}
+
+.link-editor input {
+  display: block;
+  width: 100%;
+}
+
+.link-editor small { color: var(--ink-muted); }
+.link-editor [role="alert"] { color: var(--callout-caution-border); }
+
+.link-editor footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.link-editor button {
+  font: inherit;
+  color: inherit;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  padding: 4px 12px;
+  cursor: pointer;
+}
+
+.link-editor button[name="remove"] { margin-right: auto; }
+.link-editor button:hover, .link-editor button[type="submit"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
 /* In-Editor Find Bar (⌘F) */
 .find-bar {
   position: fixed;
@@ -575,6 +622,9 @@ body {
 
 .find-input {
   width: 210px;
+}
+
+.find-input, .link-editor input {
   height: 28px;
   padding: 0 8px;
   border-radius: var(--radius-control);
@@ -586,7 +636,7 @@ body {
   outline: none;
 }
 
-.find-input:focus {
+.find-input:focus, .link-editor input:focus {
   border-color: var(--accent);
 }
 

@@ -1,4 +1,5 @@
 import type { Editor } from "@tiptap/core";
+import { openLinkEditor } from "./link-editor";
 import { completeWikiLink, wikiTrigger, type WikiSuggestion } from "./wiki-link";
 
 export interface SlashCommandItem {
@@ -64,6 +65,14 @@ export const SLASH_COMMANDS: SlashCommandItem[] = [
     shortcut: "[]",
     run: (editor, range) =>
       editor.chain().focus().deleteRange(range).toggleTaskList().run(),
+  },
+  {
+    id: "link",
+    label: "Link…",
+    description: "Link text to a web page, note, or heading",
+    keywords: ["link", "url"],
+    shortcut: "⇧⌘K",
+    run: openLinkEditor,
   },
   {
     id: "table",

@@ -16,6 +16,8 @@ Code blocks keep pasted text literal. Inline code keeps a single line of plain t
 
 ## Linking notes
 
+Type `[site](example.com)` to create a link when you type the closing `)`. Slate adds `https://` to bare domains. Or select text and choose **Format > Link…** (`⇧⌘K`), or type `/link`. Use the same shortcut with the cursor in a link to edit it or **Remove** the link but keep the text. For labels with inline code or mixed formatting, you can change or remove the URL but not rename the label. **Escape** cancels.
+
 Type `[[` in the editor to search active notes by name or path. Click a suggestion, or use ↑/↓ and Enter or Tab. Escape dismisses suggestions without deleting what you typed. Finish typing `[[My Note]]`, `[[Note|alias]]`, or `[[Note#Heading]]` even if the note doesn't exist yet.
 
 Slate inserts the note name when possible. For duplicate names, it includes just enough folders to distinguish the note. An exact vault-relative path wins over a longer path with the same ending. Backlinks use the same rule.

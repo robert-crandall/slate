@@ -5,6 +5,7 @@ import { Fragment, Slice } from "@tiptap/pm/model";
 import { CellSelection } from "@tiptap/pm/tables";
 import { parse, save } from "../vendor/lydie-markdown/src/index";
 import { buildExtensions } from "./extensions";
+import { changeLink, linkTarget } from "./labeled-link";
 import { loadNoteContent } from "./load-note";
 import { completeWikiLink, wikiTrigger } from "./wiki-link";
 
@@ -333,6 +334,207 @@ function type(editor: Editor, text: string) {
     if (!handled) editor.view.dispatch(insert());
   }
 }
+
+test.each([
+  ["https://example.com", "https://example.com"],
+  ["example.com/docs", "https://example.com/docs"],
+  ["example.com/Guide.md", "https://example.com/Guide.md"],
+  ["https://example.com/a(b)", "https://example.com/a(b)"],
+  ["Folder/Other.md", "Folder/Other.md"],
+  ["Guide.md", "Guide.md"],
+  ["#setup", "#setup"],
+])("typing a labeled link to %s saves and reloads it in a task", (input, href) => {
+  const { editor, original } = createEditor("*  untouched\n\n- [x] See\n");
+  editor.commands.setTextSelection(editor.state.doc.content.size - 3);
+  type(editor, " [site](" + input + ")!");
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.source).toBe("*  untouched\n\n- [x] See [site](" + href + ")!\n");
+  expect(result.verified).toBe(true);
+  expect(editor.getJSON()).toEqual(createEditor(result.source).editor.getJSON());
+});
+
+test.each([
+  ["site", "https://example.org/docs", ""],
+  ["visit example.com now", "https://example.org/docs", "#info"],
+  ["Email bob@example.com now", "My Notes/Guide.md", ""],
+  ["Guide", "Folder/Guide.md", ""],
+  ["Mail", "mailto:test@example.org", ""],
+])("closing a typed link for %s after pasting %s", (label, url, suffix) => {
+  const { editor, original } = createEditor();
+  for (const plugin of editor.extensionManager.plugins) {
+    if (plugin.spec.appendTransaction && !plugin.props.nodeViews?.codeBlock) editor.registerPlugin(plugin);
+  }
+  type(editor, `[${label}](`);
+  if (!paste(editor, url)) {
+    // ProseMirror's default paste dispatch runs TipTap's paste rules.
+    editor.view.dispatch(editor.state.tr.replaceSelectionWith(editor.schema.text(url))
+      .setMeta("paste", true).setMeta("uiEvent", "paste"));
+  }
+  type(editor, suffix + ")!");
+  const saved = save({ original, doc: editor.getJSON() });
+  expect(saved.source.trimEnd()).toBe(`[${label}](${url.replaceAll(" ", "%20")}${suffix})!`);
+  expect(createEditor(saved.source).editor.getJSON()).toEqual(editor.getJSON());
+});
+
+test("a copied domain with the same HTTPS destination completes a typed link", () => {
+  const { editor, original } = createEditor();
+  type(editor, "[site](");
+  expect(paste(editor, "[example.com](https://example.com)")).toBe(true);
+  type(editor, ")");
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe("[site](https://example.com)");
+});
+
+test.each(["[", "[site]("])("closing a typed link after %s never replaces a different link", prefix => {
+  const { editor } = createEditor();
+  type(editor, prefix);
+  expect(paste(editor, "[https://example.org](https://other.com)")).toBe(true);
+  type(editor, prefix === "[" ? "](example.com)" : ")");
+  expect(editor.state.doc.textContent).toStartWith(prefix);
+  expect(editor.state.doc.firstChild?.child(1).marks[0].attrs.href).toBe("https://other.com");
+});
+
+test("a list inside a table cell keeps labeled syntax literal and refuses the link command", () => {
+  const { editor, original } = createEditor("| Header |\n| --- |\n| Row |\n");
+  editor.state.doc.descendants((node, pos) => {
+    if (node.text === "Row") editor.commands.setTextSelection(pos);
+  });
+  expect(linkTarget(editor.state)).not.toBeNull();
+  type(editor, "- [site](Guide.md) ");
+  expect(editor.isActive("bulletList")).toBe(true);
+  expect(linkTarget(editor.state)).toBeNull();
+  expect(parse(save({ original, doc: editor.getJSON() }).source).doc.textContent).toContain("[site](Guide.md) Row");
+});
+
+test("a literal backtick in earlier inline code does not block a later link", () => {
+  const { editor, original } = createEditor("See ``a`b`` then");
+  editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+  type(editor, " [site](example.com)");
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe("See ``a`b`` then [site](https://example.com)");
+});
+
+test("undo separates the typed link conversion from typing on both sides", () => {
+  const { editor } = createEditor();
+  editor.registerPlugin(history());
+  type(editor, "See [site](example.com)!");
+  editor.commands.undo();
+  expect(editor.state.doc.textContent).toBe("See site");
+  editor.commands.undo();
+  expect(editor.state.doc.textContent).toBe("See [site](example.com)");
+});
+
+test.each([
+  "\\[escaped](example.com)", "[unsafe](JaVaScRiPt:alert(1))",
+  "[unsafe](data:text/html,hello)", "[unsafe](file:///tmp/test)", "[[wiki](example.com)",
+  "`see [site](example.com)", "``one ` [site](example.com)", "[ ](example.com)",
+])("typing %s leaves the syntax literal", source => {
+  const { editor } = createEditor();
+  type(editor, source);
+  expect(editor.state.doc.textContent).toBe(source);
+  expect(editor.state.doc.rangeHasMark(0, editor.state.doc.content.size, editor.schema.marks.link)).toBe(false);
+});
+
+test("image syntax still inserts an image instead of a link", () => {
+  const { editor, original } = createEditor();
+  type(editor, "![image](photo.png)");
+  expect(editor.state.doc.firstChild?.firstChild?.type.name).toBe("image");
+  expect(save({ original, doc: editor.getJSON() }).source).toBe("![image](photo.png)\n");
+});
+
+test("a labeled link stays literal inside inline code", () => {
+  const { editor, original } = createEditor();
+  type(editor, "`[site](https://example.com)`");
+  expect(save({ original, doc: editor.getJSON() }).source).toBe("`[site](https://example.com)`\n");
+});
+
+test("Select All can link a single paragraph to a note with spaces", () => {
+  const { editor, original } = createEditor("Guide");
+  editor.commands.selectAll();
+  const target = linkTarget(editor.state)!;
+  expect(target.text).toBe("Guide");
+  editor.view.dispatch(changeLink(editor.state, target, { text: target.text, url: "My Notes/Guide.md#start" })!);
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe("[Guide](My%20Notes/Guide.md#start)");
+});
+
+test("creating, editing and removing a link preserve formatting and undo independently", () => {
+  const { editor, original } = createEditor("**site**");
+  editor.registerPlugin(history());
+  const markdown = () => save({ original, doc: editor.getJSON() }).source.trimEnd();
+  editor.commands.setTextSelection({ from: 1, to: 5 });
+  function apply(change: { text: string; url: string } | null) {
+    const target = linkTarget(editor.state);
+    if (!target) throw new Error("Missing link target");
+    const tr = changeLink(editor.state, target, change);
+    if (!tr) throw new Error("Invalid link edit");
+    editor.view.dispatch(tr);
+  }
+  apply({ text: "site", url: "example.com" });
+  const created = "[**site**](https://example.com)";
+  expect(markdown()).toBe(created);
+  editor.commands.setTextSelection(3);
+  apply({ text: "Guide", url: "Guide.md" });
+  const edited = "[**Guide**](Guide.md)";
+  expect(markdown()).toBe(edited);
+  editor.commands.setTextSelection(2);
+  apply(null);
+  expect(markdown()).toBe("**Guide**");
+  type(editor, "!");
+  for (const expected of ["**Guide**", edited, created, "**site**"]) {
+    expect(editor.commands.undo()).toBe(true);
+    expect(markdown()).toBe(expected);
+  }
+});
+
+test.each(["spec.pdf", "example.com/Guide.md", "<My Note.md>", "<https://example.com/My Note.md>"])("renaming a link preserves %s", destination => {
+  const { editor, original } = createEditor(`[old](${destination})`);
+  editor.commands.setTextSelection(2);
+  const target = linkTarget(editor.state)!;
+  editor.view.dispatch(changeLink(editor.state, target, { text: "new", url: target.link!.attrs.href })!);
+  const saved = save({ original, doc: editor.getJSON() });
+  expect(saved.source.trimEnd()).toBe(`[new](${destination})`);
+  expect(createEditor(saved.source).editor.getJSON()).toEqual(editor.getJSON());
+});
+
+test("renaming a link still rejects an unchanged unsafe URL", () => {
+  const { editor } = createEditor("[old](javascript:alert(1))");
+  const target = linkTarget(editor.state)!;
+  expect(changeLink(editor.state, target, { text: "new", url: "javascript:alert(1)" })).toBeNull();
+});
+
+test.each(["`code`", "see `code` now"])("editing and removing a link keeps %s intact", label => {
+  const { editor, original } = createEditor(`[${label}](Guide.md)`);
+  const position = label.indexOf("code") + 1;
+  editor.commands.setTextSelection(position);
+  const target = linkTarget(editor.state)!;
+  expect(target.marks).toBeNull();
+  expect(changeLink(editor.state, target, { text: "other", url: "#setup" })).toBeNull();
+  editor.view.dispatch(changeLink(editor.state, target, { text: target.text, url: "#setup" })!);
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe(`[${label}](#setup)`);
+  editor.commands.setTextSelection(position);
+  editor.view.dispatch(changeLink(editor.state, linkTarget(editor.state)!, null)!);
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe(label);
+  editor.commands.setTextSelection(position);
+  expect(linkTarget(editor.state)).toBeNull();
+});
+
+test("editing from inside mixed formatting keeps the full label and title", () => {
+  const { editor, original } = createEditor('See [the **guide**](Guide.md "Help") now');
+  editor.commands.setTextSelection(10);
+  const target = linkTarget(editor.state)!;
+  expect(target.text).toBe("the guide");
+  expect(changeLink(editor.state, target, { text: "other", url: "#setup" })).toBeNull();
+  editor.view.dispatch(changeLink(editor.state, target, { text: target.text, url: "#setup" })!);
+  const saved = save({ original, doc: editor.getJSON() });
+  expect(saved.source.trimEnd()).toBe('See [the **guide**](#setup "Help") now');
+  expect(createEditor(saved.source).editor.getJSON()).toEqual(editor.getJSON());
+});
+
+test.each(["one\ntwo", "one\n\ntwo", "one [[Note]] two", "a ![image](photo.png)", "one `code`", "a [b](Guide.md)"])(
+  "the link editor refuses to replace non-text or overlapping ranges in %s", source => {
+    const { editor } = createEditor(source);
+    editor.commands.setTextSelection({ from: 1, to: editor.state.doc.content.size - 1 });
+    expect(linkTarget(editor.state)).toBeNull();
+  },
+);
 
 test("typing unknown links in the middle of a task saves literal wiki syntax and keeps the rest intact", () => {
   const source = "*  untouched\n\n- [x] before after\n";
