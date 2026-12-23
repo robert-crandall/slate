@@ -17,9 +17,9 @@ function createEditor(source = "") {
     }),
     content: original.doc.toJSON(),
   });
-  // Unmounted editors don't install the extensions' input rules.
+  // Unmounted editors don't install input rules or code block normalization.
   for (const plugin of editor.extensionManager.plugins) {
-    if (plugin.props.handleTextInput) editor.registerPlugin(plugin);
+    if (plugin.props.handleTextInput || plugin.props.nodeViews?.codeBlock) editor.registerPlugin(plugin);
   }
   return { editor, original };
 }
@@ -76,6 +76,29 @@ test("autocomplete replaces only the query, after an atom, and undoes as one edi
   expect(wikiTrigger(editor.state)?.query).toBe("pla");
 });
 
+test("autocomplete consumes an existing closing pair without eating following text", () => {
+  const { editor, original } = createEditor();
+  type(editor, "]] after");
+  editor.commands.setTextSelection(1);
+  type(editor, "[[pla");
+  const completion = completeWikiLink(editor.state, "Plan");
+  if (!completion) throw new Error("No completion for [[pla");
+  editor.view.dispatch(completion);
+  type(editor, "!");
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe("[[Plan]]! after");
+});
+
+test("only a matching backtick run closes an open code span", () => {
+  const { editor } = createEditor();
+  type(editor, "``one ` two [[Plan");
+  expect(wikiTrigger(editor.state)).toBeNull();
+  type(editor, "]]");
+  expect(editor.state.doc.textContent).toBe("``one ` two [[Plan]]");
+  editor.view.dispatch(editor.state.tr.insertText("`` "));
+  type(editor, "[[Next");
+  expect(wikiTrigger(editor.state)?.query).toBe("Next");
+});
+
 test("the closing backtick still turns a literal link into inline code", () => {
   const { editor, original } = createEditor();
   type(editor, "`see [[Not");
@@ -108,6 +131,50 @@ test("plain text copy and Code Block keep the full syntax of links around the cu
   expect(save({ original, doc: editor.getJSON() }).source).toContain("\n" + source + "\n");
 });
 
+for (const fence of ["``` ", "~~~ "]) {
+  test("prepending a code fence preserves links as literal text: " + fence, () => {
+    const { editor, original } = createEditor();
+    const source = "[[Plan]] hi [[Other#Heading|alias]]";
+    type(editor, source);
+    editor.commands.setTextSelection(1);
+    type(editor, fence);
+    expect(editor.isActive("codeBlock")).toBe(true);
+    expect(editor.state.doc.firstChild?.textContent).toBe(source);
+    const result = save({ original, doc: editor.getJSON() });
+    expect(result.verified).toBe(true);
+    expect(parse(result.source).doc.firstChild?.textContent).toBe(source);
+    expect(editor.commands.undoInputRule()).toBe(true);
+    expect(editor.isActive("paragraph")).toBe(true);
+    expect(editor.state.doc.firstChild?.child(1).type.name).toBe("wikiLink");
+  });
+}
+
+test("joining a paragraph into code keeps the typed link at the join", () => {
+  const { editor } = createEditor("```\nstart\n```\n\nend\n");
+  const start = editor.state.doc.firstChild!.nodeSize + 1;
+  editor.commands.setTextSelection(start);
+  type(editor, "[[Plan]] ");
+  editor.commands.setTextSelection(start);
+  expect(editor.commands.joinBackward()).toBe(true);
+  expect(editor.state.doc.firstChild?.textContent).toBe("start[[Plan]] end");
+});
+
+test("prepending a list marker to a table cell keeps previously typed link text", () => {
+  const { editor, original } = createEditor("| Header |\n| --- |\n| Row |\n");
+  editor.state.doc.descendants((node, pos) => {
+    if (node.text === "Row") editor.commands.setTextSelection(pos);
+  });
+  const start = editor.state.selection.from;
+  type(editor, "[[Plan#^id|alias]] ");
+  expect(editor.state.doc.nodeAt(start)?.type.name).toBe("wikiLink");
+  editor.commands.setTextSelection(start);
+  type(editor, "- ");
+  expect(editor.isActive("bulletList")).toBe(true);
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.verified).toBe(true);
+  expect(parse(result.source).doc.textContent).toBe("Header[[Plan#^id|alias]] Row");
+});
+
 test("a list in a table keeps literal link text and does not offer completion", () => {
   const { editor, original } = createEditor("| Header |\n| --- |\n| Row |\n");
   editor.state.doc.descendants((node, pos) => {
@@ -137,7 +204,7 @@ test("table cells convert a single alias but keep an extra pipe literal in the s
   expect(row.lastChild!.textContent).toBe("End");
 });
 
-for (const prefix of ["!", "\\", "code", "codeBlock"]) {
+for (const prefix of ["!", "\\", "code", "codeBlock", "``` ", "~~~ "]) {
   test("no suggestions or conversion in " + prefix, () => {
     const { editor } = createEditor();
     if (prefix === "code") editor.commands.toggleCode();

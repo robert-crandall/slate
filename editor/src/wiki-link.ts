@@ -3,16 +3,11 @@ import { closeHistory } from "@tiptap/pm/history";
 import type { Node } from "@tiptap/pm/model";
 import type { EditorState, Transaction } from "@tiptap/pm/state";
 import { parseWikiTarget } from "../vendor/lydie-markdown/src/parse";
-import { wikiInner } from "../vendor/lydie-markdown/src/serialize";
 
 export interface WikiSuggestion {
   title: string;
   path: string;
   target: string;
-}
-
-export function wikiSyntax(node: Node) {
-  return "[[" + wikiInner(node, false) + "]]";
 }
 
 function wikiText(doc: Node, range: Range, alias?: string | null) {
@@ -24,7 +19,12 @@ function wikiText(doc: Node, range: Range, alias?: string | null) {
       start.parent.type.spec.code || /[!\\\[]$/.test(prefix) ||
       text.marks.some(mark => mark.type.spec.code || mark.type.name === "link")) return null;
   // Inline code only acquires a code mark when the closing backtick is typed.
-  if ((prefix.match(/`+/g)?.length ?? 0) % 2 !== 0) return null;
+  let openTicks = 0;
+  for (const run of prefix.match(/`+/g) ?? []) {
+    if (!openTicks) openTicks = run.length;
+    else if (run.length === openTicks) openTicks = 0;
+  }
+  if (openTicks) return null;
   // Tables flatten nested blocks to text and escape only the alias separator.
   const cell = findParentNodeClosestToPos(start, node =>
     node.type === doc.type.schema.nodes.tableCell || node.type === doc.type.schema.nodes.tableHeader);
@@ -67,5 +67,8 @@ export function wikiTrigger(state: EditorState) {
 
 export function completeWikiLink(state: EditorState, target: string) {
   const trigger = wikiTrigger(state);
-  return trigger && replaceWikiText(state, trigger.range, target);
+  if (!trigger) return null;
+  const { from, to } = trigger.range;
+  const closed = state.selection.$from.nodeAfter?.text?.startsWith("]]");
+  return replaceWikiText(state, { from, to: closed ? to + 2 : to }, target);
 }

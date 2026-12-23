@@ -3,6 +3,7 @@ import { Fragment, Node } from "prosemirror-model";
 import type { Mark } from "prosemirror-model";
 
 import { schema } from "./schema";
+import { wikiSyntax } from "./wiki";
 
 // A ProseMirror node from any schema with the Lydie names (e.g. the TipTap editor's), or its JSON.
 export type DocInput = Node | { type: string; [key: string]: unknown };
@@ -79,7 +80,12 @@ function normalizeNode(node: Node, parent: Node | null): Node {
       if (i > 0 && inline.length) inline.push(schema.text(" "));
       if (child.isTextblock) child.forEach((c) => inline.push(c));
       else if (child.isInline) inline.push(child);
-      else inline.push(schema.text(child.textContent || " "));
+      else {
+        const text = child.textBetween(0, child.content.size, "", (leaf) =>
+          leaf.type === schema.nodes.wikiLink ? wikiSyntax(leaf) : "",
+        );
+        inline.push(schema.text(text || " "));
+      }
     });
     const p = normalizeTextblock(
       schema.nodes.paragraph.create(null, Fragment.fromArray(inline)),

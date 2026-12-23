@@ -2,6 +2,7 @@ import { Extension, InputRule, Node, findParentNodeClosestToPos, mergeAttributes
 import { NodeRange } from "@tiptap/pm/model";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
+import CodeBlock from "@tiptap/extension-code-block";
 import Highlight from "@tiptap/extension-highlight";
 import Image from "@tiptap/extension-image";
 import Link from "@tiptap/extension-link";
@@ -10,7 +11,8 @@ import { Table, TableRow, TableHeader, TableCell } from "@tiptap/extension-table
 import TaskList from "@tiptap/extension-task-list";
 import TaskItem from "@tiptap/extension-task-item";
 import { FindHighlightExtension } from "./find-bar";
-import { preventWikiAutolink, wikiLinkInputRule, wikiSyntax } from "./wiki-link";
+import { preventWikiAutolink, wikiLinkInputRule } from "./wiki-link";
+import { wikiSyntax } from "../vendor/lydie-markdown/src/wiki";
 
 export interface EditorCallbacks {
   onOpenWikiLink: (target: string, heading: string | null) => void;
@@ -373,30 +375,31 @@ function createVaultImageExtension(callbacks: EditorCallbacks) {
   });
 }
 
+// Let links survive ProseMirror's content checks on block conversions and joins.
+const EditorCodeBlock = CodeBlock.extend({ content: "(text | wikiLink)*" });
+
 function createCodeBlockChromeExtension(callbacks: EditorCallbacks) {
   return Extension.create({
     name: "codeBlockChrome",
-    addCommands() {
-      return {
-        toggleCodeBlock: attributes => ({ tr, commands }) => {
-          // Code blocks accept only text. Expand links throughout each affected block first.
-          const { $from, $to } = tr.selection;
-          const from = $from.parent.isTextblock ? $from.start() : $from.pos;
-          const to = $to.parent.isTextblock ? $to.end() : $to.pos;
-          const firstStep = tr.steps.length;
-          tr.doc.nodesBetween(from, to, (node, pos) => {
-            if (node.type.name !== "wikiLink") return;
-            const start = tr.mapping.slice(firstStep).map(pos);
-            tr.replaceWith(start, start + node.nodeSize, node.type.schema.text(wikiSyntax(node)));
-          });
-          return commands.toggleNode("codeBlock", "paragraph", attributes);
-        },
-      };
-    },
     addProseMirrorPlugins() {
       return [
         new Plugin({
           key: new PluginKey("codeBlockChrome"),
+          appendTransaction(_, previous, state) {
+            if (previous.doc === state.doc) return null;
+            const { doc, schema } = state;
+            const from = previous.doc.content.findDiffStart(doc.content);
+            if (from === null) return null;
+            const end = previous.doc.content.findDiffEnd(doc.content);
+            if (!end || end.b <= from) return null;
+            const tr = state.tr;
+            doc.nodesBetween(from, end.b, (node, pos, parent) => {
+              if (node.type !== schema.nodes.wikiLink || parent?.type !== schema.nodes.codeBlock) return;
+              const start = tr.mapping.map(pos);
+              tr.replaceWith(start, start + node.nodeSize, schema.text(wikiSyntax(node)));
+            });
+            return tr.docChanged ? tr : null;
+          },
           props: {
             nodeViews: {
               codeBlock: (initialNode) => {
@@ -468,10 +471,9 @@ export function buildExtensions(callbacks: EditorCallbacks) {
       link: false,
       underline: false,
       heading: { levels: [1, 2, 3, 4, 5, 6] },
-      codeBlock: {
-        HTMLAttributes: { class: "code-block" },
-      },
+      codeBlock: false,
     }),
+    EditorCodeBlock.configure({ HTMLAttributes: { class: "code-block" } }),
     createCodeBlockChromeExtension(callbacks),
     FindHighlightExtension,
     Link.configure({
