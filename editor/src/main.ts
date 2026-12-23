@@ -2,7 +2,7 @@ import "./theme.css";
 import { Editor } from "@tiptap/core";
 import { parse, save, extract } from "../vendor/lydie-markdown/src/index";
 import type { ParseResult } from "../vendor/lydie-markdown/src/index";
-import { buildExtensions } from "./extensions";
+import { buildExtensions, imageEmbedView } from "./extensions";
 import { loadNoteContent } from "./load-note";
 import { SlashMenuController } from "./slash-menu";
 import type { WikiSuggestion } from "./wiki-link";
@@ -33,6 +33,7 @@ interface NotesBridgeAPI {
   setZoom: (zoom: number) => void;
   setReadOnly: (readOnly: boolean) => void;
   setWikiLinks: (payload: { notes: WikiSuggestion[] }) => void;
+  refreshImageEmbeds: () => void;
   scrollToHeading: (index: number) => void;
   runFormatCommand: (cmd: string) => void;
   openFind: () => void;
@@ -132,8 +133,20 @@ function emitSave() {
   saveTimer = null;
 }
 
+let imageRevision = 0;
+
+// Rebind reused nodes without replacing the document or clearing undo history.
+function refreshImageEmbeds(path = currentPath, generation = currentGeneration) {
+  const embed = imageEmbedView(path, generation, ++imageRevision);
+  editor.view.setProps({ nodeViews: { ...editor.view.props.nodeViews, embed, rawInline: embed } });
+}
+
 window.notesBridge = {
+  refreshImageEmbeds,
   loadDocument({ markdown, path, readOnly, generation }) {
+    if (path !== currentPath || generation !== currentGeneration) {
+      refreshImageEmbeds(path, generation);
+    }
     // A conflict copy changes the save destination, not the document or its undo stack.
     if (currentGeneration === generation) {
       currentPath = path;

@@ -14,6 +14,12 @@ Type `[[` in the editor to search active notes by name or path. Click a suggesti
 
 Slate inserts the note name when possible. For duplicate names, it includes just enough folders to distinguish the note. An exact vault-relative path wins over a longer path with the same ending. Backlinks use the same rule.
 
+## Image embeds
+
+Slate previews existing `![[photo.png]]` embeds on their own line or inside a paragraph. Use `![[photo.png|300]]` for a width in pixels or `![[photo.png|300x200]]` for width and height. Editing nearby text keeps the original embed syntax.
+
+Slate looks in the note's folder, then at the vault root. A filename without a folder also works if it matches just one image elsewhere in the vault. Previews only load local PNG, JPEG, GIF, WebP, and SVG files. Missing, ambiguous, broken, or unsupported embeds stay as text chips.
+
 ## Changes outside Slate
 
 Slate watches the vault for added, changed, and deleted Markdown files. It reloads clean notes automatically and reads each note from disk when you open it. Selecting the active note again keeps its undo history.

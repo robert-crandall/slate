@@ -55,12 +55,41 @@ final class EditorBundleSchemeHandler: NSObject, WKURLSchemeHandler {
     }
 }
 
-/// Serves vault-relative images over `notes-vault:///<relative-path>` strictly scoped to the active vault root.
+/// Markdown images use a vault-relative path. Embeds also need the current note's lookup rules.
+@MainActor
 final class VaultAssetSchemeHandler: NSObject, WKURLSchemeHandler {
-    private let vaultURLProvider: () -> URL
+    private let store: VaultStore
 
-    init(vaultURLProvider: @escaping () -> URL) {
-        self.vaultURLProvider = vaultURLProvider
+    init(store: VaultStore) {
+        self.store = store
+    }
+
+    private func path(for url: URL) -> String? {
+        if url.host == "embed" {
+            guard let note = store.selectedNoteID,
+                  let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+                  items.first(where: { $0.name == "generation" })?.value == String(store.editorLoadGeneration),
+                  items.first(where: { $0.name == "note" })?.value == note,
+                  let target = items.first(where: { $0.name == "target" })?.value else { return nil }
+            return store.images.resolve(target, from: note)
+        }
+        guard url.host?.isEmpty != false else { return nil }
+        // Markdown destinations can already contain escapes before the editor encodes the URL.
+        let path = url.path(percentEncoded: false)
+        return VaultImageIndex.relativePath(path.removingPercentEncoding ?? path)
+    }
+
+    private func read(_ path: String) throws -> Data {
+        let root = open(store.vaultURL.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard root >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { close(root) }
+        // A folder or file can become a symlink after indexing. Check every component at open.
+        let fd = openat(root, path, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw URLError(.badURL) }
+        return try file.readToEnd() ?? Data()
     }
 
     func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
@@ -68,26 +97,13 @@ final class VaultAssetSchemeHandler: NSObject, WKURLSchemeHandler {
             urlSchemeTask.didFailWithError(URLError(.badURL))
             return
         }
-        var relPath = url.path.removingPercentEncoding ?? url.path
-        if relPath.hasPrefix("/") { relPath.removeFirst() }
-
-        let root = vaultURLProvider().standardizedFileURL
-        let fileURL = root.appendingPathComponent(relPath).standardizedFileURL
-        guard fileURL.path.hasPrefix(root.path + "/"),
-              let data = try? Data(contentsOf: fileURL) else {
+        guard let path = path(for: url), !path.contains("\0"),
+              let data = try? read(path) else {
             urlSchemeTask.didFailWithError(URLError(.fileDoesNotExist))
             return
         }
 
-        let mime: String
-        switch fileURL.pathExtension.lowercased() {
-        case "png": mime = "image/png"
-        case "jpg", "jpeg": mime = "image/jpeg"
-        case "gif": mime = "image/gif"
-        case "webp": mime = "image/webp"
-        case "svg": mime = "image/svg+xml"
-        default: mime = "application/octet-stream"
-        }
+        let mime = VaultImageIndex.mimeTypes[(path as NSString).pathExtension.lowercased()] ?? "application/octet-stream"
 
         let response = URLResponse(url: url, mimeType: mime, expectedContentLength: data.count, textEncodingName: nil)
         urlSchemeTask.didReceive(response)
@@ -167,6 +183,11 @@ final class EditorBridgeController {
     func setReadOnly(_ readOnly: Bool) {
         guard isReady, let webView else { return }
         webView.evaluateJavaScript("window.notesBridge?.setReadOnly(\(readOnly ? "true" : "false"))", completionHandler: nil)
+    }
+
+    func refreshImageEmbeds() {
+        guard isReady, let webView else { return }
+        webView.evaluateJavaScript("window.notesBridge?.refreshImageEmbeds()", completionHandler: nil)
     }
 
     func setWikiLinks(_ index: WikiLinkIndex) {
@@ -276,9 +297,8 @@ struct WebEditorView: NSViewRepresentable {
         if let bundleURL {
             config.setURLSchemeHandler(EditorBundleSchemeHandler(bundleDir: bundleURL), forURLScheme: "notes-editor")
         }
-        let vaultStore = store
         config.setURLSchemeHandler(
-            VaultAssetSchemeHandler { vaultStore.vaultURL },
+            VaultAssetSchemeHandler(store: store),
             forURLScheme: "notes-vault"
         )
 

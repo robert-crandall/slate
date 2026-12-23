@@ -1,5 +1,6 @@
 import { Extension, InputRule, Node, findParentNodeClosestToPos, mergeAttributes } from "@tiptap/core";
-import { NodeRange } from "@tiptap/pm/model";
+import { DOMSerializer, NodeRange } from "@tiptap/pm/model";
+import type { NodeViewConstructor } from "@tiptap/pm/view";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
 import CodeBlock from "@tiptap/extension-code-block";
@@ -13,6 +14,7 @@ import TaskItem from "@tiptap/extension-task-item";
 import { FindHighlightExtension } from "./find-bar";
 import { preventWikiAutolink, wikiLinkInputRule } from "./wiki-link";
 import { wikiSyntax } from "../vendor/lydie-markdown/src/wiki";
+import { parseWikiTarget } from "../vendor/lydie-markdown/src/parse";
 
 export interface EditorCallbacks {
   onOpenWikiLink: (target: string, heading: string | null) => void;
@@ -207,7 +209,7 @@ const EmbedNode = Node.create({
     return [
       "div",
       { "data-embed": node.attrs.target, class: "embed-chip" },
-      `![[${node.attrs.target}${node.attrs.heading ? `#${node.attrs.heading}` : ""}]]`,
+      "!" + wikiSyntax(node),
     ];
   },
 });
@@ -363,6 +365,33 @@ const RawInlineNode = Node.create({
     return ["code", { "data-raw-inline": "", class: "raw-inline" }, String(node.attrs.source || "")];
   },
 });
+
+// The Markdown parser keeps standalone embeds as blocks and inline embeds as raw source.
+export function imageEmbedView(path: string, generation: number, revision: number): NodeViewConstructor {
+  return (node) => {
+    const { dom: chip } = DOMSerializer.renderSpec(document, node.type.spec.toDOM!(node));
+    const source = String(node.attrs.source ?? "");
+    if (node.isInline && !(source.startsWith("![[") && source.endsWith("]]"))) return { dom: chip };
+    const { target, heading, blockId, alias } = node.isInline ? parseWikiTarget(source.slice(3, -2)) : node.attrs;
+    if (heading !== null || blockId !== null || /^\/|[:\\]/.test(target) ||
+        !/\.(png|jpe?g|gif|webp|svg)$/i.test(target)) return { dom: chip };
+
+    const dom = document.createElement(node.isInline ? "span" : "div");
+    const image = document.createElement("img");
+    image.className = "image-embed";
+    image.draggable = false;
+    image.alt = target;
+    const size = alias?.match(/^([1-9]\d*)(?:x([1-9]\d*))?$/);
+    if (size) {
+      image.width = Number(size[1]);
+      if (size[2]) image.height = Number(size[2]);
+    }
+    image.onerror = () => { dom.replaceChildren(chip); };
+    image.src = `notes-vault://embed/?generation=${generation}&revision=${revision}&note=${encodeURIComponent(path)}&target=${encodeURIComponent(target)}`;
+    dom.appendChild(image);
+    return { dom };
+  };
+}
 
 function createVaultImageExtension(callbacks: EditorCallbacks) {
   return Image.extend({

@@ -60,6 +60,7 @@ final class VaultStore {
             navigationFlush = nil
             allNotes.removeAll()
             wikiLinks = WikiLinkIndex()
+            images = VaultImageIndex()
             failedSaveDrafts.removeAll()
             externalChangeNotice = nil
             errorBanner = nil
@@ -69,6 +70,7 @@ final class VaultStore {
     var vaultName: String { vaultURL.lastPathComponent }
     var allNotes: [NoteItem] = []
     private(set) var wikiLinks = WikiLinkIndex()
+    private(set) var images = VaultImageIndex()
     var rootFolders: [FolderNode] = []
     var rootLooseNotes: [NoteItem] = []
     var archivedRootFolders: [FolderNode] = []
@@ -354,6 +356,7 @@ final class VaultStore {
         let fm = FileManager.default
 
         var loaded: [NoteItem] = []
+        var images = VaultImageIndex()
         var selectedReadFailed = false
         var activeDirectories: [String] = []
         var archivedDirectories: [String] = []
@@ -405,9 +408,14 @@ final class VaultStore {
                     continue
                 }
 
-                guard fileURL.pathExtension.lowercased() == "md" else { continue }
+                let ext = fileURL.pathExtension.lowercased()
+                guard ext == "md" || VaultImageIndex.mimeTypes[ext] != nil else { continue }
                 guard let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey]),
                       values.isRegularFile == true else { continue }
+                if ext != "md" {
+                    images.add(rel, modified: values.contentModificationDate ?? .distantPast)
+                    continue
+                }
 
                 let content: String
                 do {
@@ -457,6 +465,10 @@ final class VaultStore {
         indexedWrites.removeAll()
         allNotes = loaded.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
         wikiLinks = WikiLinkIndex(allNotes)
+        if self.images != images {
+            self.images = images
+            editorController.refreshImageEmbeds()
+        }
         archivedNotes = allNotes.filter(\.isArchived)
             .sorted { $0.modifiedAt > $1.modifiedAt }
         recentNotes = Array(
