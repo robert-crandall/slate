@@ -1013,16 +1013,18 @@ final class VaultStoreFileActionsTests: XCTestCase {
               path: 'Draft.md', generation, token: 'synthetic', left: p.left + 1, top: p.top + p.height / 2
             });
             const first = drop();
+            const snapshot = window.notesBridge.printSnapshot('Draft.md', generation);
             paste('typed');
             await first;
+            const printed = (await snapshot).content[0].content ?? [];
             window.notesBridge.flushSave('typing');
             const second = drop();
             window.notesBridge.loadDocument({markdown: 'another', path: 'Other.md', generation: 1234, readOnly: false});
             await second;
-            return editor.innerHTML;
+            return [printed.map(node => node.text).join(''), editor.innerHTML];
             """, arguments: ["generation": store.editorLoadGeneration], in: nil, contentWorld: .page)
         XCTAssertEqual(replies.requests, 2)
-        XCTAssertEqual(result as? String, "<p>another</p>")
+        XCTAssertEqual(result as? [String], ["", "<p>another</p>"])
         await flush(store.editorController)
         XCTAssertEqual(try NoteFile.read(note), "typed\n")
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: vaultRoot.path), ["Draft.md"])
@@ -1104,11 +1106,15 @@ final class VaultStoreFileActionsTests: XCTestCase {
             ---
             title: PrivateProperty
             ---
-            # StartHere
+            # StartHere example.com
+
+            [Keep](https://example.org/)
 
             ![chart](chart.svg)
 
             ![[chart.svg|100]]
+
+            ![Undecodable](chart.svg)
 
             ![[missing.png]]
 
@@ -1123,6 +1129,13 @@ final class VaultStoreFileActionsTests: XCTestCase {
             """
         XCTAssertTrue(store.canPrintNote)
         let job = NotePrintJob(store: store)
+        job.webView.configuration.userContentController.addUserScript(WKUserScript(source: """
+            const decode = HTMLImageElement.prototype.decode;
+            HTMLImageElement.prototype.decode = async function() {
+                await decode.call(this);
+                if (this.alt === 'Undecodable') throw new Error('Decode failed after dimensions arrived');
+            };
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let output = tempRoot.appendingPathComponent("Report.pdf")
         let info = NSPrintInfo.shared.copy() as! NSPrintInfo
         info.jobDisposition = .save
@@ -1133,6 +1146,8 @@ final class VaultStoreFileActionsTests: XCTestCase {
                 .concat(document.querySelector('pre .syntax-keyword')?.textContent)
             """)
         XCTAssertEqual(rendered as? [String], ["1000", "1000", "const"])
+        let links = try await job.webView.evaluateJavaScript("Array.from(document.links, link => link.href)")
+        XCTAssertEqual(links as? [String], ["https://example.org/"])
         operation.showsPrintPanel = false
         operation.showsProgressPanel = false
         guard operation.printInfo.jobDisposition == .save,
@@ -1148,6 +1163,7 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertTrue(text.contains("EndHere"))
         XCTAssertTrue(text.contains("Hello"))
         XCTAssertTrue(text.contains("MissingChart"))
+        XCTAssertTrue(text.contains("Undecodable"))
         for excluded in ["Copy", "PrivateProperty", "Properties", "**", "# StartHere"] {
             XCTAssertFalse(text.contains(excluded), excluded)
         }

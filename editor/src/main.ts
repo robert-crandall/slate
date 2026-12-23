@@ -39,7 +39,7 @@ interface HeadingPayload {
 }
 
 interface NotesBridgeAPI {
-  printSnapshot: (path: string, generation: number) => Promise<JSONContent | null>;
+  printSnapshot: (path: string, generation: number) => JSONContent | null;
   renderPrint: (payload: { path: string; generation: number } & ({ doc: JSONContent } | { markdown: string })) => Promise<void>;
   dropImages: (drop: DropPoint & { token: string; path: string; generation: number }) => Promise<void>;
   loadDocument: (payload: { markdown: string; path: string; readOnly: boolean; generation: number; propertiesExpanded: boolean }) => void;
@@ -287,8 +287,7 @@ function linkedHeadingIndex(heading: string, preferSlug: boolean) {
 }
 
 window.notesBridge = {
-  async printSnapshot(path, generation) {
-    if (pendingImages.size) await Promise.all(pendingImages);
+  printSnapshot(path, generation) {
     if (isLoading || path !== currentPath || generation !== currentGeneration) return null;
     return editor.getJSON();
   },
@@ -299,20 +298,18 @@ window.notesBridge = {
     document.documentElement.dataset.mode = "light";
     document.documentElement.dataset.print = "";
     const doc = "doc" in payload ? payload.doc : parse(payload.markdown).doc.toJSON();
-    // A rich snapshot already records which URLs the author left unlinked.
-    editor.chain().setMeta("preventAutolink", "doc" in payload)
+    // Both the parser and the live editor already supply the intended links.
+    editor.chain().setMeta("preventAutolink", true)
       .setContent(doc, { emitUpdate: false, errorOnInvalidContent: true }).run();
     refreshCodeSyntax(editor.view);
 
     // Broken images reject individually. A stalled remote image must not hold the dialog open.
-    const images = Array.from(surface.querySelectorAll<HTMLImageElement>("img[src]"));
+    const pending = new Set(surface.querySelectorAll<HTMLImageElement>("img[src]"));
     await Promise.race([
-      Promise.allSettled(images.map(image => image.decode())),
+      Promise.allSettled(Array.from(pending, image => image.decode().then(() => pending.delete(image)))),
       new Promise(resolve => setTimeout(resolve, 5000)),
     ]);
-    for (const image of images) {
-      if (!image.naturalWidth) image.replaceWith(image.alt);
-    }
+    for (const image of pending) image.replaceWith(image.alt);
   },
   async dropImages(drop) {
     if (drop.path !== currentPath || drop.generation !== currentGeneration) return;

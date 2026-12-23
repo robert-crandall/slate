@@ -56,7 +56,7 @@ final class NotePrintJob: NSObject, WKNavigationDelegate, WKScriptMessageHandler
         case .wysiwyg:
             guard let editor = store.editorController.webView, store.editorController.isReady,
                   let doc = try await editor.callAsyncJavaScript(
-                    "return await window.notesBridge.printSnapshot(path, generation)",
+                    "return window.notesBridge.printSnapshot(path, generation)",
                     arguments: identity, in: nil, contentWorld: .page
                   ) as? [String: Any], editor === store.editorController.webView else { throw CancellationError() }
             payload["doc"] = doc
