@@ -70,10 +70,13 @@ final class WikiLinkIndex {
 
     func links(to id: String, in content: String) -> Bool {
         guard content.contains("[[") else { return false }
-        let link = #/\[\[([^\[\]\r\n#|]+?)(?:(?:#|\\?\|)(?:\\[^\[\r\n]|[^\[\]\\\r\n])*)?\]\]/#
+        let link = #/\[\[((?:\\[^\[\r\n]|[^\[\]\\\r\n])+)\]\]/#
         return content.matches(of: link).contains { match in
             let escapes = content[..<match.range.lowerBound].reversed().prefix { $0 == "\\" }
-            return escapes.count.isMultiple(of: 2) && resolve(String(match.1)) == id
+            guard escapes.count.isMultiple(of: 2) else { return false }
+            let value = match.1
+            let separator = value.firstRange(of: #/\\?\||#/#)
+            return resolve(String(value[..<(separator?.lowerBound ?? value.endIndex)])) == id
         }
     }
 }

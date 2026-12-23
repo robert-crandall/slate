@@ -102,6 +102,14 @@ test("autocomplete consumes an existing closing pair without eating following te
   expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe("[[Plan]]! after");
 });
 
+test("an escaped backtick outside code allows suggestions and link conversion", () => {
+  const { editor, original } = createEditor();
+  type(editor, "\\` [[No");
+  expect(wikiTrigger(editor.state)?.query).toBe("No");
+  type(editor, "te]]");
+  expect(save({ original, doc: editor.getJSON() }).source).toEndWith("[[Note]]\n");
+});
+
 test("only a matching backtick run closes an open code span", () => {
   const { editor } = createEditor();
   type(editor, "``one ` two [[Plan");

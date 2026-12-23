@@ -10,20 +10,26 @@ export interface WikiSuggestion {
   target: string;
 }
 
+function isEscaped(text: string, offset: number) {
+  let start = offset;
+  while (start > 0 && text[start - 1] === "\\") start--;
+  return (offset - start) % 2 !== 0;
+}
+
 function wikiText(doc: Node, range: Range, alias?: string | null) {
   const start = doc.resolve(range.from);
   const text = start.nodeAfter;
   const prefix = start.nodeBefore?.text ?? "";
-  const escapes = prefix.match(/\\+$/)?.[0].length ?? 0;
   // Never swallow an atom, a mark boundary, an escape, or an embed prefix.
   if (!text?.isText || text.nodeSize < range.to - range.from ||
-      start.parent.type.spec.code || /[!\[]$/.test(prefix) || escapes % 2 !== 0 ||
+      start.parent.type.spec.code || /[!\[]$/.test(prefix) || isEscaped(prefix, prefix.length) ||
       text.marks.some(mark => mark.type.spec.code || mark.type.name === "link")) return null;
   // Inline code only acquires a code mark when the closing backtick is typed.
   let openTicks = 0;
-  for (const run of prefix.match(/`+/g) ?? []) {
-    if (!openTicks) openTicks = run.length;
-    else if (run.length === openTicks) openTicks = 0;
+  for (const run of prefix.matchAll(/`+/g)) {
+    const length = run[0].length;
+    if (!openTicks) openTicks = isEscaped(prefix, run.index) ? length - 1 : length;
+    else if (length === openTicks) openTicks = 0;
   }
   if (openTicks) return null;
   // Tables flatten nested blocks to text and escape only the alias separator.

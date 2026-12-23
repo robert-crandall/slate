@@ -177,12 +177,17 @@ final class VaultStoreFileActionsTests: XCTestCase {
 
     func testWikiLinkBacklinksRespectEscapedBracketsAndBackslashPairs() throws {
         try writeNote("Plan.md")
+        try writeNote(#"Plan\]More.md"#)
+        try writeNote("Target.md", content: #"[[Plan\]More#Details|label]]"#)
         try writeNote("Alias.md", content: #"[[Plan|a\]b]]"#)
         try writeNote("Pair.md", content: #"\\[[Plan]]"#)
         try writeNote("Escaped.md", content: #"\[[Plan]]"#)
         let store = makeStore()
         store.openWikiLink("Plan")
         XCTAssertEqual(store.backlinksForSelectedNote.map(\.id), ["Alias.md", "Pair.md"])
+        store.openWikiLink(#"Plan\]More"#)
+        XCTAssertEqual(store.selectedNoteID, #"Plan\]More.md"#)
+        XCTAssertEqual(store.backlinksForSelectedNote.map(\.id), ["Target.md"])
     }
 
     func testWikiLinkSuggestionsOpenOnlyTheirOwnBacklinks() throws {
