@@ -142,14 +142,14 @@ const editor = new Editor({
         const text = data.getData("text/plain");
         const richText = html.content.textContent?.trim();
         if (text || richText) {
-          if (!html.content.querySelector("img") && richText) return false;
           event.preventDefault();
-          if (!richText) return view.pasteText(text);
           // Keep ProseMirror's plain-paste and code handling; remove only the image preview.
           html.content.querySelectorAll("img").forEach(node => node.remove());
           const clipboardData = new DataTransfer();
           clipboardData.setData("text/plain", text);
-          clipboardData.setData("text/html", html.innerHTML);
+          if (richText) clipboardData.setData("text/html", html.innerHTML);
+          const metadata = data.getData("vscode-editor-data");
+          if (metadata) clipboardData.setData("vscode-editor-data", metadata);
           view.dispatchEvent(new ClipboardEvent("paste", { clipboardData, cancelable: true }));
           return true;
         }

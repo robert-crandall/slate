@@ -125,6 +125,7 @@ final class EditorBridgeController {
     weak var webView: WKWebView?
     var isReady = false
     private(set) var isReadOnly = true
+    private(set) var finishingEdits = false
     private var pendingLoad: (markdown: String, path: String, readOnly: Bool, generation: Int)?
     private var pendingTheme: (style: String, mode: String)?
     private var pendingZoom: Double?
@@ -145,6 +146,7 @@ final class EditorBridgeController {
     private func resetBridgeState() {
         isReady = false
         isReadOnly = true
+        finishingEdits = false
         pendingLoad = nil
         pendingTheme = nil
         pendingZoom = nil
@@ -156,6 +158,7 @@ final class EditorBridgeController {
 
     func loadDocument(markdown: String, path: String, readOnly: Bool, generation: Int) {
         isReadOnly = readOnly
+        finishingEdits = false
         guard isReady, let webView else {
             pendingLoad = (markdown, path, readOnly, generation)
             return
@@ -191,7 +194,8 @@ final class EditorBridgeController {
 
     func setReadOnly(_ readOnly: Bool, finishingEdits: Bool = false) {
         // A flush locks new input but must let already accepted image saves finish.
-        if !finishingEdits { isReadOnly = readOnly }
+        self.finishingEdits = finishingEdits && !isReadOnly
+        isReadOnly = readOnly
         pendingLoad?.readOnly = readOnly
         guard isReady, let webView else { return }
         webView.evaluateJavaScript("window.notesBridge?.setReadOnly(\(readOnly), \(finishingEdits))", completionHandler: nil)
@@ -447,7 +451,8 @@ struct WebEditorView: NSViewRepresentable {
         private func canInsert(_ message: WKScriptMessage, _ body: [String: Any]) -> Bool {
             message.frameInfo.isMainFrame && message.frameInfo.request.url?.scheme == "notes-editor" &&
             message.frameInfo.request.url?.host == "app" &&
-            message.webView === controller.webView && controller.isReady && !controller.isReadOnly &&
+            message.webView === controller.webView && controller.isReady &&
+            (!controller.isReadOnly || controller.finishingEdits) &&
             !store.isSwitchingVault && store.editorSurfaceMode == .wysiwyg &&
             body["path"] as? String == store.selectedNoteID && body["generation"] as? Int == store.editorLoadGeneration
         }
