@@ -34,7 +34,7 @@ interface NotesBridgeAPI {
   setReadOnly: (readOnly: boolean) => void;
   setWikiLinks: (payload: { notes: WikiSuggestion[] }) => void;
   refreshImageEmbeds: () => void;
-  scrollToHeading: (index: number) => void;
+  scrollToHeading: (target: number | { heading: string; path: string; generation: number }) => void;
   runFormatCommand: (cmd: string) => void;
   openFind: () => void;
   flushSave: (id: string) => void;
@@ -72,10 +72,7 @@ const editor = new Editor({
   editable: false,
   extensions: buildExtensions({
     onOpenWikiLink: (target, heading) => {
-      postToSwift({ type: "openWikiLink", target, heading });
-    },
-    onOpenExternalLink: (href) => {
-      postToSwift({ type: "openExternalURL", url: href });
+      postToSwift({ type: "openWikiLink", target, heading, path: currentPath, generation: currentGeneration });
     },
     onCopyText: (text) => {
       postToSwift({ type: "copyText", text });
@@ -83,15 +80,15 @@ const editor = new Editor({
     resolveImageSrc: (src) => resolveVaultImageSrc(src, currentPath),
   }),
   editorProps: {
-    handleClick(_view, _pos, event) {
-      const target = event.target as HTMLElement | null;
-      const anchor = target?.closest("a.md-link") as HTMLAnchorElement | null;
-      if (anchor && anchor.href) {
+    handleDOMEvents: {
+      click(_view, event) {
+        if (!(event.target instanceof Element)) return false;
+        const target = event.target.closest("a.md-link")?.getAttribute("href");
+        if (!target) return false;
         event.preventDefault();
-        postToSwift({ type: "openExternalURL", url: anchor.getAttribute("href") || anchor.href });
+        postToSwift({ type: "openMarkdownLink", target, path: currentPath, generation: currentGeneration });
         return true;
-      }
-      return false;
+      },
     },
   },
   onUpdate() {
@@ -143,6 +140,24 @@ editor.view.setProps({ nodeViews: { ...editor.view.props.nodeViews, embed, rawIn
 
 function refreshImageEmbeds() {
   for (const refresh of mountedEmbeds) refresh();
+}
+
+function linkedHeadingIndex(headings: Element[], heading: string) {
+  const key = heading.trim().toLowerCase();
+  if (!key) return -1;
+  const names = headings.map(h => h.textContent.trim().toLowerCase());
+  const exact = names.indexOf(key);
+  if (exact !== -1) return exact;
+
+  // GitHub drops punctuation and numbers duplicate anchors in document order.
+  const used = new Set<string>();
+  return names.findIndex(name => {
+    const base = name.replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu, "").replaceAll(" ", "-");
+    let slug = base;
+    for (let n = 1; used.has(slug); n++) slug = base + "-" + n;
+    used.add(slug);
+    return slug === key;
+  });
 }
 
 window.notesBridge = {
@@ -204,11 +219,15 @@ window.notesBridge = {
     slashMenu.setWikiLinks(notes);
   },
 
-  scrollToHeading(index) {
-    const headings = surface.querySelectorAll("h1, h2, h3, h4, h5, h6");
-    const target = headings[index] as HTMLElement | undefined;
+  scrollToHeading(request) {
+    const linked = typeof request !== "number";
+    if (linked && (request.path !== currentPath || request.generation !== currentGeneration)) return;
+    const headings = Array.from(surface.querySelectorAll("h1, h2, h3, h4, h5, h6"));
+    const target = headings[linked ? linkedHeadingIndex(headings, request.heading) : request];
     if (target) {
-      target.scrollIntoView({ behavior: "smooth", block: "start" });
+      target.scrollIntoView({ behavior: linked ? "instant" : "smooth", block: "start" });
+    } else if (linked) {
+      window.scrollTo({ top: 0 });
     }
   },
 

@@ -22,7 +22,6 @@ import { serializeInline } from "../vendor/lydie-markdown/src/serialize";
 
 export interface EditorCallbacks {
   onOpenWikiLink: (target: string, heading: string | null) => void;
-  onOpenExternalLink: (href: string) => void;
   onCopyText: (text: string) => void;
   resolveImageSrc: (src: string) => string;
 }

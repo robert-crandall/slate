@@ -216,6 +216,13 @@ final class EditorBridgeController {
         webView.evaluateJavaScript("window.notesBridge?.scrollToHeading(\(index))", completionHandler: nil)
     }
 
+    func scrollToHeading(_ heading: String, path: String, generation: Int) {
+        guard isReady, let webView else { return }
+        callJS("window.notesBridge?.scrollToHeading", jsonObject: [
+            "heading": heading, "path": path, "generation": generation
+        ], in: webView)
+    }
+
     func runFormatCommand(_ command: String) {
         guard isReady, let webView else { return }
         let escaped = command.replacingOccurrences(of: "'", with: "\\'")
@@ -376,12 +383,15 @@ struct WebEditorView: NSViewRepresentable {
                 controller.finishFlush(id, success: true)
 
             case "documentLoaded":
-                guard body["generation"] as? Int == store.editorLoadGeneration else { return }
+                guard message.webView === controller.webView,
+                      body["path"] as? String == store.selectedNoteID,
+                      body["generation"] as? Int == store.editorLoadGeneration else { return }
                 store.updateInspectorMetrics(
                     headings: Self.parseHeadings(body["headings"]),
                     wordCount: body["wordCount"] as? Int,
                     lineCount: body["lineCount"] as? Int
                 )
+                store.scrollToPendingHeading()
 
             case "contentChanged":
                 guard let path = body["path"] as? String,
@@ -396,14 +406,15 @@ struct WebEditorView: NSViewRepresentable {
                     generation: generation
                 )
 
-            case "openWikiLink":
-                if let target = body["target"] as? String {
-                    store.openWikiLink(target)
-                }
-
-            case "openExternalURL":
-                if let urlStr = body["url"] as? String, let url = URL(string: urlStr) {
-                    NSWorkspace.shared.open(url)
+            case "openWikiLink", "openMarkdownLink":
+                guard message.webView === controller.webView, !store.isSwitchingVault,
+                      body["path"] as? String == store.selectedNoteID,
+                      body["generation"] as? Int == store.editorLoadGeneration,
+                      let target = body["target"] as? String else { return }
+                if type == "openWikiLink" {
+                    store.openWikiLink(target, heading: body["heading"] as? String)
+                } else {
+                    store.openMarkdownLink(target) { NSWorkspace.shared.open($0) }
                 }
 
             case "copyText":

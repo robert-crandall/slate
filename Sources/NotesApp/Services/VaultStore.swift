@@ -612,6 +612,7 @@ final class VaultStore {
     // MARK: - Selection & Navigation
 
     @ObservationIgnored private weak var navigationFlush: FlushGate?
+    @ObservationIgnored private var pendingHeading: (path: String, generation: Int, heading: String)?
 
     private func flushForNavigation(
         reloadWithFallback: Bool? = nil, openSelection: (@MainActor () -> Void)? = nil
@@ -639,12 +640,16 @@ final class VaultStore {
     func selectNote(
         _ note: NoteItem,
         expandAncestors shouldExpandAncestors: Bool = true,
-        syncThreePaneFolder: Bool = true
+        syncThreePaneFolder: Bool = true,
+        heading: String? = nil
     ) {
         let reselect = selectedNoteID == note.id
         let open: @MainActor () -> Void = { [weak self] in
             guard let self, !reselect || self.selectedNoteID == note.id else { return }
             self.openNote(note, expandAncestors: shouldExpandAncestors, syncThreePaneFolder: syncThreePaneFolder)
+            guard let heading, self.selectedNoteID == note.id else { return }
+            self.pendingHeading = (note.id, self.editorLoadGeneration, heading)
+            if reselect { self.scrollToPendingHeading() }
         }
         if navigationFlush?.completed == false || (!reselect && editorController.canFlush) {
             flushForNavigation(openSelection: open)
@@ -652,6 +657,13 @@ final class VaultStore {
             flushPendingSave()
             open()
         }
+    }
+
+    func scrollToPendingHeading() {
+        guard let jump = pendingHeading else { return }
+        pendingHeading = nil
+        guard jump.path == selectedNoteID, jump.generation == editorLoadGeneration else { return }
+        editorController.scrollToHeading(jump.heading, path: jump.path, generation: jump.generation)
     }
 
     private func loadEditor(_ id: String, text: String) {
@@ -844,10 +856,6 @@ final class VaultStore {
         }
     }
 
-    func openWikiLink(_ rawTarget: String) {
-        openWikilink(rawTarget)
-    }
-
     func expandAncestors(of note: NoteItem) {
         expandFolderAncestors(of: note.folderPath)
     }
@@ -885,19 +893,41 @@ final class VaultStore {
         expandedFolders.formUnion(crumbs.map(\.id))
     }
 
-    func openWikilink(_ rawTarget: String) {
-        let cleaned = rawTarget
-            .components(separatedBy: "|").first?
-            .components(separatedBy: "#").first?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? rawTarget
+    func openWikiLink(_ rawTarget: String, heading: String? = nil) {
+        let parts = rawTarget.prefix { $0 != "|" }.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+        let target = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
+        let section = heading ?? (parts.count == 2 ? String(parts[1]) : nil)
+        guard !target.isEmpty || section != nil else { return }
+        let id = target.isEmpty ? selectedNoteID : wikiLinks.resolve(target)
+        openLinkedNote(id, target: target, heading: section)
+    }
 
-        guard !cleaned.isEmpty else { return }
-
-        if let id = wikiLinks.resolve(cleaned), let note = allNotes.first(where: { $0.id == id }) {
-            selectNote(note)
+    func openMarkdownLink(_ href: String, openExternal: (URL) -> Void) {
+        guard let url = URL(string: href) else { return }
+        guard url.scheme == nil, !href.hasPrefix("//") else {
+            openExternal(url)
             return
         }
-        showToast("Note not found: \"\(cleaned)\"")
+        let parts = href.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+        let rawPath = String(parts[0].prefix { $0 != "?" })
+        let path = rawPath.removingPercentEncoding ?? rawPath
+        guard path.lowercased().hasSuffix(".md") || href.hasPrefix("#") else {
+            openExternal(url)
+            return
+        }
+        guard let source = selectedNoteID else { return }
+        let heading = parts.dropFirst().first.map { $0.removingPercentEncoding ?? String($0) }
+        let base = path.hasPrefix("/") ? "" : source
+        let id = path.isEmpty ? source : VaultImageIndex.relativePath(path, from: base)
+        openLinkedNote(id, target: path, heading: heading)
+    }
+
+    private func openLinkedNote(_ id: String?, target: String, heading: String?) {
+        guard let id, let note = allNotes.first(where: { $0.id == id }) else {
+            showToast("Note not found: \"\(target)\"")
+            return
+        }
+        selectNote(note, heading: heading)
     }
 
     // MARK: - Editing & Auto-save
