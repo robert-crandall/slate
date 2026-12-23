@@ -547,13 +547,16 @@ final class VaultStore {
         syncThreePaneFolder: Bool = true
     ) {
         flushPendingSave()
-        selectedNoteID = note.id
-        let activeText = failedSaveDrafts[note.id] ?? note.content
-        editorText = activeText
-        liveWordCount = activeText.split(whereSeparator: \.isWhitespace).count
-        liveLineCount = activeText.isEmpty ? 0 : activeText.components(separatedBy: .newlines).count
-        externalChangeDetected = false
-        editorLoadGeneration += 1
+        // Reselecting the active row should not reload the editor and clear undo history.
+        if selectedNoteID != note.id {
+            selectedNoteID = note.id
+            let activeText = failedSaveDrafts[note.id] ?? note.content
+            editorText = activeText
+            liveWordCount = activeText.split(whereSeparator: \.isWhitespace).count
+            liveLineCount = activeText.isEmpty ? 0 : activeText.components(separatedBy: .newlines).count
+            externalChangeDetected = false
+            editorLoadGeneration += 1
+        }
         if shouldExpandAncestors {
             expandAncestors(of: note)
         }

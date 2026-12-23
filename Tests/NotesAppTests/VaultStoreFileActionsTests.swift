@@ -73,6 +73,24 @@ final class VaultStoreFileActionsTests: XCTestCase {
         )
     }
 
+    func testReselectingActiveNoteKeepsEditsAndUndoHistoryUntilExplicitReload() throws {
+        let url = try writeNote("Note.md")
+        let store = makeStore()
+        let note = try XCTUnwrap(store.selectedNote)
+        store.updateEditorText("Edited")
+        let generation = store.editorLoadGeneration
+
+        store.selectNote(note)
+
+        XCTAssertEqual(store.editorText, "Edited")
+        XCTAssertEqual(store.editorLoadGeneration, generation)
+
+        try "Replacement".write(to: url, atomically: true, encoding: .utf8)
+        store.reloadSelectedNoteFromDisk()
+        XCTAssertEqual(store.editorText, "Replacement")
+        XCTAssertGreaterThan(store.editorLoadGeneration, generation)
+    }
+
     // MARK: - Note Rename
 
     func testRenameUnselectedNoteFlushesAndUndoTargetsRenamedPathAfterSelectionChange() throws {
