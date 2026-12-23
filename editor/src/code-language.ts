@@ -1,14 +1,23 @@
-import type { Editor } from "@tiptap/core";
+import { findParentNodeClosestToPos, type Editor } from "@tiptap/core";
 import { closeHistory } from "@tiptap/pm/history";
+import type { Node } from "@tiptap/pm/model";
 import { languageFor, languages } from "./code-syntax";
 
 const choices = [{ label: "Plain text", tag: "", aliases: ["text", "txt", "plaintext"] }, ...languages];
 
+export function languageBlockAt(doc: Node, pos: number) {
+  const node = doc.nodeAt(pos);
+  if (node?.type !== doc.type.schema.nodes.codeBlock) return;
+  // Markdown tables flatten blocks to inline content on save.
+  if (findParentNodeClosestToPos(doc.resolve(pos), parent => parent.type === doc.type.schema.nodes.table)) return;
+  return node;
+}
+
 export function setCodeLanguage(editor: Editor, pos: number, tag: string) {
   if (!editor.isEditable) return;
   const { state, view } = editor;
-  const node = state.doc.nodeAt(pos);
-  if (node?.type !== state.schema.nodes.codeBlock) return;
+  const node = languageBlockAt(state.doc, pos);
+  if (!node) return;
   const info: string = node.attrs.language ?? "";
   if (tag && languageFor(info)?.tag === tag) return;
 
@@ -17,7 +26,7 @@ export function setCodeLanguage(editor: Editor, pos: number, tag: string) {
   const next = tag || (suffix.trim() ? "text" : "");
   const language = next ? prefix + next + suffix : null;
   if (language === node.attrs.language) return;
-  view.dispatch(closeHistory(state.tr.setNodeAttribute(pos, "language", language)));
+  view.dispatch(closeHistory(state.tr.setNodeAttribute(pos, "language", language).setStoredMarks(state.storedMarks)));
   view.dispatch(closeHistory(editor.state.tr));
 }
 
@@ -28,9 +37,11 @@ export function closeLanguagePicker() {
 }
 
 export function openLanguagePicker(editor: Editor, pos: number) {
-  if (!editor.isEditable || document.querySelector("dialog.code-language-picker")) return;
+  if (!editor.isEditable || document.querySelector("dialog.code-language-picker")) return false;
   const { doc } = editor.state;
-  const current = languageFor(doc.nodeAt(pos)?.attrs.language)?.tag ?? "";
+  const node = languageBlockAt(doc, pos);
+  if (!node) return false;
+  const current = languageFor(node.attrs.language)?.tag ?? "";
   const template = document.querySelector<HTMLTemplateElement>("#code-language-picker")!;
   const dialog = template.content.querySelector("dialog")!.cloneNode(true) as HTMLDialogElement;
   const input = dialog.querySelector("input")!;
@@ -80,7 +91,7 @@ export function openLanguagePicker(editor: Editor, pos: number) {
   dialog.oncancel = () => finish();
   input.oninput = filter;
   input.onkeydown = event => {
-    if (event.isComposing) return;
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape") {
       event.preventDefault();
       finish();
@@ -97,4 +108,5 @@ export function openLanguagePicker(editor: Editor, pos: number) {
   dialog.showModal();
   filter();
   input.focus();
+  return true;
 }

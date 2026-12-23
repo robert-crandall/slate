@@ -18,6 +18,8 @@ Expand **Replace** or choose **Note > Find and Replace…** (`⌥⌘F`). Return 
 
 Click the language above a code block (including **Plain text**) or press `⌘L` inside it. Search by name or alias, then click a result or use ↑/↓ and Return. Escape cancels. Each language change undoes separately. **Plain text** clears the tag, or uses `text` when the fence has metadata so the metadata stays intact. **Copy** copies only the code, even in read-only notes.
 
+Copying a whole block in the rich editor keeps its language, spacing, and metadata. Table cells save only inline content, so they don't offer a language picker.
+
 Slate highlights code locally in the rich editor. Tags are case-insensitive, including aliases like `sh`, `js`, `ts`, `yml`, and `py`. Slate doesn't guess or rewrite existing tags. Untagged, unknown, and very large blocks stay plain.
 
 Supported languages: Bash/Shell, C, C++, C#, CSS, Diff, Dockerfile, Go, HTML, Java, JavaScript, JSON, JSX, Kotlin, Markdown, PHP, Python, Ruby, Rust, SQL, Swift, Terraform/HCL, TOML, TypeScript, TSX, and YAML.

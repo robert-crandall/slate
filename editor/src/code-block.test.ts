@@ -60,11 +60,20 @@ test.each([
   ["jsx", "<div>Hello</div>", "div"], ["tsx", "const view = <span />", "span"],
   ["yML", "answer: true", "true"], ["tf", 'resource "a" "b" {}', '"b"'],
   ["c++", "int main() {}", "int"], ["C#", "public int x;", "public"],
+  ["c\\+\\+", "int main() {}", "int"], ["C&#35;", "public int x;", "public"],
 ])("highlights %s without rewriting its tag", async (tag, body, token) => {
   const source = "```" + tag + "\n" + body + "\n```";
   const { saved, highlight } = fixture(source);
   expect(await highlight()).toContain(token);
   expect(saved()).toBe(source);
+});
+
+test("choosing a language in another block keeps pending formatting at the cursor", () => {
+  const { editor, saved } = fixture("Type\n\n```js\nx\n```\n\nEnd");
+  editor.commands.toggleBold();
+  setCodeLanguage(editor, editor.state.doc.firstChild!.nodeSize, "python");
+  editor.view.dispatch(editor.state.tr.insertText("Here"));
+  expect(saved()).toBe("**Here**Type\n\n```python\nx\n```\n\nEnd");
 });
 
 test("editing code, retagging and clearing retain raw metadata and undo independently", () => {

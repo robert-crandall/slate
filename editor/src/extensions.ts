@@ -1,4 +1,4 @@
-import { Extension, InputRule, Node, findParentNodeClosestToPos, mergeAttributes, type Attribute } from "@tiptap/core";
+import { Extension, InputRule, Node, findParentNodeClosestToPos, mergeAttributes, type Attribute, type Attributes } from "@tiptap/core";
 import { DOMSerializer, NodeRange } from "@tiptap/pm/model";
 import type { NodeViewConstructor } from "@tiptap/pm/view";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
@@ -14,7 +14,7 @@ import { MarkdownTable } from "./table-controls";
 import TaskList from "@tiptap/extension-task-list";
 import TaskItem from "@tiptap/extension-task-item";
 import { FindHighlightExtension } from "./find-bar";
-import { closeLanguagePicker, openLanguagePicker } from "./code-language";
+import { closeLanguagePicker, languageBlockAt, openLanguagePicker } from "./code-language";
 import { codeSyntaxPlugin, codeTag } from "./code-syntax";
 import { MarkdownPaste } from "./markdown-paste";
 import { preventWikiAutolink, wikiLinkInputRule } from "./wiki-link";
@@ -215,7 +215,30 @@ const MathInlineNode = Node.create({
 
 // Allow links and inline source through conversions and joins until appendTransaction expands them.
 const literalBlockContent = "(text | wikiLink | rawInline | image)*";
-const EditorCodeBlock = CodeBlock.extend({ content: literalBlockContent });
+const EditorCodeBlock = CodeBlock.extend({
+  content: literalBlockContent,
+  addAttributes() {
+    const { language }: Attributes = this.parent!();
+    return {
+      language: {
+        ...language,
+        parseHTML(element: HTMLElement) {
+          const info = element.getAttribute("data-slate-code-info");
+          return info && !/[\r\n]/.test(info) ? info : language.parseHTML!(element);
+        },
+      },
+    };
+  },
+  renderHTML({ node, HTMLAttributes }) {
+    const info = node.attrs.language;
+    const tag = codeTag(info);
+    return [
+      "pre",
+      mergeAttributes(this.options.HTMLAttributes, HTMLAttributes, { "data-slate-code-info": info }),
+      ["code", { class: tag ? this.options.languageClassPrefix + tag : null }, 0],
+    ];
+  },
+});
 
 const MathBlockNode = Node.create({
   name: "mathBlock",
@@ -413,9 +436,8 @@ function createCodeBlockChromeExtension(callbacks: EditorCallbacks) {
       return {
         "Mod-l": ({ editor }) => {
           const { $from } = editor.state.selection;
-          if (!editor.isEditable || $from.parent.type !== editor.schema.nodes.codeBlock) return false;
-          openLanguagePicker(editor, $from.before());
-          return true;
+          if ($from.parent.type !== editor.schema.nodes.codeBlock) return false;
+          return openLanguagePicker(editor, $from.before());
         },
       };
     },
@@ -525,7 +547,9 @@ function createCodeBlockChromeExtension(callbacks: EditorCallbacks) {
                   }, 1400);
                 });
 
-                header.append(langLabel, copyBtn);
+                const pos = getPos();
+                if (pos !== undefined && languageBlockAt(view.state.doc, pos)) header.append(langLabel);
+                header.append(copyBtn);
 
                 const pre = document.createElement("pre");
                 pre.className = "code-block";

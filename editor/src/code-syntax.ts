@@ -1,6 +1,7 @@
 import type { Node } from "@tiptap/pm/model";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
+import { decodeString } from "micromark-util-decode-string";
 import { refractor, type Syntax } from "refractor/core";
 import bash from "refractor/bash";
 import c from "refractor/c";
@@ -69,7 +70,7 @@ export function codeTag(info: string | null) {
 }
 
 export function languageFor(info: string | null) {
-  const tag = codeTag(info).toLowerCase();
+  const tag = decodeString(codeTag(info)).toLowerCase();
   return languages.find(language => language.aliases.includes(tag));
 }
 
