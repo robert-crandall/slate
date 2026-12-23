@@ -510,6 +510,25 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(try NoteFile.read(note), "| B | C |\n| --- | :---: |\n| D |  |\n| E | F |\n")
     }
 
+    func testPastedZeroRowspansStopAtRowGroupBoundaries() async throws {
+        let note = try writeNote("Draft.md", content: "H|I|J\n---|---|---\nx|y|one\nx|y|two\nx|y|three\nx|y|four\n")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let bridge = store.editorController
+        let web = try await bundledEditor(for: store)
+        defer { bridge.detach(webView: web) }
+        _ = try await web.callAsyncJavaScript("""
+            \(Self.pasteScript)
+            await replace('td p', 'A\\tB\\nC\\tD\\nE\\nF\\tG',
+              '<table><thead><tr><th rowspan="0">A</th><th>B</th></tr></thead>' +
+              '<tbody><tr><td rowspan="0">C</td><td>D</td></tr><tr><td>E</td></tr></tbody>' +
+              '<tbody><tr><td>F</td><td>G</td></tr></tbody></table>');
+            """, arguments: [:], in: nil, contentWorld: .page)
+        await flush(bridge)
+        XCTAssertEqual(try NoteFile.read(note),
+                       "H|I|J\n---|---|---\n| A | B | one |\n| C | D | two |\n|  | E | three |\n| F | G | four |\n")
+    }
+
     func testTableCommandsFollowEditableSelectionInPastedHTML() async throws {
         let note = try writeNote("Draft.md", content: "replace\n")
         let store = makeStore()

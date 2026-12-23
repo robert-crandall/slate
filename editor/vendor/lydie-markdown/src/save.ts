@@ -386,6 +386,27 @@ function itemMarker(
   return `${span.hints?.bullet ?? "-"} `;
 }
 
+// Use spelling only to break alignment ties. Copy from the current source, never the editor hint.
+function distinguishTableDuplicates(orig: Node, edited: Node, a: string[], b: string[]) {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  orig.forEach((node, _, i) => {
+    if (node.type !== schema.nodes.table && node.type !== schema.nodes.tableRow) return;
+    const key = a[i]!;
+    if (seen.has(key)) duplicates.add(key);
+    seen.add(key);
+  });
+  if (!duplicates.size) return;
+  for (const [parent, keys] of [[orig, a], [edited, b]] as const) {
+    parent.forEach((node, _, i) => {
+      if (!duplicates.has(keys[i]!)) return;
+      keys[i] += node.type === schema.nodes.table
+        ? JSON.stringify(node.children.map(row => rowSpellings.get(row)))
+        : rowSpellings.get(node) ?? "";
+    });
+  }
+}
+
 // A table has no child spans. Match its physical rows by cell content: alignment
 // belongs to the delimiter line, and a promoted body row can keep its spelling.
 function spliceTable(edited: Node, orig: Node, fresh: string, source: string, prefix: string): string {
@@ -397,24 +418,16 @@ function spliceTable(edited: Node, orig: Node, fresh: string, source: string, pr
     JSON.stringify(row.children.map(cell => cell.content.toJSON())),
   );
   const a = keys(orig), b = keys(edited);
-  // Use spelling only to break ties. Always copy from the current source, never the editor hint.
-  const seen = new Set<string>();
-  const duplicates = new Set<string>();
-  for (const key of a) {
-    if (seen.has(key)) duplicates.add(key);
-    seen.add(key);
-  }
-  for (const [table, rows] of [[orig, a], [edited, b]] as const) {
-    table.forEach((row, _, i) => {
-      if (duplicates.has(rows[i]!)) rows[i] += rowSpellings.get(row) ?? "";
-    });
-  }
+  distinguishTableDuplicates(orig, edited, a, b);
   // The split keeps line endings, and the delimiter follows row zero.
   const line = (row: number) => row === 0 ? 0 : 2 * (row + 1);
   for (const op of align(a, b, a.map(() => "row"), b.map(() => "row"))) {
     if (op.kind !== "keep") continue;
     if (prefix && (op.a === 0) !== (op.b === 0)) continue;
     const from = line(op.a), to = line(op.b);
+    // A short body row is valid, but a header must match the delimiter's width.
+    if (op.b === 0 && op.a !== 0 &&
+        parseFragment(before[from] + "\n" + before[2]).doc.firstChild?.type !== schema.nodes.table) continue;
     after[to] = before[from]!;
     if (before[from + 1] && after[to + 1]) after[to + 1] = before[from + 1]!;
   }
@@ -471,6 +484,7 @@ function spliceContainer(edited: Node, orig: Node, span: Span, ctx: SpliceCtx): 
     hintSpan: Span | null;
     recurse: boolean;
   };
+  if (origTypes.includes("table")) distinguishTableDuplicates(orig, edited, origFps, editFps);
   const ops = align(origFps, editFps, origTypes, editTypes);
   const pieces: Piece[] = [];
   for (let o = 0; o < ops.length; o++) {

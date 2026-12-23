@@ -426,7 +426,9 @@ export function serializeInline(node: Node, ctx: SerializeCtx): string {
     if (d[0] !== "_") return d;
     const prev = lastChar(before);
     const first = list[i]?.node.isText ? ((list[i]!.node.text ?? "")[0] ?? "") : "";
-    const next = nextChar(list, i + runLength(list, i, m) - 1);
+    const end = i + runLength(list, i, m) - 1;
+    const opensMark = list[end + 1]?.marks.some(mark => !mark.isInSet(list[end]!.marks));
+    const next = opensMark ? "" : nextChar(list, end);
     if (isAlnum(prev) || isAlnum(next) || !first) return m.type.name === "italic" ? "*" : "**";
     return d;
   }

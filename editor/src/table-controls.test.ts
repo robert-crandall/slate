@@ -74,6 +74,18 @@ test("column edits pair intraword emphasis and keep escaped angle links", () => 
   expect(markdown()).toBe("| __H__ _I_ |  | J |\n| --- | --- | --- |\n| a**b**c *d*e |  | " + link + " |\n");
 });
 
+test("column edits keep adjacent bold and italic delimiters separate", () => {
+  const { editor, markdown } = fixture("A|B\n---|---\n__Status:__*open*|y\n");
+  runTableCommand(editor, "addColumnRight");
+  expect(markdown()).toBe("| A |  | B |\n| --- | --- | --- |\n| __Status:__*open* |  | y |\n");
+});
+
+test("promoting a short row fills the header without rewriting the next row", () => {
+  const { editor, markdown } = fixture("A|B\n---|---\n| x |\ny|z\n");
+  runTableCommand(editor, "deleteRow");
+  expect(markdown()).toBe("| x |  |\n---|---\ny|z\n");
+});
+
 test("alignment and row insertion preserve short rows including missing aligned cells", () => {
   const { editor, select, markdown } = fixture("A|B\n---|---:\n| x |\n");
   select(2);
@@ -88,6 +100,13 @@ test.each([[2, "| x | y |"], [4, "x|y"]] as const)("deleting duplicate at cell %
   select(cell);
   runTableCommand(editor, "deleteRow");
   expect(markdown()).toBe("A|B\n---|---\n" + line + "\n");
+});
+
+test("deleting the first of two equivalent tables preserves the second table's spacing", () => {
+  const padded = "| A | B |\n| ---- | ---- |\n| x | y |\n";
+  const { editor, markdown } = fixture("A|B\n---|---\nx|y\n\n" + padded);
+  runTableCommand(editor, "deleteTable");
+  expect(markdown()).toBe(padded);
 });
 
 test("column edits preserve escaped rich cell contents and untouched blocks", () => {

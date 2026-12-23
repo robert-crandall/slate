@@ -78,6 +78,18 @@ const align: Attribute = {
   renderHTML: attrs => attrs.align ? { style: `text-align: ${attrs.align}` } : {},
 };
 
+// ProseMirror drops row groups, so resolve zero spans while the section is still available.
+const rowspan: Attribute = {
+  default: 1,
+  parseHTML: el => {
+    if (!(el instanceof HTMLTableCellElement)) return null;
+    if (el.rowSpan !== 0) return el.rowSpan;
+    const row = el.closest("tr");
+    const group = row?.parentElement;
+    return row && group instanceof HTMLTableSectionElement ? group.rows.length - row.sectionRowIndex : 0;
+  },
+};
+
 const CalloutNode = Node.create({
   name: "callout",
   group: "block",
@@ -530,8 +542,8 @@ export function buildExtensions(callbacks: EditorCallbacks) {
         return { ...this.parent?.(), markdownRow: { default: null, rendered: false, parseHTML: () => null } };
       },
     }),
-    TableHeader.extend({ addAttributes() { return { align, ...this.parent?.() }; } }),
-    TableCell.extend({ addAttributes() { return { align, ...this.parent?.() }; } }),
+    TableHeader.extend({ addAttributes() { return { align, ...this.parent?.(), rowspan }; } }),
+    TableCell.extend({ addAttributes() { return { align, ...this.parent?.(), rowspan }; } }),
     // Markdown images live inside paragraphs, including in pasted documents.
     createVaultImageExtension(callbacks).configure({ inline: true }),
     CalloutNode,
