@@ -65,7 +65,9 @@ export const LabeledLink = Link.extend({
           const text = pasted ? match[2] : doc.textBetween(span.from, span.to);
           const autoHref = domain.test(text) ? this.options.defaultProtocol + "://" + text : text;
           const { href: linked, title } = span.mark.attrs;
-          if (title != null || !/^https?:\/\//i.test(linked) || linked !== autoHref) return null;
+          if (title != null) return null;
+          if (inLabel && linked === "mailto:" + text) continue;
+          if (!/^https?:\/\//i.test(linked) || linked !== autoHref) return null;
         }
         tr.delete(end + 1, to).delete(from, from + 1);
         finish(tr.addMark(from, end, schema.marks.link.create({ href })), end);

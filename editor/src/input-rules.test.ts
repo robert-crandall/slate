@@ -356,6 +356,7 @@ test.each([
 test.each([
   ["site", "https://example.org/docs", ""],
   ["visit example.com now", "https://example.org/docs", "#info"],
+  ["Email bob@example.com now", "My Notes/Guide.md", ""],
   ["Guide", "Folder/Guide.md", ""],
   ["Mail", "mailto:test@example.org", ""],
 ])("closing a typed link for %s after pasting %s", (label, url, suffix) => {
@@ -371,7 +372,7 @@ test.each([
   }
   type(editor, suffix + ")!");
   const saved = save({ original, doc: editor.getJSON() });
-  expect(saved.source.trimEnd()).toBe(`[${label}](${url}${suffix})!`);
+  expect(saved.source.trimEnd()).toBe(`[${label}](${url.replaceAll(" ", "%20")}${suffix})!`);
   expect(createEditor(saved.source).editor.getJSON()).toEqual(editor.getJSON());
 });
 
