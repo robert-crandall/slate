@@ -543,7 +543,7 @@ export function buildExtensions(callbacks: EditorCallbacks) {
       codeBlock: false,
     }),
     // Markdown allows inline code inside emphasis and links.
-    Code.extend({ excludes: "code" }),
+    Code.extend({ excludes: "code", keepOnSplit: false }),
     createCodeBlockChromeExtension(callbacks),
     MarkdownPaste,
     FindHighlightExtension,

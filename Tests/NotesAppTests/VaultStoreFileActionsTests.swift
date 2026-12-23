@@ -184,6 +184,11 @@ final class VaultStoreFileActionsTests: XCTestCase {
               results.push(editor.querySelector('p code')?.textContent);
               key('z');
             }
+            paste('Run npm test', '<p>Run <code>npm test</code></p>');
+            await replace('p code', 'build\\tGuide', '<table><tbody><tr><td>build</td><td><a href="https://example.org/guide">Guide</a></td></tr></tbody></table>');
+            results.push(editor.querySelector('td a')?.getAttribute('href'));
+            key('z');
+            key('z');
             paste('    indented prose');
             results.push(editor.querySelector('p')?.textContent);
             key('z');
@@ -205,7 +210,7 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(result as? [String], ["H2:Plain", "H2:Plain", "H2:Plain", "CODE:## Plain",
                                              "STRONG:Bold", "EM:Italic", "S:Strike", "S:Struck",
                                              "H3:Rich", "LI:Rich", "TD:Rich", "A:Rich", "P:Rich",
-                                             "__init__", "__init__", "    indented prose",
+                                             "__init__", "__init__", "https://example.org/guide", "    indented prose",
                                              "**literal**", "## **literal**", "  first|second  ", "  first", "https://example.org"])
     }
 

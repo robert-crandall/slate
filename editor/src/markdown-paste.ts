@@ -148,12 +148,12 @@ export const MarkdownPaste = Extension.create({
           const { schema, selection, tr } = view.state;
           const { $from, $to } = selection;
           const inTable = isInTable(view.state);
-          if (inTable && (slice.content.firstChild?.type.spec.tableRole ||
-              !(selection instanceof TextSelection) || !$from.sameParent($to))) return false;
+          if (slice.content.firstChild?.type.spec.tableRole) return false;
+          if (inTable && (!(selection instanceof TextSelection) || !$from.sameParent($to))) return false;
           const html = htmlKind(data.getData("text/html"));
-          // Enter can carry a code mark onto an otherwise empty paragraph.
-          if ($from.parent.content.size && isMarkActive(view.state, "code")) {
-            tr.insertText(text.replace(/\r\n?/g, "\n"));
+          // Markdown code spans can't preserve line breaks or structured clipboard content.
+          if (!html && !/[\r\n]/.test(text) && isMarkActive(view.state, "code")) {
+            tr.insertText(text);
           } else if (literal.has(slice) || $from.parent.type.spec.code || html === "inlineCode") {
             tr.replaceSelection(slice);
           } else {

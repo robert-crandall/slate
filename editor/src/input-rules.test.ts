@@ -166,6 +166,30 @@ test.each(["See `old` here", "See  here"])("paste respects selected or toggled i
   expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe("See `**new**` here");
 });
 
+test("explicit inline code on a blank line keeps Markdown literal", () => {
+  const { editor, original } = createEditor();
+  editor.commands.toggleCode();
+  expect(paste(editor, "# install dependencies")).toBe(true);
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe("`# install dependencies`");
+});
+
+test("a multiline paste after inline code keeps its blocks", () => {
+  const { editor, original } = createEditor("Run `npm test`");
+  editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+  expect(paste(editor, "Plan:\n\n- one\n- two")).toBe(true);
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.verified).toBe(true);
+  expect(result.source.trimEnd()).toBe("Run `npm test`Plan:\n\n- one\n- two");
+});
+
+test("Enter after inline code starts a normal paragraph for a pasted heading", () => {
+  const { editor, original } = createEditor("Run `npm test`");
+  editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+  editor.commands.splitBlock();
+  expect(paste(editor, "## Next")).toBe(true);
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe("Run `npm test`\n\n## Next");
+});
+
 test("pasted checklist with bold code stays editable and saves with one CRLF per line", () => {
   const { editor, original } = createEditor("replace\r\n");
   editor.commands.setTextSelection({ from: 1, to: 8 });
