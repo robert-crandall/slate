@@ -592,11 +592,14 @@ final class VaultStoreFileActionsTests: XCTestCase {
         let result = try await web.callAsyncJavaScript("""
             \(Self.imageScript)
             pasteImage('text');
+            editor.dispatchEvent(new KeyboardEvent('keydown', {key:'v', metaKey:true, shiftKey:true, bubbles:true}));
+            pasteImage('plain', '<b>formatted</b><img src="about:blank">');
+            editor.dispatchEvent(new KeyboardEvent('keydown', {key:'v', metaKey:true, bubbles:true}));
             pasteImage('bold', '<strong>bold</strong><img src="about:blank">');
-            pasteImage('', '<p><img src="about:blank"></p>');
+            pasteImage('', '<title>Page</title><p><img src="about:blank"></p>');
             return [editor.textContent, editor.querySelector('strong')?.textContent, String(await rendered(1))];
             """, arguments: [:], in: nil, contentWorld: .page)
-        XCTAssertEqual(result as? [String], ["textbold", "bold", "true"])
+        XCTAssertEqual(result as? [String], ["textplainbold", "bold", "true"])
         await flush(store.editorController)
         let saved = try NoteFile.read(note)
         XCTAssertTrue(saved.contains("![](Pasted%20image%20"), saved)
@@ -614,6 +617,7 @@ final class VaultStoreFileActionsTests: XCTestCase {
             \(Self.imageScript)
             pasteImage();
             """, arguments: [:], in: nil, contentWorld: .page)
+        store.editorController.setReadOnly(true, finishingEdits: true)
         await flush(store.editorController)
         XCTAssertTrue(try NoteFile.read(note).hasPrefix("![](Pasted%20image%20"), store.errorBanner?.details ?? "")
     }

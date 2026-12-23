@@ -39,7 +39,7 @@ interface NotesBridgeAPI {
   loadDocument: (payload: { markdown: string; path: string; readOnly: boolean; generation: number }) => void;
   setTheme: (payload: { theme: string; mode: string }) => void;
   setZoom: (zoom: number) => void;
-  setReadOnly: (readOnly: boolean) => void;
+  setReadOnly: (readOnly: boolean, finishingEdits?: boolean) => void;
   setWikiLinks: (payload: { notes: WikiSuggestion[] }) => void;
   refreshImageEmbeds: () => void;
   scrollToHeading: (target: number | { heading: string; preferSlug: boolean; path: string; generation: number }) => void;
@@ -138,16 +138,20 @@ const editor = new Editor({
         const html = document.createElement("template");
         html.innerHTML = data.getData("text/html");
         if (html.content.querySelector("[data-pm-slice]")) return false;
-        html.content.querySelectorAll("style,script").forEach(node => node.remove());
+        html.content.querySelectorAll("style,script,title,noscript").forEach(node => node.remove());
         const text = data.getData("text/plain");
         const richText = html.content.textContent?.trim();
-        if (text.trim() || richText) {
-          if (text && view.state.selection.$from.parent.type.spec.code) return false;
-          // Keep Word and spreadsheet formatting, not their clipboard image previews.
-          if (!html.content.querySelector("img")) return false;
-          html.content.querySelectorAll("img").forEach(node => node.remove());
+        if (text || richText) {
+          if (!html.content.querySelector("img") && richText) return false;
           event.preventDefault();
-          return richText ? view.pasteHTML(html.innerHTML) : view.pasteText(text);
+          if (!richText) return view.pasteText(text);
+          // Keep ProseMirror's plain-paste and code handling; remove only the image preview.
+          html.content.querySelectorAll("img").forEach(node => node.remove());
+          const clipboardData = new DataTransfer();
+          clipboardData.setData("text/plain", text);
+          clipboardData.setData("text/html", html.innerHTML);
+          view.dispatchEvent(new ClipboardEvent("paste", { clipboardData, cancelable: true }));
+          return true;
         }
         event.preventDefault();
         void saveImages(files);
@@ -307,8 +311,8 @@ window.notesBridge = {
     document.documentElement.style.setProperty("--zoom", String(zoom));
   },
 
-  setReadOnly(readOnly) {
-    if (readOnly) imageSession++;
+  setReadOnly(readOnly, finishingEdits) {
+    if (readOnly && !finishingEdits) imageSession++;
     editor.setEditable(!readOnly, false);
     if (readOnly) {
       slashMenu.reset();

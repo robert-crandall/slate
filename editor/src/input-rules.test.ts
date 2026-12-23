@@ -750,15 +750,16 @@ for (const row of ["header", "body"]) {
   });
 }
 
-test("prepending a list marker in a table preserves inline image syntax", () => {
-  const source = "| Header |\n| --- |\n| See ![[photo.png\\|300]] here |\n";
+test.each(["![[photo.png\\|300]]", "![](My%20photo.png)"])("prepending a list marker in a table preserves %s", image => {
+  const source = `| Header |\n| --- |\n| See ${image} here |\n`;
   const { editor, original } = createEditor(source);
   editor.state.doc.descendants((node, pos) => {
     if (node.text === "See ") editor.commands.setTextSelection(pos);
   });
   type(editor, "- ");
   const result = save({ original, doc: editor.getJSON() });
-  expect(result.source).toContain("See ![[photo.png\\|300]] here");
+  expect(result.source).toContain(`See ${image} here`);
+  expect(result.verified).toBe(true);
 });
 
 test("prepending a list marker to a table cell keeps previously typed link text", () => {

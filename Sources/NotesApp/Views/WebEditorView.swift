@@ -189,11 +189,12 @@ final class EditorBridgeController {
         webView.evaluateJavaScript("window.notesBridge?.setZoom(\(zoom))", completionHandler: nil)
     }
 
-    func setReadOnly(_ readOnly: Bool) {
-        isReadOnly = readOnly
+    func setReadOnly(_ readOnly: Bool, finishingEdits: Bool = false) {
+        // A flush locks new input but must let already accepted image saves finish.
+        if !finishingEdits { isReadOnly = readOnly }
         pendingLoad?.readOnly = readOnly
         guard isReady, let webView else { return }
-        webView.evaluateJavaScript("window.notesBridge?.setReadOnly(\(readOnly ? "true" : "false"))", completionHandler: nil)
+        webView.evaluateJavaScript("window.notesBridge?.setReadOnly(\(readOnly), \(finishingEdits))", completionHandler: nil)
     }
 
     func refreshImageEmbeds() {

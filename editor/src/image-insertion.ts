@@ -47,10 +47,9 @@ export async function insertImages(
   const payload = typeof input === "string"
     ? { token: input }
     : { files: await Promise.all(input.map(file => upload(file, !point))) };
-  if (!view.editable) return;
   if (view.state.doc !== doc) throw new Error("The note changed before the images could be inserted.");
   const paths = await save(payload);
-  if (!paths || !view.editable) return;
+  if (!paths) return;
   if (view.state.doc !== doc) throw new Error("The note changed while saving images. Files were kept.");
 
   const images = paths.map(src => schema.nodes.image.create({ src, alt: "" }));
@@ -65,5 +64,5 @@ export async function insertImages(
   }
   view.dispatch(closeHistory(tr).scrollIntoView());
   view.dispatch(closeHistory(view.state.tr));
-  if (point) view.focus();
+  if (point && view.editable) view.focus();
 }
