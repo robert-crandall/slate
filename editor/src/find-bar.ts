@@ -87,11 +87,11 @@ export function replaceMatches(editor: Editor, replacement: string, all: boolean
     if (replacement) tr.replaceWith(from, to, schema.text(replacement, doc.nodeAt(from)!.marks));
     else tr.delete(from, to);
   }
-  const advanceFrom = all ? 0 : matches[0].from + replacement.length;
   if (tr.doc.eq(doc)) {
-    editor.view.dispatch(editor.state.tr.setMeta(findPluginKey, { advanceFrom }));
+    const activeIndex = all ? 0 : (state.activeIndex + 1) % state.matches.length;
+    editor.view.dispatch(editor.state.tr.setMeta(findPluginKey, { activeIndex }));
   } else {
-    tr.setMeta(findPluginKey, { advanceFrom });
+    tr.setMeta(findPluginKey, { advanceFrom: all ? 0 : matches[0].from + replacement.length });
     editor.view.dispatch(closeHistory(tr).setMeta("preventAutolink", true));
     editor.view.dispatch(closeHistory(editor.state.tr));
   }

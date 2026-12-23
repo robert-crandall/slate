@@ -81,6 +81,15 @@ test("Replace advances to the adjacent match even when the inserted suffix overl
   expect(saved()).toBe("X0[X0](Guide.md)\n");
 });
 
+test("an unchanged replacement steps through the remaining adjacent matches", () => {
+  const { find, replace, saved } = fixture("000000");
+  find("00");
+  replace("X0");
+  replace("00");
+  replace("Z");
+  expect(saved()).toBe("X000Z");
+});
+
 test("a selection positions Find without changing which matches Replace All uses", () => {
   const { editor, replace, saved } = fixture("0000");
   editor.view.dispatch(editor.state.tr.setMeta(findPluginKey, { query: "00", advanceFrom: 2 }));
