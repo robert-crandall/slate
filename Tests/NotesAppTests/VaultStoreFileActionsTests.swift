@@ -179,6 +179,12 @@ final class VaultStoreFileActionsTests: XCTestCase {
               results.push(node?.tagName + ':' + node?.textContent);
               key('z');
             }
+            paste('Call __init__', '<p>Call <code>__init__</code></p>');
+            results.push(editor.querySelector('p code')?.textContent);
+            key('z');
+            paste('    indented prose');
+            results.push(editor.querySelector('p')?.textContent);
+            key('z');
             paste('## &#42;&#42;literal&#42;&#42;');
             results.push(editor.querySelector('h2')?.textContent);
             key('z');
@@ -197,6 +203,7 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(result as? [String], ["H2:Plain", "H2:Plain", "H2:Plain", "CODE:## Plain",
                                              "STRONG:Bold", "EM:Italic", "S:Strike", "S:Struck",
                                              "H3:Rich", "LI:Rich", "TD:Rich", "A:Rich", "P:Rich",
+                                             "__init__", "    indented prose",
                                              "**literal**", "## **literal**", "  first|second  ", "  first", "https://example.org"])
     }
 

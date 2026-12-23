@@ -66,14 +66,14 @@ test("typing after pasting a standalone embed keeps the image", () => {
   expect(result.source.trimEnd()).toBe("![[image.png|300]]\n\ncaption");
 });
 
-test("typing after a replacement heading continues the heading, not the following embed", () => {
-  const { editor, original } = createEditor("replace\n\n![[old.png]]");
+test.each(["![[old.png]]", "next"])("typing after a replacement heading continues the heading, not %s", next => {
+  const { editor, original } = createEditor("replace\n\n" + next);
   editor.commands.setTextSelection({ from: 1, to: 8 });
   expect(paste(editor, "## Heading")).toBe(true);
   type(editor, "!");
   const result = save({ original, doc: editor.getJSON() });
   expect(result.verified).toBe(true);
-  expect(result.source.trimEnd()).toBe("## Heading!\n\n![[old.png]]");
+  expect(result.source.trimEnd()).toBe("## Heading!\n\n" + next);
 });
 
 test.each([
@@ -104,11 +104,39 @@ test.each([
   expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe(expected);
 });
 
-test.each([" **bold** ", " **first**\n\n## Middle\n\n**last**  "])("paste keeps spaces where %s joins text", source => {
+test.each([
+  [false, "## Title", "- before\n\n## Title\n\n- parent\n  - child\n- after"],
+  [false, "- one\n- two", "- before\n- one\n- two\n- parent\n  - child\n- after"],
+  [false, "**one**\n\n**two**", "- before\n\n**one**\n\n**two**\n\n- parent\n  - child\n- after"],
+  [true, "- one\n- two", "- before\n- one\n- two\n  - child\n- after"],
+  [true, "## Title", "- before\n\n## Title\n\n- child\n\n* after"],
+])("block paste at a parent bullet (replace: %s) keeps children and siblings: %s", (replace, source, expected) => {
+  const { editor, original } = createEditor("- before\n- parent\n  - child\n- after");
+  editor.state.doc.descendants((node, pos) => {
+    if (node.text === "parent") editor.commands.setTextSelection({ from: pos, to: replace ? pos + node.nodeSize : pos });
+  });
+  expect(paste(editor, source)).toBe(true);
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.verified).toBe(true);
+  expect(editor.getJSON()).toEqual(createEditor(expected).editor.getJSON());
+  expect(result.source.trimEnd()).toBe(expected);
+});
+
+test.each([
+  " **bold** ", " **first**\n\n## Middle\n\n**last**  ",
+  "\n\n**bold**", "**bold**\n\n", "\n\n**bold**\n\n",
+])("paste keeps spacing where %s joins text", source => {
   const { editor, original } = createEditor("leftright");
   editor.commands.setTextSelection(5);
   expect(paste(editor, source)).toBe(true);
   expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe("left" + source + "right");
+});
+
+test("a pasted heading does not swallow a link with an empty label", () => {
+  const { editor, original } = createEditor();
+  const source = "## Files\n\n[](Report.md)";
+  expect(paste(editor, source)).toBe(true);
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe(source);
 });
 
 test.each(["See `old` here", "See  here"])("paste respects selected or toggled inline code in %s", source => {
@@ -168,6 +196,25 @@ test("cell text accepts literal Markdown and inline wiki links", () => {
   const result = save({ original, doc: editor.getJSON() });
   expect(result.verified).toBe(true);
   expect(result.source).toContain("| \\*\\*new\\*\\* [[Plan\\|next]] | End |");
+});
+
+test.each(["$a|b$", "![a|b](p.png)", "[link](a|b)", "![[p.png|300]]"])("cell paste keeps %s in one column", source => {
+  const { editor, original } = createEditor("| H | I |\n| --- | --- |\n| Row | End |");
+  editor.state.doc.descendants((node, pos) => {
+    if (node.text === "Row") editor.commands.setTextSelection({ from: pos, to: pos + node.nodeSize });
+  });
+  expect(paste(editor, source)).toBe(true);
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.verified).toBe(true);
+  const row = result.parse.doc.firstChild!.lastChild!;
+  expect(row.childCount).toBe(2);
+  expect(row.lastChild?.textContent).toBe("End");
+  if (source.startsWith("![[")) {
+    expect(editor.state.selection.$from.nodeBefore?.type.name).toBe("rawInline");
+    expect(result.source).toContain("| ![[p.png\\|300]] | End |");
+  } else {
+    expect(row.firstChild?.textContent).toBe(source);
+  }
 });
 
 test("pasting across selected cells lets the table repeat the literal text", () => {
@@ -399,8 +446,7 @@ for (const fence of ["```", "$$"]) {
   });
 }
 
-test("converting a paragraph to code keeps the inline image source", () => {
-  const source = "Before ![[photo.png|300]] after";
+test.each(["Before ![[photo.png|300]] after", 'Before ![alt](photo.png "Title") after'])("converting to code keeps %s", source => {
   const { editor, original } = createEditor(source);
   editor.commands.toggleCodeBlock();
   const result = save({ original, doc: editor.getJSON() });

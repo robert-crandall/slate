@@ -17,6 +17,8 @@ import { MarkdownPaste } from "./markdown-paste";
 import { preventWikiAutolink, wikiLinkInputRule } from "./wiki-link";
 import { wikiSyntax } from "../vendor/lydie-markdown/src/wiki";
 import { parseWikiTarget } from "../vendor/lydie-markdown/src/parse";
+import { asParagraph, importDoc } from "../vendor/lydie-markdown/src/normalize";
+import { serializeInline } from "../vendor/lydie-markdown/src/serialize";
 
 export interface EditorCallbacks {
   onOpenWikiLink: (target: string, heading: string | null) => void;
@@ -232,7 +234,7 @@ const MathInlineNode = Node.create({
 });
 
 // Allow links and inline source through conversions and joins until appendTransaction expands them.
-const literalBlockContent = "(text | wikiLink | rawInline)*";
+const literalBlockContent = "(text | wikiLink | rawInline | image)*";
 const EditorCodeBlock = CodeBlock.extend({ content: literalBlockContent });
 
 const MathBlockNode = Node.create({
@@ -435,6 +437,12 @@ function createCodeBlockChromeExtension(callbacks: EditorCallbacks) {
             if (!end || end.b <= from) return null;
             const tr = state.tr;
             doc.nodesBetween(from, end.b, (node, pos, parent) => {
+              if (node.type === schema.nodes.image && parent?.type.spec.code) {
+                const source = serializeInline(asParagraph(importDoc(node)), { prefix: "", eol: "\n" });
+                const start = tr.mapping.map(pos);
+                tr.replaceWith(start, start + node.nodeSize, schema.text(source));
+                return;
+              }
               if (node.type === schema.nodes.rawInline) {
                 let source = String(node.attrs.source);
                 if (!parent?.type.spec.code) {
