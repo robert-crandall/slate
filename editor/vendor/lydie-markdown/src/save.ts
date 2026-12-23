@@ -5,7 +5,7 @@ import type { Node } from "prosemirror-model";
 import { align } from "./align";
 import { deepEqual, editYaml, serializeFrontmatter, splitFrontmatter } from "./frontmatter";
 import type { Properties } from "./frontmatter";
-import { fingerprint, importDoc, normalizeForMarkdown, rowSpellings } from "./normalize";
+import { fingerprint, importDoc, normalizeForMarkdown, tableSpellings } from "./normalize";
 import type { DocInput } from "./normalize";
 import { detectEol, parse, parseFragment, rememberParse } from "./parse";
 import type { Fallback, ParseResult, Span } from "./parse";
@@ -388,21 +388,24 @@ function itemMarker(
 
 // Use spelling only to break alignment ties. Copy from the current source, never the editor hint.
 function distinguishTableDuplicates(orig: Node, edited: Node, a: string[], b: string[]) {
-  const seen = new Set<string>();
+  const sides = [[orig, a], [edited, b]] as const;
   const duplicates = new Set<string>();
-  orig.forEach((node, _, i) => {
-    if (node.type !== schema.nodes.table && node.type !== schema.nodes.tableRow) return;
-    const key = a[i]!;
-    if (seen.has(key)) duplicates.add(key);
-    seen.add(key);
-  });
+  for (const [parent, keys] of sides) {
+    const seen = new Set<string>();
+    parent.forEach((node, _, i) => {
+      if (node.type !== schema.nodes.table && node.type !== schema.nodes.tableRow) return;
+      const key = keys[i]!;
+      if (seen.has(key)) duplicates.add(key);
+      seen.add(key);
+    });
+  }
   if (!duplicates.size) return;
-  for (const [parent, keys] of [[orig, a], [edited, b]] as const) {
+  for (const [parent, keys] of sides) {
     parent.forEach((node, _, i) => {
       if (!duplicates.has(keys[i]!)) return;
       keys[i] += node.type === schema.nodes.table
-        ? JSON.stringify(node.children.map(row => rowSpellings.get(row)))
-        : rowSpellings.get(node) ?? "";
+        ? JSON.stringify([tableSpellings.get(node), ...node.children.map(row => tableSpellings.get(row))])
+        : tableSpellings.get(node) ?? "";
     });
   }
 }

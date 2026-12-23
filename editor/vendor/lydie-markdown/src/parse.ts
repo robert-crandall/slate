@@ -609,7 +609,8 @@ function table(ctx: Ctx, node: M.Table): Out {
         ),
       ),
     );
-    return [[schema.nodes.table.create(null, rows), { from, to, hints: inlineHints(ctx, node) }]];
+    const markdownDelimiter = ctx.source.slice(from, to).split(/\r\n?|\n/, 2)[1];
+    return [[schema.nodes.table.create({ markdownDelimiter }, rows), { from, to, hints: inlineHints(ctx, node) }]];
   } finally {
     ctx.depth--;
   }

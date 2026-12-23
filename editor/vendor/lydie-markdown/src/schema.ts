@@ -42,7 +42,7 @@ export const schema = new Schema({
       ...atom,
       attrs: { src: { default: "" }, alt: { default: null }, title: { default: null } },
     },
-    table: { group: "block", content: "tableRow+", isolating: true },
+    table: { group: "block", content: "tableRow+", isolating: true, attrs: { markdownDelimiter: { default: null } } },
     tableRow: { content: "(tableCell | tableHeader)*", attrs: { markdownRow: { default: null } } },
     tableHeader: {
       content: "paragraph",

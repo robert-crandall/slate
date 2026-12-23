@@ -428,8 +428,11 @@ export function serializeInline(node: Node, ctx: SerializeCtx): string {
     const first = list[i]?.node.isText ? ((list[i]!.node.text ?? "")[0] ?? "") : "";
     const end = i + runLength(list, i, m) - 1;
     const opensMark = list[end + 1]?.marks.some(mark => !mark.isInSet(list[end]!.marks));
-    const next = opensMark ? "" : nextChar(list, end);
-    if (isAlnum(prev) || isAlnum(next) || !first) return m.type.name === "italic" ? "*" : "**";
+    // Code fences separate runs, but adjacent closing and opening underscores merge.
+    const opensCode = ctx.inTable && list[end + 1]?.node.marks.some(mark => mark.type === schema.marks.code);
+    const next = opensMark || opensCode ? "" : nextChar(list, end);
+    const joinsClose = ctx.inTable && prev === "_" && list[i - 1]?.marks.some(mark => !mark.isInSet(list[i]!.marks));
+    if (joinsClose || isAlnum(prev) || isAlnum(next) || !first) return m.type.name === "italic" ? "*" : "**";
     return d;
   }
 }

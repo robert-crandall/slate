@@ -80,6 +80,12 @@ test("column edits keep adjacent bold and italic delimiters separate", () => {
   expect(markdown()).toBe("| A |  | B |\n| --- | --- | --- |\n| __Status:__*open* |  | y |\n");
 });
 
+test.each(["__Status:__*open*", "**Status:**_open_`P1`"])("adding a column preserves %s despite header emphasis", cell => {
+  const { editor, markdown } = fixture(`_x_|B\n---|---\n${cell}|y\n`);
+  runTableCommand(editor, "addColumnRight");
+  expect(markdown()).toBe(`| _x_ |  | B |\n| --- | --- | --- |\n| ${cell} |  | y |\n`);
+});
+
 test("promoting a short row fills the header without rewriting the next row", () => {
   const { editor, markdown } = fixture("A|B\n---|---\n| x |\ny|z\n");
   runTableCommand(editor, "deleteRow");
@@ -107,6 +113,21 @@ test("deleting the first of two equivalent tables preserves the second table's s
   const { editor, markdown } = fixture("A|B\n---|---\nx|y\n\n" + padded);
   runTableCommand(editor, "deleteTable");
   expect(markdown()).toBe(padded);
+});
+
+test("deleting a duplicate table preserves the surviving delimiter line", () => {
+  const second = "A|B\n----|----\nx|y\n";
+  const { editor, markdown } = fixture("A|B\n---|---\nx|y\n\n" + second);
+  runTableCommand(editor, "deleteTable");
+  expect(markdown()).toBe(second);
+});
+
+test("inserting an equivalent table before the original keeps the original spelling in place", () => {
+  const original = "A|B\n----|----\nx|y\n";
+  const { editor, markdown } = fixture(original);
+  const duplicate = parse("A|B\n---|---\nx|y\n").doc.firstChild!;
+  editor.view.dispatch(editor.state.tr.insert(0, editor.schema.nodeFromJSON(duplicate.toJSON())));
+  expect(markdown()).toBe("| A | B |\n| --- | --- |\n| x | y |\n\n" + original);
 });
 
 test("column edits preserve escaped rich cell contents and untouched blocks", () => {
