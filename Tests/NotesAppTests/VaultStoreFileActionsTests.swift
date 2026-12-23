@@ -2536,6 +2536,146 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(Set(makeStore().allNotes.map(\.content)), ["original", "external", "after conflict"])
     }
 
+    func testInterruptedRecoveryRestoresPreviousCopyAndRetriesDraft() throws {
+        try checkInterruptedRecovery(occupant: nil)
+    }
+
+    func testInterruptedRecoveryKeepsNewOccupantAndReportsBackupBeforeRetry() throws {
+        try checkInterruptedRecovery(occupant: Data("other writer\r\n".utf8))
+    }
+
+    private func checkInterruptedRecovery(occupant: Data?) throws {
+        let original = try writeNote("A.md", content: "original\r\n")
+        let previous = "\u{feff}first\r\n"
+        let draft = "latest\r\n\n"
+        let store = VaultStore(initialVaultURL: vaultRoot, defaults: testDefaults, startWatching: false,
+                               exchangeNote: { _, _, _ in throw POSIXError(.ENOTSUP) })
+        store.updateEditorText(previous)
+        XCTAssertTrue(store.flushPendingSave())
+        let copyID = try XCTUnwrap(store.selectedNoteID)
+        XCTAssertNotEqual(copyID, "A.md")
+        let copy = vaultRoot.appendingPathComponent(copyID)
+        XCTAssertEqual(try Data(contentsOf: copy), Data(previous.utf8))
+
+        store.saveHook = { step in
+            guard case .recoveryMoved = step else { return }
+            XCTAssertFalse(FolderMover.itemExists(at: copy))
+            if let occupant {
+                try occupant.write(to: copy, options: .withoutOverwriting)
+            } else {
+                throw POSIXError(.EIO)
+            }
+        }
+        store.updateEditorText(draft)
+        XCTAssertFalse(store.flushPendingSave())
+        let retry = try XCTUnwrap(store.errorBanner?.retryAction)
+        XCTAssertEqual(store.selectedNoteID, copyID)
+        XCTAssertEqual(store.editorText, draft)
+        XCTAssertEqual(try Data(contentsOf: original), Data("original\r\n".utf8))
+        XCTAssertEqual(try Data(contentsOf: copy), occupant ?? Data(previous.utf8))
+        let files = try FileManager.default.contentsOfDirectory(at: vaultRoot, includingPropertiesForKeys: nil)
+        let backups = files.filter { $0.pathExtension == "bak" }
+        XCTAssertEqual(files.count, occupant == nil ? 2 : 3)
+        XCTAssertEqual(backups.count, occupant == nil ? 0 : 1)
+        if occupant != nil {
+            let backup = try XCTUnwrap(backups.first)
+            XCTAssertEqual(try Data(contentsOf: backup), Data(previous.utf8))
+            let notice = try XCTUnwrap(store.externalChangeNotice)
+            let path = try XCTUnwrap(notice.firstMatch(of: #/(/[^\n]+\.bak)/#)?.1)
+            XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: String(path))), Data(previous.utf8))
+        }
+
+        store.saveHook = nil
+        retry()
+        let savedID = try XCTUnwrap(store.selectedNoteID)
+        XCTAssertEqual(try Data(contentsOf: vaultRoot.appendingPathComponent(savedID)), Data(draft.utf8))
+        XCTAssertEqual(try Data(contentsOf: original), Data("original\r\n".utf8))
+        if let occupant {
+            XCTAssertEqual(try Data(contentsOf: copy), occupant)
+            XCTAssertEqual(try Data(contentsOf: XCTUnwrap(backups.first)), Data(previous.utf8))
+        } else {
+            XCTAssertEqual(savedID, copyID)
+        }
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: vaultRoot.path)),
+                       Set(files.map(\.lastPathComponent) + [savedID]))
+    }
+
+    func testSaveRefusesParentSymlinkInsertedBeforeStagingAndRetriesDraft() throws {
+        try checkRedirectBeforeStaging("A.md")
+    }
+
+    func testSaveRefusesAncestorSymlinkInsertedBeforeStagingAndRetriesDraft() throws {
+        try checkRedirectBeforeStaging("Nested/A.md")
+    }
+
+    func testConflictCopyRefusesRedirectedAncestorBeforeWrite() throws {
+        try checkRedirectBeforeStaging("Nested/A.md", conflict: true)
+    }
+
+    func testSaveRefusesRealFolderReplacementBeforeStaging() throws {
+        try checkRedirectBeforeStaging("Nested/A.md", replaceFolder: true)
+    }
+
+    func testConflictCopyRefusesRealFolderReplacementBeforeStaging() throws {
+        try checkRedirectBeforeStaging("Nested/A.md", conflict: true, replaceFolder: true)
+    }
+
+    private func checkRedirectBeforeStaging(_ relative: String, conflict: Bool = false, replaceFolder: Bool = false) throws {
+        let fm = FileManager.default
+        let original = try writeNote("Work/\(relative)", content: "baseline")
+        let parent = vaultRoot.appendingPathComponent("Work")
+        let moved = tempRoot.appendingPathComponent("moved")
+        let redirect = tempRoot.appendingPathComponent("decoy")
+        let decoy = try writeNote(relative, content: "baseline", in: redirect)
+        let outside = decoy.deletingLastPathComponent()
+        // Even creating and then removing a staging file changes the directory timestamp.
+        let stamp = Date(timeIntervalSince1970: 1_600_000_000)
+        try fm.setAttributes([.modificationDate: stamp], ofItemAtPath: outside.path)
+        let alias = tempRoot.appendingPathComponent("vault-alias")
+        try fm.createSymbolicLink(at: alias, withDestinationURL: vaultRoot)
+        let store = makeStore(vault: alias)
+        if conflict { try Data("external".utf8).write(to: original) }
+        store.saveHook = { step in
+            guard case .beforeStaging = step else { return }
+            try fm.moveItem(at: parent, to: moved)
+            if replaceFolder {
+                try fm.moveItem(at: redirect, to: parent)
+            } else {
+                try fm.createSymbolicLink(at: parent, withDestinationURL: redirect)
+            }
+        }
+        store.updateEditorText("draft\r\n")
+        XCTAssertFalse(store.flushPendingSave())
+        XCTAssertEqual(FolderMover.isSymbolicLink(at: parent), !replaceFolder)
+        XCTAssertTrue(store.errorBanner?.summary.localizedCaseInsensitiveContains("folder") == true)
+        XCTAssertEqual(store.editorText, "draft\r\n")
+        let untouched = moved.appendingPathComponent(relative)
+        XCTAssertEqual(try NoteFile.read(untouched), conflict ? "external" : "baseline")
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: untouched.deletingLastPathComponent().path), ["A.md"])
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: vaultRoot.path), ["Work"])
+        let retry = try XCTUnwrap(store.errorBanner?.retryAction)
+        store.saveHook = nil
+        if replaceFolder {
+            try fm.moveItem(at: parent, to: redirect)
+        } else {
+            try fm.removeItem(at: parent)
+        }
+        XCTAssertEqual(try Data(contentsOf: decoy), Data("baseline".utf8))
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: outside.path), ["A.md"])
+        XCTAssertEqual(try fm.attributesOfItem(atPath: outside.path)[.modificationDate] as? Date, stamp)
+        try fm.moveItem(at: moved, to: parent)
+        retry()
+        let saved = try XCTUnwrap(store.selectedNoteID)
+        if conflict {
+            XCTAssertEqual(try NoteFile.read(original), "external")
+            XCTAssertEqual(saved, "Work/Nested/A (Slate conflict).md")
+        } else {
+            XCTAssertEqual(saved, "Work/\(relative)")
+        }
+        XCTAssertEqual(try Data(contentsOf: alias.appendingPathComponent(saved)), Data("draft\r\n".utf8))
+        XCTAssertEqual(try Data(contentsOf: decoy), Data("baseline".utf8))
+    }
+
     func testUnsupportedSwapContinuesSavingInRenamedRecoveryCopy() throws {
         let original = try writeNote("A.md", content: "original")
         let store = VaultStore(initialVaultURL: vaultRoot, defaults: testDefaults, startWatching: false,

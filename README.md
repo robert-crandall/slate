@@ -82,6 +82,8 @@ If another app changes, deletes, or replaces a note with a symlink while you're 
 
 If another app changes the conflict copy too, Slate keeps both external versions. Pending edits from the same editor session go to the newest copy.
 
+Slate checks the note folder before staging edits, swapping files, or creating a conflict copy. If it detects a change, Slate keeps your draft and offers **Retry**. A folder can still move between the last check and the swap, or while Slate updates or restores a recovery copy.
+
 If another write races the final file swap, Slate keeps the displaced file beside the original as `Slate recovery <id>.md`.
 
 If the volume doesn't support atomic file swaps, Slate leaves the original alone and saves your edits in a conflict copy. Further edits in that session update the same file, even if you rename it or move it within the vault. During that update, Slate temporarily moves the previous copy to a `Slate recovery <id>.bak` file. If the update fails, Slate restores the backup without overwriting another file or shows you where it kept the backup. If you switch vaults or quit, Slate shows any undismissed recovery locations first.

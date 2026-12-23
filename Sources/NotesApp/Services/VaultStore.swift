@@ -150,6 +150,7 @@ final class VaultStore {
     private let flushEditorHandler: ((@escaping @MainActor (Bool) -> Void) -> Void)?
     private let flushTimeoutDuration: Duration
     private let exchangeNote: NoteFile.Exchange
+    @ObservationIgnored var saveHook: NoteFile.SaveHook?
     private let gitService = GitService()
     private var vaultWatcher: VaultWatcher?
     private var indexedWrites: [String: Data] = [:]
@@ -1084,7 +1085,8 @@ final class VaultStore {
             var recoveryIdentity = preWriteIdentity.flatMap { recoveryCopies.contains($0) ? $0 : nil }
             let result = try destination.map { url in
                 try NoteFile.save(
-                    data, to: url, expected: session.baseline, recoveryIdentity: &recoveryIdentity, exchange: exchangeNote
+                    data, to: url, in: vaultURL, expected: session.baseline, recoveryIdentity: &recoveryIdentity,
+                    exchange: exchangeNote, hook: saveHook
                 )
             } ?? .conflict
             switch result {
@@ -1135,7 +1137,7 @@ final class VaultStore {
         } catch {
             failedSaveDrafts[noteID] = text
             errorBanner = ErrorBanner(
-                summary: "Failed to save note",
+                summary: error is NoteFile.DirectoryChanged ? "The folder changed. Slate kept your draft." : "Failed to save note",
                 details: "WRITE \(fileURL.path)\n\(error.localizedDescription)",
                 retryAction: { [weak self, vaultURL] in
                     guard let self, self.vaultURL == vaultURL,
@@ -1163,9 +1165,16 @@ final class VaultStore {
                 guard path.deletingLastPathComponent.caseInsensitiveCompare(folder) == .orderedSame else { return nil }
                 return path.lastPathComponent.lowercased()
             }
-            let copy = try NoteFile.create(data, at: directory.appendingPathComponent(name), reservedNames: Set(names)) {
+            let (fd, parent) = try NoteFile.openDirectory(directory, in: vaultURL)
+            defer { close(fd) }
+            try saveHook?(.beforeStaging)
+            try NoteFile.checkDirectory(fd, at: parent)
+            let copy = try NoteFile.create(
+                data, at: parent.appendingPathComponent(name), reservedNames: Set(names), directory: fd
+            ) {
                 self.recoveryCopies.insert($0)
             }
+            try NoteFile.checkDirectory(fd, at: parent)
             return folder.isEmpty ? copy.lastPathComponent : "\(folder)/\(copy.lastPathComponent)"
         }
 
@@ -1441,7 +1450,9 @@ final class VaultStore {
                     let update = WikiLinkEdits.apply(edits, to: note.content)
                     let data = Data(update.utf8)
                     var recovery: FileIdentity?
-                    switch try NoteFile.save(data, to: url, expected: bytes, recoveryIdentity: &recovery, exchange: exchangeNote) {
+                    switch try NoteFile.save(
+                        data, to: url, in: vaultURL, expected: bytes, recoveryIdentity: &recovery, exchange: exchangeNote
+                    ) {
                     case .saved: break
                     case .displaced(let copy):
                         reportRecovery("While updating links in \(id), Slate kept the previous version at \(copy.path).")

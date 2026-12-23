@@ -26,6 +26,36 @@ enum NoteFile {
 
     typealias Exchange = (URL, URL, Data) throws -> SaveResult
 
+    enum SaveStep { case beforeStaging, recoveryMoved }
+    typealias SaveHook = (SaveStep) throws -> Void
+    struct DirectoryChanged: LocalizedError {
+        var errorDescription: String? { "Check the note folder's location and retry the save." }
+    }
+
+    // Resolve only the vault alias. Foundation can shorten /private/var back to /var.
+    static func openDirectory(_ parent: URL, in vault: URL) throws -> (Int32, URL) {
+        guard let physical = realpath(vault.path, nil) else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { free(physical) }
+        var location = URL(fileURLWithFileSystemRepresentation: physical, isDirectory: true, relativeTo: nil)
+        let root = location.standardizedFileURL.path
+        if parent != vault && parent.path != root {
+            let prefix = root == "/" ? "/" : root + "/"
+            guard parent.path.hasPrefix(prefix) else { throw FolderMoveError.invalidPath(parent.path) }
+            location.appendPathComponent(String(parent.path.dropFirst(prefix.count)), isDirectory: true)
+        }
+        let fd = open(location.path, O_SEARCH | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
+        if fd < 0 && errno == ELOOP { throw DirectoryChanged() }
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        return (fd, location)
+    }
+
+    static func checkDirectory(_ fd: Int32, at location: URL) throws {
+        var pinned = stat(), current = stat()
+        guard fstat(fd, &pinned) == 0,
+              fstatat(AT_FDCWD, location.path, &current, AT_SYMLINK_NOFOLLOW_ANY) == 0,
+              pinned.st_dev == current.st_dev, pinned.st_ino == current.st_ino else { throw DirectoryChanged() }
+    }
+
     // The leaf can become a symlink between checking its attributes and opening it.
     static func readBytes(_ url: URL) throws -> Data {
         let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
@@ -99,9 +129,16 @@ enum NoteFile {
 
     /// Compare against the bytes the caller edited, never against a refreshed index.
     static func save(
-        _ data: Data, to url: URL, expected: Data, recoveryIdentity: inout FileIdentity?,
-        exchange: Exchange = NoteFile.exchange
+        _ data: Data, to url: URL, in vault: URL, expected: Data, recoveryIdentity: inout FileIdentity?,
+        exchange: Exchange = NoteFile.exchange, hook: SaveHook? = nil
     ) throws -> SaveResult {
+        let directory: Int32, parent: URL
+        do {
+            (directory, parent) = try openDirectory(url.deletingLastPathComponent(), in: vault)
+        } catch let error as POSIXError where error.code == .ENOENT {
+            return .conflict
+        }
+        defer { close(directory) }
         let attributes: [FileAttributeKey: Any]
         let current: Data
         do {
@@ -118,13 +155,16 @@ enum NoteFile {
 
         let staged = url.deletingLastPathComponent().appendingPathComponent(".slate-save-\(UUID().uuidString)")
         let mode = (attributes[.posixPermissions] as? NSNumber)?.uint16Value
-        let stagedIdentity = try writePrivate(data, to: staged, preservingMode: mode)
+        try hook?(.beforeStaging)
+        try checkDirectory(directory, at: parent)
+        let stagedIdentity = try writePrivate(data, to: staged, preservingMode: mode, directory: directory)
         do {
+            try checkDirectory(directory, at: parent)
             let result = try exchange(staged, url, expected)
             if recoveryIdentity != nil { recoveryIdentity = stagedIdentity }
             return result
         } catch {
-            guard unlink(staged.path) == 0 || errno == ENOENT else {
+            guard unlinkat(directory, staged.lastPathComponent, 0) == 0 || errno == ENOENT else {
                 throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
             }
             if (error as? POSIXError)?.code == .ENOENT { return .conflict }
@@ -132,7 +172,7 @@ enum NoteFile {
                 guard let identity = recoveryIdentity, FileIdentity.capture(at: url) == identity else {
                     return .unsupportedSwap
                 }
-                return try updateRecoveryCopy(data, at: url, expected: expected, identity: &recoveryIdentity)
+                return try updateRecoveryCopy(data, at: url, expected: expected, identity: &recoveryIdentity, hook: hook)
             }
             throw error
         }
@@ -141,12 +181,13 @@ enum NoteFile {
     // Only for a copy Slate created. Keep the displaced file until exclusive
     // creation succeeds and we've checked what actually moved out of the way.
     private static func updateRecoveryCopy(
-        _ data: Data, at url: URL, expected: Data, identity: inout FileIdentity?
+        _ data: Data, at url: URL, expected: Data, identity: inout FileIdentity?, hook: SaveHook?
     ) throws -> SaveResult {
         let backup = url.deletingLastPathComponent()
             .appendingPathComponent("Slate recovery \(UUID().uuidString).bak")
         try FileManager.default.moveItem(at: url, to: backup)
         do {
+            try hook?(.recoveryMoved)
             guard FileIdentity.capture(at: backup) == identity else { throw POSIXError(.ESTALE) }
             identity = try writePrivate(data, to: url)
         } catch {
