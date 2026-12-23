@@ -14,6 +14,12 @@ Paste Markdown into the rich editor to insert headings, lists, tasks, tables, `[
 
 Code blocks keep pasted text literal. Inline code keeps a single line of plain text literal. Pressing Enter ends inline code. If VS Code identifies a source language like Python, Slate keeps the code block. In Markdown and plain text modes, Slate formats recognized Markdown. Plain prose keeps normal paste behavior. Table cells accept inline Markdown such as `[[wikilinks]]`, not nested lists. A normal URL paste over selected text links that text. Undo removes a Markdown paste in one step.
 
+## Editing tables
+
+Use **Format > Insert Table** or type `/table` to start a table. In the rich editor, place the cursor in a cell or drag across cells. Open **Table** beside the editor mode switch or choose **Format > Table**. Add a row or column on either side of the selection, delete the selected rows or columns, or align entire columns left, center, or right. **Clear Alignment** restores the Markdown default.
+
+The first row is always the header. You can only add rows below it. Deleting the header promotes the next row. Deleting all rows or columns removes the table, as does **Delete Table**. Tab moves forward and adds a row at the end. Shift-Tab moves back. Undo reverses one table edit at a time.
+
 ## Linking notes
 
 Type `[site](example.com)` to create a link when you type the closing `)`. Slate adds `https://` to bare domains. Or select text and choose **Format > Link…** (`⇧⌘K`), or type `/link`. Use the same shortcut with the cursor in a link to edit it or **Remove** the link but keep the text. For labels with inline code or mixed formatting, you can change or remove the URL but not rename the label. **Escape** cancels.

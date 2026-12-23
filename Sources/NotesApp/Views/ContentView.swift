@@ -1,6 +1,33 @@
 import SwiftUI
 import AppKit
 
+struct TableMenuItems: View {
+    let store: VaultStore
+    let selection: TableSelection
+
+    private func run(_ command: String) {
+        guard store.activeTable == selection else { return }
+        store.editorController.runTableCommand(command, selection: selection)
+    }
+
+    var body: some View {
+        Button("Add Row Above") { run("addRowAbove") }
+            .disabled(selection.includesHeader)
+        Button("Add Row Below") { run("addRowBelow") }
+        Button("Add Column Left") { run("addColumnLeft") }
+        Button("Add Column Right") { run("addColumnRight") }
+        Divider()
+        Button("Align Left") { run("left") }
+        Button("Align Center") { run("center") }
+        Button("Align Right") { run("right") }
+        Button("Clear Alignment") { run("none") }
+        Divider()
+        Button(selection.rows > 1 ? "Delete Rows" : "Delete Row") { run("deleteRow") }
+        Button(selection.columns > 1 ? "Delete Columns" : "Delete Column") { run("deleteColumn") }
+        Button("Delete Table", role: .destructive) { run("deleteTable") }
+    }
+}
+
 struct ContentView: View {
     @Bindable var store: VaultStore
     @Environment(\.colorScheme) private var systemColorScheme
@@ -233,7 +260,15 @@ struct ContentView: View {
     }
 
     private var topHeaderBar: some View {
-        HStack(spacing: 10) {
+        ViewThatFits(in: .horizontal) {
+            headerControls(compact: false)
+            headerControls(compact: true)
+        }
+        .frame(height: 46)
+    }
+
+    private func headerControls(compact: Bool) -> some View {
+        HStack(spacing: compact ? 3 : 10) {
             // Sidebar toggle (⌘0)
             Button {
                 store.showSidebar.toggle()
@@ -264,17 +299,50 @@ struct ContentView: View {
 
             // Breadcrumbs
             if let note = store.selectedNote {
-                breadcrumbBar(for: note)
+                if compact {
+                    ViewThatFits(in: .horizontal) {
+                        breadcrumbBar(for: note)
+                        Text(note.title)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(palette.inkPrimary)
+                            .lineLimit(1)
+                            .help(note.relativePath)
+                    }
+                } else {
+                    breadcrumbBar(for: note)
+                        .frame(idealWidth: 100, alignment: .leading)
+                }
             } else {
                 Text("No note selected")
                     .font(.system(size: 13))
                     .foregroundStyle(palette.inkMuted)
             }
 
-            Spacer(minLength: 12)
+            Spacer(minLength: compact ? 0 : 12)
 
             // WYSIWYG / Raw Markdown toggle (⌥⌘M)
             if store.selectedNote != nil {
+                if let selection = store.activeTable {
+                    Menu {
+                        TableMenuItems(store: store, selection: selection)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "tablecells")
+                            if !compact { Text("Table") }
+                        }
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(palette.accent)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(compact ? .hidden : .visible)
+                    .padding(.horizontal, compact ? 0 : 8)
+                    .frame(width: compact ? 30 : nil, height: 30)
+                    .fixedSize()
+                    .background(palette.accentSoft, in: RoundedRectangle(cornerRadius: Radius.control))
+                    .accessibilityLabel("Table")
+                    .help("Edit table rows, columns, and alignment")
+                }
+
                 HStack(spacing: 2) {
                     ForEach(EditorSurfaceMode.allCases) { mode in
                         let isActive = store.editorSurfaceMode == mode
@@ -283,17 +351,26 @@ struct ContentView: View {
                                 store.toggleEditorSurfaceMode()
                             }
                         } label: {
-                            Text(mode.rawValue)
-                                .font(.system(size: 12, weight: isActive ? .semibold : .regular))
-                                .foregroundStyle(isActive ? palette.inkPrimary : palette.inkMuted)
-                                .padding(.horizontal, 10)
-                                .frame(height: 28)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 6)
-                                        .fill(isActive ? palette.selectionBg : Color.clear)
-                                )
+                            Group {
+                                if compact {
+                                    Image(systemName: mode == .wysiwyg ? "textformat" : "chevron.left.forwardslash.chevron.right")
+                                } else {
+                                    Text(mode.rawValue)
+                                }
+                            }
+                            .font(.system(size: 12, weight: isActive ? .semibold : .regular))
+                            .foregroundStyle(isActive ? palette.inkPrimary : palette.inkMuted)
+                            .padding(.horizontal, compact ? 0 : 10)
+                            .frame(width: compact ? 28 : nil, height: 28)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .fill(isActive ? palette.selectionBg : Color.clear)
+                            )
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(mode.rawValue)
+                        .accessibilityAddTraits(isActive ? .isSelected : [])
+                        .help(mode.rawValue)
                     }
                 }
                 .padding(2)
@@ -310,18 +387,21 @@ struct ContentView: View {
                     HStack(spacing: 5) {
                         Image(systemName: store.selectedNote?.isArchived == true ? "arrow.uturn.backward" : "archivebox")
                             .font(.system(size: 12))
-                        Text(store.selectedNote?.isArchived == true ? "Restore" : "Archive")
-                            .font(.system(size: 12.5, weight: .medium))
+                        if !compact {
+                            Text(store.selectedNote?.isArchived == true ? "Restore" : "Archive")
+                                .font(.system(size: 12.5, weight: .medium))
+                        }
                     }
                     .foregroundStyle(palette.inkSecondary)
-                    .padding(.horizontal, 10)
-                    .frame(height: 30)
+                    .padding(.horizontal, compact ? 0 : 10)
+                    .frame(width: compact ? 30 : nil, height: 30)
                     .background(
                         RoundedRectangle(cornerRadius: Radius.control)
                             .strokeBorder(palette.hairline, lineWidth: 1)
                     )
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(store.selectedNote?.isArchived == true ? "Restore" : "Archive")
                 .help(store.selectedNote?.isArchived == true ? "Restore from _archive/ (⌘⇧A)" : "Move to _archive/ (⌘⇧A)")
 
                 // Delete / Move to Trash button (⌘⇧⌫)
@@ -371,8 +451,7 @@ struct ContentView: View {
             .help("Settings (⌘,)")
             .accessibilityLabel("Settings")
         }
-        .padding(.horizontal, 14)
-        .frame(height: 46)
+        .padding(.horizontal, compact ? 8 : 14)
     }
 
     private func breadcrumbBar(for note: NoteItem) -> some View {

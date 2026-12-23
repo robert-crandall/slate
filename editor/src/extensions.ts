@@ -9,7 +9,8 @@ import Highlight from "@tiptap/extension-highlight";
 import Image from "@tiptap/extension-image";
 import { LabeledLink } from "./labeled-link";
 import Placeholder from "@tiptap/extension-placeholder";
-import { Table, TableRow, TableHeader, TableCell } from "@tiptap/extension-table";
+import { TableRow, TableHeader, TableCell } from "@tiptap/extension-table";
+import { MarkdownTable } from "./table-controls";
 import TaskList from "@tiptap/extension-task-list";
 import TaskItem from "@tiptap/extension-task-item";
 import { FindHighlightExtension } from "./find-bar";
@@ -64,32 +65,6 @@ const ChecklistTaskItem = TaskItem.extend({
       }),
       ...(this.parent?.() ?? []),
     ];
-  },
-});
-
-const AlignedTableHeader = TableHeader.extend({
-  addAttributes() {
-    return {
-      ...this.parent?.(),
-      align: {
-        default: null,
-        parseHTML: (el) => el.style.textAlign || null,
-        renderHTML: (attrs) => (attrs.align ? { style: `text-align: ${attrs.align}` } : {}),
-      },
-    };
-  },
-});
-
-const AlignedTableCell = TableCell.extend({
-  addAttributes() {
-    return {
-      ...this.parent?.(),
-      align: {
-        default: null,
-        parseHTML: (el) => el.style.textAlign || null,
-        renderHTML: (attrs) => (attrs.align ? { style: `text-align: ${attrs.align}` } : {}),
-      },
-    };
   },
 });
 
@@ -539,10 +514,10 @@ export function buildExtensions(callbacks: EditorCallbacks) {
     Highlight,
     TaskList,
     ChecklistTaskItem.configure({ nested: true }),
-    Table.configure({ resizable: false }),
+    MarkdownTable.configure({ resizable: false }),
     TableRow,
-    AlignedTableHeader,
-    AlignedTableCell,
+    TableHeader,
+    TableCell,
     // Markdown images live inside paragraphs, including in pasted documents.
     createVaultImageExtension(callbacks).configure({ inline: true }),
     CalloutNode,

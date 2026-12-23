@@ -386,6 +386,33 @@ function itemMarker(
   return `${span.hints?.bullet ?? "-"} `;
 }
 
+// A table has no child spans. Match its physical rows by cell content: alignment
+// belongs to the delimiter line, and a promoted body row can keep its spelling.
+function spliceTable(edited: Node, orig: Node, fresh: string, source: string, prefix: string): string {
+  if (edited.firstChild!.childCount !== orig.firstChild!.childCount) return fresh;
+  const before = source.split(/(\r\n?|\n)/);
+  const after = fresh.split(/(\r\n?|\n)/);
+  if (before.length !== orig.childCount * 2 + 1 || after.length !== edited.childCount * 2 + 1) return fresh;
+  const keys = (table: Node) => table.children.map(row =>
+    JSON.stringify(row.children.map(cell => cell.content.toJSON())),
+  );
+  const a = keys(orig), b = keys(edited);
+  // The split keeps line endings, and the delimiter follows row zero.
+  const line = (row: number) => row === 0 ? 0 : 2 * (row + 1);
+  for (const op of align(a, b, a.map(() => "row"), b.map(() => "row"))) {
+    if (op.kind !== "keep") continue;
+    if (prefix && (op.a === 0) !== (op.b === 0)) continue;
+    const from = line(op.a), to = line(op.b);
+    after[to] = before[from]!;
+    if (before[from + 1] && after[to + 1]) after[to + 1] = before[from + 1]!;
+  }
+  if (orig.firstChild!.children.every((cell, i) => cell.attrs.align === edited.firstChild!.child(i).attrs.align)) {
+    after[2] = before[2]!;
+    if (before[3] && after[3]) after[3] = before[3]!;
+  }
+  return after.join("");
+}
+
 function spliceContainer(edited: Node, orig: Node, span: Span, ctx: SpliceCtx): string {
   const { source, eol } = ctx;
   const kids = span.children!;
@@ -517,6 +544,9 @@ function spliceContainer(edited: Node, orig: Node, span: Span, ctx: SpliceCtx): 
           span.hints?.check,
         )
       : serializeBlock(p.node, blockCtx);
+    if (ctx.recurse && p.node.type === schema.nodes.table && p.orig !== null && p.hintSpan) {
+      p.text = spliceTable(p.node, orig.child(p.orig), p.text, source.slice(p.hintSpan.from, p.hintSpan.to), childPrefix);
+    }
   }
   const changed = pieces.map(
     (p) => p.orig === null || p.text !== source.slice(kids[p.orig]!.from, kids[p.orig]!.to),

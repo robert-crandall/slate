@@ -117,6 +117,10 @@ function normalizeNode(node: Node, parent: Node | null): Node {
 
 type Piece = { node: Node; marks: readonly Mark[] };
 
+export function escapeTablePipes(source: string): string {
+  return source.replace(/(\\*)\|/g, (pipe) => pipe.length % 2 === 0 ? pipe : "\\" + pipe);
+}
+
 function normalizeTextblock(node: Node, parent: Node | null): Node {
   if (node.type.spec.code) return node.type.create(node.attrs, node.content, node.marks);
   const inTable =
@@ -135,9 +139,7 @@ function normalizeTextblock(node: Node, parent: Node | null): Node {
       if (!text) pieces.pop();
     } else if (inTable && child.type === schema.nodes.rawInline && child.attrs.source.startsWith("![[")) {
       // An embed moved in from outside the table can still have an unescaped size separator.
-      const source = (child.attrs.source as string).replace(/(\\*)\|/g, (pipe) =>
-        pipe.length % 2 === 0 ? pipe : "\\" + pipe,
-      );
+      const source = escapeTablePipes(child.attrs.source);
       pieces.push({ node: child.type.create({ source }, null, child.marks), marks: child.marks });
     } else if (child.type === schema.nodes.hardBreak && inTable) {
       pieces.push({

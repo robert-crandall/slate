@@ -5,7 +5,7 @@
 // containers mix freshly serialised children with verbatim slices of the original source.
 import type { Mark, Node } from "prosemirror-model";
 
-import { asParagraph, normalizeForMarkdown } from "./normalize";
+import { asParagraph, escapeTablePipes, normalizeForMarkdown } from "./normalize";
 import type { Hints } from "./parse";
 import { schema } from "./schema";
 import { wikiSyntax } from "./wiki";
@@ -243,14 +243,15 @@ function table(node: Node, ctx: SerializeCtx): string {
     const cells: string[] = [];
     row.forEach((cell) => {
       const p = cell.firstChild;
-      cells.push(p ? serializeInline(p, cellCtx).replace(/\n/g, " ") : "");
+      // Image labels, destinations and titles can also contain table separators.
+      cells.push(p ? escapeTablePipes(serializeInline(p, cellCtx).replace(/\n/g, " ")) : "");
     });
     lines.push(`| ${cells.join(" | ")} |`);
     if (r === 0) {
       const align: string[] = [];
       row.forEach((cell) => {
         const a = cell.attrs.align as string | null;
-        align.push(a === "left" ? ":--" : a === "center" ? ":-:" : a === "right" ? "--:" : "---");
+        align.push(a === "left" ? ":---" : a === "center" ? ":---:" : a === "right" ? "---:" : "---");
       });
       lines.push(`| ${align.join(" | ")} |`);
     }
@@ -394,7 +395,7 @@ export function serializeInline(node: Node, ctx: SerializeCtx): string {
     const linkMark = marks.find((m) => m.type === schema.marks.link);
     if (linkMark && !stack.includes(linkMark)) {
       const auto = autolink(items, i, linkMark, out);
-      if (auto) {
+      if (auto && !(ctx.inTable && auto.text.includes("|"))) {
         // Marks other than the link still open around it.
         for (const m of marks) {
           if (m !== linkMark && !stack.some((s) => s.eq(m))) {
