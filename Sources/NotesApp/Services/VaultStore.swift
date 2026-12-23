@@ -1318,7 +1318,11 @@ final class VaultStore {
                     path = (path as NSString).deletingLastPathComponent
                 }
             }
-            let moves = Dictionary(uniqueKeysWithValues: previousPaths.map { ($1, $0) })
+            // Unreadable paths can veto an ambiguous lookup, but aren't
+            // destinations the editor can open.
+            let moves = Dictionary(uniqueKeysWithValues: notes.compactMap { note in
+                previousPaths[note.id].map { ($0, note.id) }
+            })
             changes.moves = moves
             let after = unreadable.isEmpty ? index : WikiLinkIndex(notes, unreadable: unreadable)
             if followingSelection, let id = selectedNoteID, let moved = moves[id] {
@@ -1342,8 +1346,15 @@ final class VaultStore {
             for i in notes.indices {
                 let note = notes[i]
                 let id = note.id
-                let receipt = pending.removeValue(forKey: previousPaths[id] ?? id)
-                if undo != nil && receipt == nil { continue }
+                let priorID = previousPaths[id] ?? id
+                let receipt = pending.removeValue(forKey: priorID)
+                if let undo {
+                    if undo.failed.contains(priorID) || undo.untouched[priorID]?.utf8.elementsEqual(note.content.utf8) == true {
+                        continue
+                    }
+                } else {
+                    changes.untouched[id] = note.content
+                }
                 if receipt == nil {
                     guard note.content.contains("[["), titles.contains(where: {
                         note.content.range(of: $0, options: .caseInsensitive) != nil
@@ -1354,6 +1365,7 @@ final class VaultStore {
                     let edits = try changes.plan(note.content, before: before, after: after, undo: receipt)
                     guard !edits.isEmpty else { continue }
                     count = edits.count
+                    changes.failed.insert(id)
                     guard failedSaveDrafts[id] == nil else {
                         changes.skipped += count
                         continue
@@ -1379,7 +1391,11 @@ final class VaultStore {
                         changes.skipped += count
                         continue
                     }
-                    if undo == nil { changes.files[id] = update }
+                    if undo == nil {
+                        changes.failed.remove(id)
+                        changes.untouched.removeValue(forKey: id)
+                        changes.files[id] = update
+                    }
                     notes[i] = note.replacingContent(update.written)
                     if id == selectedNoteID {
                         // An external revision needs the normal reindex reload,
@@ -3176,11 +3192,9 @@ final class VaultStore {
 
                 let root = vaultRoot.standardizedFileURL.resolvingSymlinksInPath()
                 var reverse = [String: String]()
-                for (original, moved) in links.moves {
-                    if let restored = self.mappedRelativePath(for: root.appendingPathComponent(original),
-                                                             via: result.restoredEntries, in: vaultRoot) {
-                        reverse[moved] = FolderMover.movedRelativePath(of: root.appendingPathComponent(restored), vaultRoot: root)
-                    }
+                for entry in result.movedEntries {
+                    let moved = FolderMover.movedRelativePath(of: entry.from, vaultRoot: root)
+                    reverse[moved] = FolderMover.movedRelativePath(of: entry.to, vaultRoot: root)
                 }
                 let undone = self.reindexAfterMove(reverse, undo: links)
                 let resolvedNoteID: String? = reopenNoteID.map { id in

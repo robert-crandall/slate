@@ -99,6 +99,7 @@ struct FolderReverseResult: Sendable, Equatable {
     let renamedConflictCount: Int
     /// Maps each original pre-move path (`from`) to the path where Undo placed it (`to`).
     let restoredEntries: [FolderMoveLedger.Entry]
+    let movedEntries: [FolderMoveLedger.Entry]
 }
 
 enum FolderMover {
@@ -411,7 +412,8 @@ enum FolderMover {
             restoredCount: restoredCount,
             skippedMissingCount: skippedMissingCount,
             renamedConflictCount: renamedConflictCount,
-            restoredEntries: restoredEntries
+            restoredEntries: restoredEntries,
+            movedEntries: reverseLedger.movedEntries
         )
     }
 

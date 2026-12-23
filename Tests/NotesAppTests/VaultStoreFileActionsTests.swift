@@ -2229,6 +2229,44 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(try NoteFile.read(changed), "edit [[A|two]]")
     }
 
+    func testMovedLinksUndoFollowsNewLinksInPreviouslyUntouchedDraft() throws {
+        try writeNote("Old.md")
+        let ref = try writeNote("Ref.md", content: "Draft")
+        let untouched = try writeNote("Unrelated.md", content: "[[New]]")
+        let store = makeStore()
+        store.openWikiLink("Ref")
+        store.editorSurfaceMode = .source
+        store.renameNote(try XCTUnwrap(store.allNotes.first { $0.id == "Old.md" }), to: "New")
+        store.updateEditorText("Draft [[New]]")
+        try XCTUnwrap(store.toast?.undoAction)()
+        XCTAssertEqual(try NoteFile.read(ref), "Draft [[Old]]")
+        XCTAssertEqual(store.editorText, "Draft [[Old]]")
+        XCTAssertEqual(try NoteFile.read(untouched), "[[New]]")
+    }
+
+    func testMovedLinksUndoIncludesNewNotesInRestoredFolder() throws {
+        try writeNote("Work/A.md")
+        let ref = try writeNote("Ref.md", content: "[[Work/A]]")
+        let store = makeStore()
+        store.openWikiLink("Work/A")
+        store.archiveFolder("Work")
+        try writeNote("_archive/Work/B.md")
+        try Data("[[_archive/Work/A.md]] [[_archive/Work/B.md]]".utf8).write(to: ref)
+        try XCTUnwrap(store.toast?.undoAction)()
+        XCTAssertEqual(try NoteFile.read(ref), "[[A]] [[B]]")
+    }
+
+    func testMovedLinksNeverRedirectToAnUnreadableExactPath() throws {
+        try writeNote("Team/Work/Plan.md")
+        let invalid = try writeNote("Work/Plan.md")
+        try Data([0xff]).write(to: invalid)
+        let ref = try writeNote("Ref.md", content: "[[Work/Plan]]")
+        let store = makeStore()
+        store.renameFolder("Work", to: "Projects")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: vaultRoot.appendingPathComponent("Projects/Plan.md").path))
+        XCTAssertEqual(try NoteFile.read(ref), "[[Work/Plan]]")
+    }
+
     func testMovedLinksKeepAmbiguousTargetsWhenAnotherNoteIsUnreadable() throws {
         try writeNote("A/Old.md")
         let ref = try writeNote("Ref.md", content: "[[Old]] [[A/Old]]")

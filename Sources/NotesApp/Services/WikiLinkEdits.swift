@@ -14,6 +14,8 @@ struct WikiLinkEdits {
     }
 
     var files: [String: Receipt] = [:]
+    var untouched: [String: String] = [:]
+    var failed = Set<String>()
     var moves: [String: String] = [:]
     var unchanged: [String: [String: Int]] = [:]
     var skipped = 0
