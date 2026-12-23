@@ -353,22 +353,25 @@ test.each([
   expect(editor.getJSON()).toEqual(createEditor(result.source).editor.getJSON());
 });
 
-test.each(["site", "visit example.com now"])("closing a typed link for %s after pasting a URL", label => {
+test.each([
+  ["site", "https://example.org/docs", ""],
+  ["visit example.com now", "https://example.org/docs", "#info"],
+  ["Guide", "Folder/Guide.md", ""],
+  ["Mail", "mailto:test@example.org", ""],
+])("closing a typed link for %s after pasting %s", (label, url, suffix) => {
   const { editor, original } = createEditor();
   for (const plugin of editor.extensionManager.plugins) {
     if (plugin.spec.appendTransaction && !plugin.props.nodeViews?.codeBlock) editor.registerPlugin(plugin);
   }
   type(editor, `[${label}](`);
-  const url = "https://example.org/docs";
   if (!paste(editor, url)) {
     // ProseMirror's default paste dispatch runs TipTap's paste rules.
     editor.view.dispatch(editor.state.tr.replaceSelectionWith(editor.schema.text(url))
       .setMeta("paste", true).setMeta("uiEvent", "paste"));
   }
-  expect(editor.state.selection.$from.nodeBefore?.marks.find(mark => mark.type.name === "link")?.attrs.href).toBe(url);
-  type(editor, ")!");
+  type(editor, suffix + ")!");
   const saved = save({ original, doc: editor.getJSON() });
-  expect(saved.source.trimEnd()).toBe(`[${label}](https://example.org/docs)!`);
+  expect(saved.source.trimEnd()).toBe(`[${label}](${url}${suffix})!`);
   expect(createEditor(saved.source).editor.getJSON()).toEqual(editor.getJSON());
 });
 
@@ -432,6 +435,15 @@ test("a labeled link stays literal inside inline code", () => {
   const { editor, original } = createEditor();
   type(editor, "`[site](https://example.com)`");
   expect(save({ original, doc: editor.getJSON() }).source).toBe("`[site](https://example.com)`\n");
+});
+
+test("Select All can link a single paragraph to a note with spaces", () => {
+  const { editor, original } = createEditor("Guide");
+  editor.commands.selectAll();
+  const target = linkTarget(editor.state)!;
+  expect(target.text).toBe("Guide");
+  editor.view.dispatch(changeLink(editor.state, target, { text: target.text, url: "My Notes/Guide.md#start" })!);
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe("[Guide](My%20Notes/Guide.md#start)");
 });
 
 test("creating, editing and removing a link preserve formatting and undo independently", () => {

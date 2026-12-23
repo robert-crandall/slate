@@ -1,4 +1,4 @@
-import { findParentNodeClosestToPos, InputRule, type Range } from "@tiptap/core";
+import { InputRule, type Range } from "@tiptap/core";
 import { closeHistory } from "@tiptap/pm/history";
 import type { Node, ResolvedPos } from "@tiptap/pm/model";
 import type { EditorState, Transaction } from "@tiptap/pm/state";
@@ -31,8 +31,12 @@ export function literalLinkPrefix(prefix: string) {
 // Tables flatten nested blocks to text and escape only the wiki alias separator.
 export function canStoreLink(start: ResolvedPos, alias?: string | null) {
   const { tableCell, tableHeader } = start.doc.type.schema.nodes;
-  const cell = findParentNodeClosestToPos(start, node => node.type === tableCell || node.type === tableHeader);
-  return !cell || (cell.depth === start.depth - 1 && !alias?.includes("|"));
+  for (let depth = start.depth - 1; depth > 0; depth--) {
+    const type = start.node(depth).type;
+    if ((type === tableCell || type === tableHeader) &&
+        (depth !== start.depth - 1 || alias?.includes("|"))) return false;
+  }
+  return true;
 }
 
 function wikiText(doc: Node, range: Range, alias?: string | null) {

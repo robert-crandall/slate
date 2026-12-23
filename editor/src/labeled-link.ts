@@ -2,22 +2,22 @@ import { getMarkRange, getMarksBetween, InputRule, type Range } from "@tiptap/co
 import Link, { isAllowedUri } from "@tiptap/extension-link";
 import { closeHistory } from "@tiptap/pm/history";
 import { Mark } from "@tiptap/pm/model";
-import { TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state";
+import { AllSelection, TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { canStoreLink, literalLinkPrefix } from "./wiki-link";
 
 const domain = /^(?:[\w-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#]|$)/i;
 
-function destination(value: string, original?: string) {
+export function linkDestination(value: string, original?: string) {
   const url = value.trim();
   if (!url || /[\p{Cc}<>\\|]/u.test(url) || url.startsWith("//")) return null;
   // A saved relative path may contain spaces or look exactly like a domain.
   if (value === original && !/^[^/?#]*:/.test(url)) return isAllowedUri(value) ? value : null;
-  if (value !== original && /\s/.test(url)) return null;
-  if (/^#[^#]/.test(url)) return url;
+  if (/^#[^#]/.test(url)) return url.replaceAll(" ", "%20");
   // A note name like Guide.md looks like a domain, but belongs to the vault.
-  if (/^[^:/?#]+\.md(?:[?#]|$)/i.test(url)) return url;
+  if (/^[^:/?#]+\.md(?:[?#]|$)/i.test(url)) return url.replaceAll(" ", "%20");
   const href = domain.test(url) ? "https://" + url : url;
-  if (!/^[^/?#]*:/.test(href) && /^[^?#]+\.md(?:[?#]|$)/i.test(href)) return href;
+  if (!/^[^/?#]*:/.test(href) && /^[^?#]+\.md(?:[?#]|$)/i.test(href)) return href.replaceAll(" ", "%20");
+  if (value !== original && /\s/.test(url)) return null;
   if (!/^(?:https?:\/\/|mailto:|tel:).+/i.test(href) || !isAllowedUri(href)) return null;
   return URL.canParse(href) ? href : null;
 }
@@ -49,7 +49,7 @@ export const LabeledLink = Link.extend({
         const { from, to } = range;
         const { doc, tr, schema } = state;
         const start = doc.resolve(from);
-        const href = destination(match[2]);
+        const href = linkDestination(match[2]);
         if (!href || !match[1].trim() || !textNodes(state, range)) return null;
         const prefix = start.parent.content.cut(0, start.parentOffset).content
           .map(node => node.isText && !schema.marks.code.isInSet(node.marks) ? node.text : "\ufffc").join("");
@@ -85,7 +85,9 @@ interface LinkTarget extends Range {
 }
 
 export function linkTarget(state: EditorState, slash?: Range): LinkTarget | null {
-  const { selection, doc, schema } = state;
+  const { doc, schema } = state;
+  const selection = state.selection instanceof AllSelection && doc.childCount === 1 && doc.firstChild?.isTextblock
+    ? TextSelection.create(doc, 1, doc.content.size - 1) : state.selection;
   if (!(selection instanceof TextSelection)) return null;
   const link = schema.marks.link;
   const existing = !slash && getMarkRange(selection.$from, link);
@@ -110,7 +112,7 @@ export function changeLink(state: EditorState, target: LinkTarget, change: { tex
   const { from, to, marks } = target;
   const { tr, schema } = state;
   if (!change) return target.link ? finish(tr.removeMark(from, to, target.link), to) : null;
-  const href = destination(change.url, target.link?.attrs.href);
+  const href = linkDestination(change.url, target.link?.attrs.href);
   if (!href || !change.text.trim()) return null;
   const end = from + change.text.length;
   if (target.text !== change.text) {

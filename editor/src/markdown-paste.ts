@@ -7,6 +7,7 @@ import { importDoc, normalizeForMarkdown } from "../vendor/lydie-markdown/src/no
 import { parseFragment, type ParseResult } from "../vendor/lydie-markdown/src/parse";
 import { serializeInline } from "../vendor/lydie-markdown/src/serialize";
 import { wikiSyntax } from "../vendor/lydie-markdown/src/wiki";
+import { linkDestination } from "./labeled-link";
 
 function htmlKind(html: string) {
   if (!html) return null;
@@ -156,6 +157,10 @@ export const MarkdownPaste = Extension.create({
             tr.insertText(text);
           } else if (literal.has(slice) || $from.parent.type.spec.code || html === "inlineCode") {
             tr.replaceSelection(slice);
+          } else if (!html && selection.empty && $from.nodeBefore?.text?.endsWith("](") &&
+                     !/\s/.test(text) && linkDestination(text)) {
+            // Keep a pasted destination editable until the closing parenthesis.
+            tr.insertText(text);
           } else {
             if (html === "rich") return false;
             if (isVSCodeSource(data.getData("vscode-editor-data"))) return false;
