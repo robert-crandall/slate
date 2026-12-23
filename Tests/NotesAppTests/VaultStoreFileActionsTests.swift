@@ -1135,6 +1135,124 @@ final class VaultStoreFileActionsTests: XCTestCase {
         try await check([11, 11])
     }
 
+    func testFindAndReplaceInBundledEditor() async throws {
+        let note = try writeNote("Draft.md", content: "the **quick** fox\n\nquick fox\n")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let bridge = store.editorController
+        let web = try await bundledEditor(for: store)
+        defer { bridge.detach(webView: web) }
+        web.setFrameSize(NSSize(width: 360, height: 500))
+        let result = try await web.callAsyncJavaScript("""
+            const bar = document.querySelector('.find-bar');
+            const find = bar.querySelector('.find-input');
+            const replacement = bar.querySelector('.replace-input');
+            const count = bar.querySelector('.find-count');
+            const editor = document.querySelector('.ProseMirror');
+            const key = (target, key, options = {}) => target.dispatchEvent(
+              new KeyboardEvent('keydown', {key, bubbles: true, cancelable: true, ...options}));
+            editor.focus();
+            const text = editor.lastElementChild.firstChild;
+            const changed = new Promise(resolve => document.addEventListener('selectionchange', resolve, {once: true}));
+            getSelection().setBaseAndExtent(text, 0, text, 5);
+            await changed;
+            key(editor, 'f', {metaKey: true});
+            if (bar.hidden || replacement.offsetWidth) return 'not collapsed';
+            if (find.value !== 'quick' || count.textContent !== '2 / 2') return 'selection';
+            find.value = 'quick fox';
+            find.dispatchEvent(new Event('input'));
+            const active = () => [...editor.querySelectorAll('.find-match-active')].map(n => n.textContent).join('');
+            if (active() !== 'quick fox' || count.textContent !== '1 / 2') return editor.innerHTML;
+            key(find, 'Enter', {shiftKey: true});
+            if (count.textContent !== '2 / 2') return 'previous';
+            key(find, 'f', {metaKey: true, altKey: true});
+            if (!replacement.offsetWidth || find.value !== 'quick fox' || count.textContent !== '2 / 2')
+              return 'lost query or match';
+            bar.querySelector('[name=toggle]').click();
+            key(find, 'Enter');
+            bar.querySelector('[name=toggle]').click();
+            if (!replacement.offsetWidth || bar.getBoundingClientRect().left < 0 || bar.scrollWidth > bar.clientWidth)
+              return 'overflow';
+            replacement.value = 'quick fox quick fox';
+            key(replacement, 'Enter');
+            if (count.textContent !== '3 / 3' || !editor.lastElementChild.querySelector('.find-match-active'))
+              return 'did not skip replacement';
+            replacement.value = 'hare';
+            key(replacement, 'Enter');
+            if (count.textContent !== '1 / 2' || active() !== 'quick fox') return 'did not wrap';
+            replacement.value = 'quick fox!';
+            bar.querySelector('[name=replace-all]').click();
+            if (bar.querySelector('[role=status]').textContent !== 'Replaced 2 matches' ||
+                editor.querySelector('strong').textContent !== 'quick fox! quick fox!') return bar.innerText;
+            if (document.activeElement !== editor) return 'undo focus';
+            key(editor, 'z', {metaKey: true});
+            if (editor.querySelector('strong').textContent !== 'quick fox quick fox') return 'undo all';
+            key(editor, 'z', {metaKey: true});
+            if (count.textContent !== '1 / 3') return 'stale after undo';
+            key(document.activeElement, 'Escape');
+            if (!bar.hidden || editor.querySelector('.find-match')) return 'close';
+            return editor.lastElementChild.textContent;
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(result as? String, "quick fox")
+        let flushed = await withCheckedContinuation { continuation in
+            bridge.flushSave { continuation.resume(returning: $0) }
+        }
+        XCTAssertTrue(flushed)
+        XCTAssertEqual(try NoteFile.read(note), "the **quick fox quick fox**\n\nquick fox\n")
+    }
+
+    func testReplaceTracksReadOnlyAndDocumentChanges() async throws {
+        try writeNote("Draft.md", content: "fox")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let bridge = store.editorController
+        let web = try await bundledEditor(for: store)
+        defer { bridge.detach(webView: web) }
+        bridge.openFind(withReplace: true)
+        let result = try await web.callAsyncJavaScript("""
+            const bar = document.querySelector('.find-bar');
+            const find = bar.querySelector('.find-input');
+            const replacement = bar.querySelector('.replace-input');
+            const replace = bar.querySelector('[name=replace]');
+            const all = bar.querySelector('[name=replace-all]');
+            const count = bar.querySelector('.find-count');
+            const editor = document.querySelector('.ProseMirror');
+            if (!replacement.offsetWidth || !all.disabled) return 'initial controls';
+            find.value = 'fox';
+            find.dispatchEvent(new Event('input'));
+            bar.querySelector('[name=close]').click();
+            notesBridge.openFind(true);
+            if (count.textContent !== '1 / 1' || !editor.querySelector('.find-match-active')) return 'reopen';
+            replacement.value = 'oops';
+            const locked = () => {
+              replacement.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+              all.click();
+              return all.disabled && replace.disabled && replacement.disabled && !editor.textContent.includes('oops');
+            };
+            notesBridge.setReadOnly(true);
+            if (!locked() || count.textContent !== '1 / 1') return 'read only';
+            notesBridge.setReadOnly(false);
+            if (all.disabled || replacement.disabled) return 'still locked';
+            const next = {markdown: 'fox fox', path: 'Other.md', generation: 999, readOnly: true};
+            notesBridge.loadDocument(next);
+            if (!locked() || count.textContent !== '1 / 2') return 'switch';
+            notesBridge.loadDocument({...next, readOnly: false});
+            if (replace.disabled || replacement.disabled) return 'same-generation unlock';
+            notesBridge.applyLinkEdits({...next, markdown: '[[fox]] **fox**'});
+            if (count.textContent !== '1 / 1' || !editor.querySelector('strong .find-match-active')) return 'link reload';
+            replacement.value = '';
+            replace.click();
+            if (!all.disabled || count.textContent !== '0 / 0' || editor.querySelector('strong')) return 'delete';
+            if (editor.querySelector('.wiki-link')?.getAttribute('data-wiki-link') !== 'fox') return 'changed wiki link';
+            notesBridge.loadDocument({...next, generation: 1000, readOnly: false, markdown: 'fox  \\nbar'});
+            all.click();
+            if (!editor.querySelector('br') || bar.querySelector('[role=status]').textContent !== 'Replaced 1 match')
+              return 'lost hard break';
+            return editor.textContent;
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(result as? String, "bar")
+    }
+
     func testLabeledLinksInBundledEditor() async throws {
         let note = try writeNote("Draft.md", content: "Guide\n")
         let store = makeStore()

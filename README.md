@@ -8,6 +8,12 @@ A fast, native macOS SwiftUI + AppKit Markdown notes app for a Git-backed plain-
 - **WYSIWYG + `/` editor (`WKWebView` + TipTap 3 + vendored MIT `@lydie/markdown`):** Bundled locally via Vite into app resources (zero network calls at runtime). Uses `@lydie/markdown`'s splice-preserving serializer so untouched Markdown lines stay byte-for-byte identical in Git diffs and no YAML frontmatter is ever injected. Includes `/` slash commands, in-editor Find (`⌘F`), code-block language headers with 1-click Copy, interactive checklists, Markdown callout alerts, tables, clickable `[[wikilinks]]`, and raw Markdown toggle (`⌥⌘M`).
 - **Themes:** Shared semantic tokens synced across SwiftUI and the editor (Quiet Studio Light / Ocean Dark, Structured Workbench, and Soft Wells).
 
+## Finding and replacing text
+
+In the rich editor, press `⌘F` to find text. Return moves to the next match, Shift-Return moves back, and Escape closes Find. Searches ignore case and surrounding spaces. A phrase like `quick fox` matches `**quick** fox`, even across formatting and link labels. Matches stop at block boundaries, hard breaks, images, embeds, and wiki links.
+
+Expand **Replace** or choose **Note > Find and Replace…** (`⌥⌘F`). Return in the replacement field replaces the current match and advances, wrapping at the end. Replacement text is literal and keeps the first matched character's formatting and link. Leave it blank to delete matches. **Replace All** changes the original matches once and undoes in one step. Read-only notes support Find only.
+
 ## Pasting Markdown
 
 Paste Markdown into the rich editor to insert headings, lists, tasks, tables, `[[wikilinks]]`, and `![[image.png|300]]` previews. Slate prefers formatted HTML with headings, lists, tables, or links, but reads Markdown from syntax-colored text. Pasted frontmatter stays in the note body.

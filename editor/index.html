@@ -9,6 +9,22 @@
     <div id="app">
       <div id="editor-surface"></div>
     </div>
+    <div class="find-bar" role="search" hidden>
+      <div class="find-row">
+        <button name="toggle" aria-controls="replace-row" aria-expanded="false" title="Find and Replace (⌥⌘F)">Replace</button>
+        <input class="find-input" placeholder="Find in note…" aria-label="Find in note" />
+        <span class="find-count" aria-live="polite"></span>
+        <button name="previous" title="Previous match (Shift+Enter)" aria-label="Previous match">↑</button>
+        <button name="next" title="Next match (Enter)" aria-label="Next match">↓</button>
+        <button name="close" title="Close (Esc)" aria-label="Close">×</button>
+      </div>
+      <div class="find-row" id="replace-row" hidden>
+        <input class="replace-input" placeholder="Replace with…" aria-label="Replace with" />
+        <button name="replace" title="Replace and find next (Enter)">Replace</button>
+        <button name="replace-all">Replace All</button>
+      </div>
+      <div role="status"></div>
+    </div>
     <template id="link-editor">
       <dialog class="link-editor" aria-label="Link">
         <form autocomplete="off">
