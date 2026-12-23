@@ -489,6 +489,30 @@ final class VaultStoreFileActionsTests: XCTestCase {
                                              "**literal**", "## **literal**", "  first|second  ", "  first", "https://example.org"])
     }
 
+    func testCopyingPartOfACellDoesNotIncludeOtherCells() async throws {
+        try writeNote("Draft.md", content: "A|B\n---|---\nhello there|unselected\n")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        let result = try await web.callAsyncJavaScript("""
+            const editor = document.querySelector('.ProseMirror');
+            editor.focus();
+            const text = editor.querySelector('td p').firstChild;
+            const changed = new Promise(resolve => document.addEventListener('selectionchange', resolve, {once: true}));
+            getSelection().setBaseAndExtent(text, 0, text, 5);
+            await changed;
+            const clipboardData = new DataTransfer();
+            editor.dispatchEvent(new ClipboardEvent('copy', {clipboardData, bubbles: true, cancelable: true}));
+            return [clipboardData.getData('text/plain'), clipboardData.getData('text/html')];
+            """, arguments: [:], in: nil, contentWorld: .page)
+        let copied = try XCTUnwrap(result as? [String])
+        XCTAssertEqual(copied.first, "hello")
+        let html = try XCTUnwrap(copied.last)
+        XCTAssertTrue(html.contains("hello"))
+        XCTAssertFalse(html.contains("unselected"))
+    }
+
     func testPastedTableSpansSaveAsEditableMarkdownColumns() async throws {
         let note = try writeNote("Draft.md", content: "replace\n")
         let store = makeStore()

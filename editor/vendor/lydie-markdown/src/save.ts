@@ -5,7 +5,7 @@ import type { Node } from "prosemirror-model";
 import { align } from "./align";
 import { deepEqual, editYaml, serializeFrontmatter, splitFrontmatter } from "./frontmatter";
 import type { Properties } from "./frontmatter";
-import { fingerprint, importDoc, normalizeForMarkdown, rowSpellings } from "./normalize";
+import { fingerprint, importDoc, normalizeForMarkdown, rowIds } from "./normalize";
 import type { DocInput } from "./normalize";
 import { detectEol, parse, parseFragment, rememberParse } from "./parse";
 import type { Fallback, ParseResult, Span } from "./parse";
@@ -68,12 +68,26 @@ export function saveVerifiedInFull(input: SaveInput): SaveResult {
   return saveWith(input, false);
 }
 
+// The live editor keeps its row IDs across saves, including when a rewritten row
+// now looks identical to another one. Keep that identity out of the shared parse cache.
+type RowSources = Map<string, Map<string, string>>;
+const savedTables = new WeakMap<ParseResult, { doc: Node; rows: RowSources }>();
+
 function saveWith(input: SaveInput, regions: boolean): SaveResult {
   const original = typeof input.original === "string" ? parse(input.original) : input.original;
   const edited = normalized(importDoc(input.doc));
-  const origDoc = normalized(original.doc);
+  const previous = savedTables.get(original);
+  const origDoc = previous?.doc ?? normalized(original.doc);
   const head = frontmatterText(original, input.properties);
   const expectedProps = input.properties === undefined ? original.properties : input.properties;
+
+  function verified(result: ParseResult, rows: RowSources): SaveResult {
+    if (rows.size || edited.children.some(node => node.type === schema.nodes.table)) {
+      result = { ...result };
+      savedTables.set(result, { doc: edited, rows });
+    }
+    return { source: result.source, verified: true, parse: result };
+  }
 
   const attempts: Options[] = [
     { recurse: true, aggressive: false, blankGaps: false },
@@ -84,14 +98,15 @@ function saveWith(input: SaveInput, regions: boolean): SaveResult {
   let first: ParseResult | null = null;
   for (const options of attempts) {
     const layout: Layout = { pieces: [], seams: [] };
-    const source = head + body(original, origDoc, edited, options, layout);
+    const rows = new Map(previous?.rows);
+    const source = head + body(original, origDoc, edited, options, layout, rows);
     if (source === original.source) return { source, verified: true, parse: original };
     const quick = regions
       ? verifyRegions(original, source, head.length, layout, edited, expectedProps)
       : null;
     if (quick) {
       rememberParse(quick);
-      return { source, verified: true, parse: quick };
+      return verified(quick, rows);
     }
     let reparsed = parse(source);
     // A reused opening rule can become a YAML fence when an edit adds a closing fence.
@@ -100,7 +115,7 @@ function saveWith(input: SaveInput, regions: boolean): SaveResult {
     }
     first ??= reparsed;
     if (verify(reparsed, edited, expectedProps))
-      return { source: reparsed.source, verified: true, parse: reparsed };
+      return verified(reparsed, rows);
   }
   return { source: first!.source, verified: false, parse: first! };
 }
@@ -302,6 +317,7 @@ function body(
   edited: Node,
   options: Options,
   layout: Layout,
+  rows: RowSources,
 ): string {
   const { source, body: span, eol } = original;
   if (!span.children) {
@@ -314,12 +330,14 @@ function body(
     prefix: "",
     fileStart: span.from === 0,
     layout,
+    rows,
     ...options,
   });
 }
 
 type SpliceCtx = Options & {
   source: string;
+  rows: RowSources;
   eol: string;
   prefix: string;
   fileStart?: boolean;
@@ -388,7 +406,7 @@ function itemMarker(
   return `${span.hints?.bullet ?? "-"} `;
 }
 
-// Use spelling only to break alignment ties. Copy from the current source, never the editor hint.
+// Use row IDs only to break alignment ties. Copy from the current source, never the editor hint.
 function distinguishTableDuplicates(orig: Node, edited: Node, a: string[], b: string[]) {
   const sides = [[orig, a], [edited, b]] as const;
   const duplicates = new Set<string>();
@@ -406,13 +424,13 @@ function distinguishTableDuplicates(orig: Node, edited: Node, a: string[], b: st
     parent.forEach((node, _, i) => {
       if (!duplicates.has(keys[i]!)) return;
       keys[i] += node.type === schema.nodes.table
-        ? JSON.stringify(node.children.map(row => rowSpellings.get(row)))
-        : rowSpellings.get(node) ?? "";
+        ? JSON.stringify(node.children.map(row => rowIds.get(row)))
+        : rowIds.get(node) ?? "";
     });
   }
 }
 
-function spliceTable(edited: Node, orig: Node, span: Span, source: string, ctx: SerializeCtx): string {
+function spliceTable(edited: Node, orig: Node, span: Span, ctx: SerializeCtx, { source, rows }: SpliceCtx): string {
   if (edited.firstChild!.childCount !== orig.firstChild!.childCount) {
     // Column edits move cells. Table-wide emphasis hints may not be valid in every cell.
     const cells = new Map<Node, string>();
@@ -421,10 +439,18 @@ function spliceTable(edited: Node, orig: Node, span: Span, source: string, ctx: 
       const spans = span.children?.[r]?.children;
       if (!spans) return;
       const a = keys(orig.child(r)), b = keys(row);
+      const text = (i: number) => source.slice(spans[i]!.from, spans[i]!.to);
+      // Undo can bring back a cell that disappeared from the last autosave. Keep
+      // one source snapshot per row and only reuse text for equal paragraphs.
+      const id = rowIds.get(row);
+      if (a.length > b.length && id !== undefined && id === rowIds.get(orig.child(r)) && !rows.has(id)) {
+        rows.set(id, new Map(a.map((key, i) => [key, text(i)])));
+      }
+      const initial = id === undefined ? undefined : rows.get(id);
       for (const op of align(a, b, a.map(() => "cell"), b.map(() => "cell"))) {
-        if (op.kind !== "keep") continue;
-        const { from, to } = spans[op.a]!;
-        cells.set(row.child(op.b), source.slice(from, to));
+        if (op.kind === "delete") continue;
+        const value = op.kind === "keep" ? text(op.a) : initial?.get(b[op.b]!);
+        if (value !== undefined) cells.set(row.child(op.b), value);
       }
     });
     return serializeTable(edited, ctx, cells);
@@ -583,7 +609,7 @@ function spliceContainer(edited: Node, orig: Node, span: Span, ctx: SpliceCtx): 
       atFileStart: ctx.fileStart && i === 0 && pre === "",
     };
     if (ctx.recurse && p.node.type === schema.nodes.table && p.orig !== null && p.hintSpan) {
-      p.text = spliceTable(p.node, orig.child(p.orig), p.hintSpan, source, blockCtx);
+      p.text = spliceTable(p.node, orig.child(p.orig), p.hintSpan, blockCtx, ctx);
       continue;
     }
     p.text = isListContainer

@@ -91,6 +91,31 @@ test.each([
   expect(markdown()).toBe(`| ${header} |  | B |\n| --- | --- | --- |\n| ${cell} |  | y |\n`);
 });
 
+test.each([
+  ["*x*|B\n---|---\n**Status:**_open_|a&#64;example.org\n", 2, "a@example.org"],
+  ["_x_|B\n---|---\n*see*https://example.com|y\n[https://example.com]|z\n", 0, "[https://example.com]"],
+  ["_x_|B\n---|---\n*see*https://example.com|y\nz|[https://example.com]\\|\n", 2, "[https://example.com]|"],
+] as const)("adding a column retains GFM autolinks in %s", (source, column, text) => {
+  const { editor, markdown } = fixture(source);
+  runTableCommand(editor, "addColumnRight");
+  const table = parse(markdown()).doc.firstChild!;
+  expect(table.firstChild!.childCount).toBe(3);
+  expect(table.lastChild!.child(column).textContent).toBe(text);
+});
+
+test("undoing a column deletion after autosave restores adjacent bold and italic text", () => {
+  const original = "A|B\n---|---\n**Status:**_open_|y\n";
+  const { editor } = fixture(original);
+  runTableCommand(editor, "deleteColumn");
+  const autosave = save({ original, doc: editor.getJSON() });
+  expect(autosave.verified).toBe(true);
+  expect(autosave.source).not.toContain("Status");
+  expect(editor.commands.undo()).toBe(true);
+  const restored = save({ original: autosave.parse, doc: editor.getJSON() });
+  expect(restored.verified).toBe(true);
+  expect(restored.source).toContain("**Status:**_open_");
+});
+
 test("promoting a short row fills the header without rewriting the next row", () => {
   const { editor, markdown } = fixture("A|B\n---|---\n| x |\ny|z\n");
   runTableCommand(editor, "deleteRow");
@@ -120,19 +145,22 @@ test("deleting the first of two equivalent tables preserves the second table's s
   expect(markdown()).toBe(padded);
 });
 
-test("deleting the first table after an alignment autosave keeps the second header spelling", () => {
-  const source = "*A*|B\n---|---\nx|y\n\n_A_|B\n:---|---\nx|y\n";
-  const { editor, select } = fixture(source);
+test.each([
+  ["none", "*A*|B\n---|---\nx|y\n\n_A_|B\n:---|---\nx|y\n", "_A_|B\n"],
+  ["deleteColumn", "*A*|B\n---|---\n\n_A_|B|C\n---|---|---\n", "_A_"],
+])("deleting the first table after autosaving %s keeps the survivor verbatim", (command, original, header) => {
+  const { editor, select } = fixture(original);
   select(4);
-  runTableCommand(editor, "none");
-  const autosave = save({ original: source, doc: editor.getJSON() });
+  runTableCommand(editor, command);
+  const autosave = save({ original, doc: editor.getJSON() });
   expect(autosave.verified).toBe(true);
+  const survivor = autosave.source.split("\n\n")[1]!;
+  expect(survivor).toContain(header);
   select(0);
   runTableCommand(editor, "deleteTable");
   const result = save({ original: autosave.parse, doc: editor.getJSON() });
   expect(result.verified).toBe(true);
-  expect(result.source).toBe(autosave.source.split("\n\n")[1]!);
-  expect(result.source).toStartWith("_A_|B\n");
+  expect(result.source).toBe(survivor);
 });
 
 test("inserting an equivalent table before the original keeps the original spelling in place", () => {

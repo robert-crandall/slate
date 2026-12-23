@@ -64,8 +64,8 @@ export function asParagraph(node: Node): Node {
 
 const WS_MARKS = new Set(["bold", "italic", "strike", "highlight"]);
 
-// Row spelling can disambiguate identical rows, but isn't part of Markdown equality.
-export const rowSpellings = new WeakMap<Node, string>();
+// Row IDs disambiguate identical rows, but aren't part of Markdown equality.
+export const rowIds = new WeakMap<Node, string>();
 
 // Rewrites a document into the form its Markdown serialisation parses back to: whitespace that
 // Markdown cannot hold (paragraph edges, around line breaks, inside emphasis edges) is removed,
@@ -117,7 +117,7 @@ function normalizeNode(node: Node, parent: Node | null): Node {
     kept.unshift(schema.nodes.paragraph.create());
   if (node.type === schema.nodes.tableRow && node.attrs.markdownRow != null) {
     const row = node.type.create(null, kept);
-    rowSpellings.set(row, node.attrs.markdownRow);
+    rowIds.set(row, node.attrs.markdownRow);
     return row;
   }
   return node.type.create(node.attrs, Fragment.fromArray(kept), node.marks);
