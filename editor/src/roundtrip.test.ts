@@ -85,6 +85,28 @@ describe("vendored @lydie/markdown round-trip guarantees", () => {
     }
   });
 
+  test("preserves a recursive YAML alias across the first and subsequent body edits", () => {
+    const head = "---\nrefs: &r [*r]\n---";
+    let original = parse(head);
+    for (const text of ["Hello", "Hello again"]) {
+      const result = save({ original, doc: parse(text).doc });
+      expect(result.verified).toBe(true);
+      expect(result.source).toBe(head + "\n" + text + "\n");
+      expect(result.parse.doc.textContent).toBe(text);
+      original = result.parse;
+    }
+  });
+
+  test("edits one property without rewriting bare CR lines or comments", () => {
+    const source = "---\r# keep\rtitle: Draft\rid: 001\r---\rBody";
+    const original = parse(source);
+    const properties = { title: "Published", id: 1 };
+    const result = save({ original, doc: original.doc, properties });
+    expect(result.verified).toBe(true);
+    expect(result.source).toBe(source.replace("Draft", "Published"));
+    expect(result.parse.properties).toEqual(properties);
+  });
+
   test("editing a list item that starts with an embed keeps the list intact", () => {
     const source = "1. ![[step1.png|300]]\n\n   Click Save\n";
     const original = parse(source);

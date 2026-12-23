@@ -109,7 +109,6 @@ function saveWith(input: SaveInput, regions: boolean): SaveResult {
   const deleted = new Map(previous?.deleted);
   const head = frontmatterText(original, input.properties);
   const hasFrontmatter = head !== "" && head !== "\uFEFF";
-  const expectedProps = input.properties === undefined ? original.properties : input.properties;
 
   function verified(result: ParseResult): SaveResult {
     if (deleted.size || containsTable(edited)) {
@@ -133,8 +132,9 @@ function saveWith(input: SaveInput, regions: boolean): SaveResult {
     const separator = text && hasFrontmatter && !/[\r\n]$/.test(head) ? original.eol : "";
     const source = head + separator + text;
     if (source === original.source) return { source, verified: true, parse: original };
+    const bodyStart = head.length + separator.length;
     const quick = regions
-      ? verifyRegions(original, source, head.length + separator.length, layout, edited, expectedProps)
+      ? verifyRegions(original, source, bodyStart, layout, edited, input.properties)
       : null;
     if (quick) {
       rememberParse(quick);
@@ -146,7 +146,7 @@ function saveWith(input: SaveInput, regions: boolean): SaveResult {
       reparsed = parse(source.replace("---", "***"));
     }
     first ??= reparsed;
-    if (verify(reparsed, edited, expectedProps)) return verified(reparsed);
+    if (verify(reparsed, bodyStart, edited, input.properties)) return verified(reparsed);
   }
   return { source: first!.source, verified: false, parse: first! };
 }
@@ -155,15 +155,18 @@ function saveWith(input: SaveInput, regions: boolean): SaveResult {
 // next save's original.
 function verify(
   reparsed: ParseResult,
+  bodyStart: number,
   edited: Node,
   properties: Properties | null | undefined,
 ): boolean {
+  if (reparsed.body.from !== bodyStart) return false;
   const doc = normalized(reparsed.doc);
   if (doc.childCount !== edited.childCount) return false;
   for (let i = 0; i < doc.childCount; i++) {
     if (fingerprint(doc.child(i)) !== fingerprint(edited.child(i))) return false;
   }
-  return deepEqual(reparsed.properties ?? {}, properties ?? {});
+  // The unchanged header was copied verbatim. Its YAML aliases can form cycles.
+  return properties === undefined || deepEqual(reparsed.properties ?? {}, properties ?? {});
 }
 
 // The normalised form of a parsed document, kept with it: a parse is the original of every save
@@ -241,7 +244,7 @@ export function verifyRegions(
   const frontmatter = splitFrontmatter(source);
   const start = frontmatter ? frontmatter.to : source.startsWith("\uFEFF") ? 1 : 0;
   if (start !== bodyStart) return null;
-  if (!deepEqual(frontmatter?.properties ?? {}, properties ?? {})) return null;
+  if (properties !== undefined && !deepEqual(frontmatter?.properties ?? {}, properties ?? {})) return null;
 
   // Runs of pieces to parse: the changed ones and both sides of a changed seam, plus a clean
   // neighbour each side (one that is not needed is clean, and so are its seams).

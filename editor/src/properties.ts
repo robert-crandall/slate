@@ -1,15 +1,17 @@
 import { isMap, isScalar, isSeq, parseDocument, type Node } from "yaml";
+import { yamlForParsing } from "../vendor/lydie-markdown/src/frontmatter";
 import type { ParseResult } from "../vendor/lydie-markdown/src/index";
 
 type Property = { key: string; value: string };
 
 export function noteProperties({ source, frontmatter }: ParseResult): Property[] | string {
   if (!frontmatter) return [];
-  const yaml = source.slice(frontmatter.yamlFrom, frontmatter.yamlTo);
-  if (frontmatter.error) return yaml;
+  const raw = source.slice(frontmatter.yamlFrom, frontmatter.yamlTo);
+  if (frontmatter.error) return raw;
+  const yaml = yamlForParsing(raw);
   const { contents } = parseDocument(yaml, { uniqueKeys: false });
   if (!contents) return [];
-  if (!isMap(contents)) return yaml;
+  if (!isMap(contents)) return raw;
 
   // Use source ranges, not JS values: numeric keys can reorder and scalars can lose precision.
   function spelling(node: Node | null) {

@@ -19,6 +19,16 @@ test("shows properties in file order without converting scalars or resolving ali
   ]);
 });
 
+test("shows mappings after comments and across multiple bare CR lines", () => {
+  expect(noteProperties(parse("---\r# keep\rtitle: Draft\r---"))).toEqual([
+    { key: "title", value: "Draft" },
+  ]);
+  expect(noteProperties(parse("---\rtitle: Draft\rid: 001\r---"))).toEqual([
+    { key: "title", value: "Draft" }, { key: "id", value: "001" },
+  ]);
+  expect(noteProperties(parse("---\r# keep\rbad: [\r---"))).toBe("# keep\rbad: [\r");
+});
+
 test("hides absent and empty mappings and falls back to the original YAML for invalid data", () => {
   for (const source of ["body", "---\n---", "---\n# comment\n---", "---\n{}\n---", "---\nunclosed"]) {
     expect(noteProperties(parse(source))).toEqual([]);
