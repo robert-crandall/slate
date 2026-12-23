@@ -180,7 +180,8 @@ enum FolderMover {
     static func validateExistingAncestors(
         of targetURL: URL,
         inside vaultRoot: URL,
-        allowSymlinkLeaf: Bool = false
+        allowSymlinkLeaf: Bool = false,
+        forIndexedNote: Bool = false
     ) throws -> URL {
         let canonicalVault = canonicalVaultRoot(vaultRoot)
         let candidate = canonicalizedCandidate(targetURL, vaultRoot: vaultRoot, canonicalVault: canonicalVault)
@@ -194,7 +195,9 @@ enum FolderMover {
               components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
             throw FolderMoveError.invalidPath(targetURL.path)
         }
-        return try validateRelativeComponents(components, inside: canonicalVault, allowSymlinkLeaf: allowSymlinkLeaf)
+        return try validateRelativeComponents(
+            components, inside: canonicalVault, allowSymlinkLeaf: allowSymlinkLeaf, forIndexedNote: forIndexedNote
+        )
     }
 
     /// Returns a non-colliding URL using `lstat` (so broken symlinks are not overwritten).
@@ -1000,10 +1003,12 @@ enum FolderMover {
     private static func validateRelativeComponents(
         _ components: [String],
         inside vaultRoot: URL,
-        allowSymlinkLeaf: Bool
+        allowSymlinkLeaf: Bool,
+        forIndexedNote: Bool = false
     ) throws -> URL {
         let canonicalVault = canonicalVaultRoot(vaultRoot)
-        if components.first == "_archive" {
+        // An indexed note already has an exact spelling. Moves and creates must still reject ambiguous roots.
+        if !forIndexedNote && components.first == "_archive" {
             try verifyArchiveRootCasing(in: canonicalVault)
         }
         let vaultPrefix = canonicalVault.path.hasSuffix("/") ? canonicalVault.path : canonicalVault.path + "/"

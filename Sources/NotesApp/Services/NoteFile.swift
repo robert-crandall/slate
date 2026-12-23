@@ -1,12 +1,27 @@
 import Darwin
 import Foundation
 
+struct FileIdentity: Hashable, Sendable {
+    let systemNumber: Int
+    let fileNumber: UInt64
+
+    static func capture(at url: URL) -> FileIdentity? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let sys = attrs[.systemNumber] as? Int,
+              let num = attrs[.systemFileNumber] as? UInt64 else {
+            return nil
+        }
+        return FileIdentity(systemNumber: sys, fileNumber: num)
+    }
+}
+
 enum NoteFile {
     enum SaveResult {
         case saved
         case conflict
         case unsupportedSwap
         case displaced(URL)
+        case failedRecovery(URL, Error)
     }
 
     typealias Exchange = (URL, URL, Data) throws -> SaveResult
@@ -29,17 +44,22 @@ enum NoteFile {
         return text
     }
 
-    private static func writePrivate(_ data: Data, to url: URL, preservingMode mode: mode_t? = nil) throws {
+    private static func writePrivate(
+        _ data: Data, to url: URL, preservingMode mode: mode_t? = nil
+    ) throws -> FileIdentity {
         let fd = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        // A new occupant of the path must never inherit this file's recovery status.
+        var created = stat()
         do {
             try file.write(contentsOf: data)
             if let mode, fchmod(fd, mode) != 0 {
                 throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
             }
+            guard fstat(fd, &created) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         } catch {
-            var created = stat(), current = stat()
+            var current = stat()
             if fstat(fd, &created) == 0, lstat(url.path, &current) == 0,
                created.st_dev == current.st_dev, created.st_ino == current.st_ino,
                unlink(url.path) != 0, errno != ENOENT {
@@ -49,16 +69,17 @@ enum NoteFile {
             throw error
         }
         try file.close()
+        return FileIdentity(systemNumber: Int(created.st_dev), fileNumber: created.st_ino)
     }
 
     static func create(
-        _ data: Data, at desired: URL, reservedNames: Set<String> = [], isRecoveryCopy: Bool = false
+        _ data: Data, at desired: URL, reservedNames: Set<String> = [], registerRecovery: ((FileIdentity) -> Void)? = nil
     ) throws -> URL {
         while true {
             let candidate = FolderMover.uniqueURL(for: desired, isDirectory: false, reservedNames: reservedNames)
             do {
-                if isRecoveryCopy {
-                    try writePrivate(data, to: candidate)
+                if let registerRecovery {
+                    registerRecovery(try writePrivate(data, to: candidate))
                 } else {
                     try data.write(to: candidate, options: .withoutOverwriting)
                 }
@@ -73,7 +94,7 @@ enum NoteFile {
 
     /// Compare against the bytes the caller edited, never against a refreshed index.
     static func save(
-        _ data: Data, to url: URL, expected: Data, isRecoveryCopy: Bool = false,
+        _ data: Data, to url: URL, expected: Data, recoveryIdentity: inout FileIdentity?,
         exchange: Exchange = NoteFile.exchange
     ) throws -> SaveResult {
         let attributes: [FileAttributeKey: Any]
@@ -92,17 +113,21 @@ enum NoteFile {
 
         let staged = url.deletingLastPathComponent().appendingPathComponent(".slate-save-\(UUID().uuidString)")
         let mode = (attributes[.posixPermissions] as? NSNumber)?.uint16Value
-        try writePrivate(data, to: staged, preservingMode: mode)
+        let stagedIdentity = try writePrivate(data, to: staged, preservingMode: mode)
         do {
-            return try exchange(staged, url, expected)
+            let result = try exchange(staged, url, expected)
+            if recoveryIdentity != nil { recoveryIdentity = stagedIdentity }
+            return result
         } catch {
             guard unlink(staged.path) == 0 || errno == ENOENT else {
                 throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
             }
             if (error as? POSIXError)?.code == .ENOENT { return .conflict }
             if (error as? POSIXError)?.code == .ENOTSUP {
-                guard isRecoveryCopy else { return .unsupportedSwap }
-                return try updateRecoveryCopy(data, at: url, expected: expected)
+                guard let identity = recoveryIdentity, FileIdentity.capture(at: url) == identity else {
+                    return .unsupportedSwap
+                }
+                return try updateRecoveryCopy(data, at: url, expected: expected, identity: &recoveryIdentity)
             }
             throw error
         }
@@ -110,17 +135,20 @@ enum NoteFile {
 
     // Only for a copy Slate created. Keep the displaced file until exclusive
     // creation succeeds and we've checked what actually moved out of the way.
-    private static func updateRecoveryCopy(_ data: Data, at url: URL, expected: Data) throws -> SaveResult {
+    private static func updateRecoveryCopy(
+        _ data: Data, at url: URL, expected: Data, identity: inout FileIdentity?
+    ) throws -> SaveResult {
         let backup = url.deletingLastPathComponent()
             .appendingPathComponent("Slate recovery \(UUID().uuidString).bak")
         try FileManager.default.moveItem(at: url, to: backup)
         do {
-            try writePrivate(data, to: url)
+            guard FileIdentity.capture(at: backup) == identity else { throw POSIXError(.ESTALE) }
+            identity = try writePrivate(data, to: url)
         } catch {
-            throw NSError(domain: NSCocoaErrorDomain, code: CocoaError.fileWriteUnknown.rawValue, userInfo: [
-                NSLocalizedDescriptionKey: "\(error.localizedDescription) Previous version kept at \(backup.path).",
-                NSUnderlyingErrorKey: error
-            ])
+            guard renamex_np(backup.path, url.path, UInt32(RENAME_EXCL)) == 0 else {
+                return .failedRecovery(backup, error)
+            }
+            throw error
         }
         guard FolderMover.isRegularFile(at: backup),
               (try? readBytes(backup)) == expected,

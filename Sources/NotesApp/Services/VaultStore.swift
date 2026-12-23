@@ -56,6 +56,7 @@ final class VaultStore {
             saveTask?.cancel()
             sessions.removeAll()
             indexedWrites.removeAll()
+            recoveryCopies.removeAll()
             navigationFlush = nil
             allNotes.removeAll()
             failedSaveDrafts.removeAll()
@@ -147,12 +148,12 @@ final class VaultStore {
     private let gitService = GitService()
     private var vaultWatcher: VaultWatcher?
     private var indexedWrites: [String: Data] = [:]
+    private var recoveryCopies: Set<FileIdentity> = []
     private var refreshTask: Task<Void, Never>?
     private struct EditingSession {
         var baseline: Data
         var generation: Int
         var recoveryID: String?
-        var isRecoveryCopy = false
     }
     // Keep the last open of inactive notes for web messages arriving after navigation.
     private var sessions: [String: EditingSession] = [:]
@@ -320,8 +321,8 @@ final class VaultStore {
                 guard let self, self.vaultURL == root, self.refreshTask == nil else { return }
                 // A single batch can contain our swap and another writer's edit to the same path.
                 if let paths, paths.allSatisfy({ path in
-                    guard let written = self.indexedWrites[path] else { return false }
-                    let url = URL(fileURLWithPath: path)
+                    guard let written = self.indexedWrites[path],
+                          let url = try? self.indexedNoteURL(URL(fileURLWithPath: path)) else { return false }
                     return FolderMover.isRegularFile(at: url) && (try? NoteFile.readBytes(url)) == written
                 }) { return }
                 self.refreshTask = Task { [weak self] in
@@ -640,14 +641,25 @@ final class VaultStore {
         if failedSaveDrafts[id] != nil {
             sessions[id]?.generation = editorLoadGeneration
         } else {
-            sessions[id] = EditingSession(
-                baseline: Data(text.utf8), generation: editorLoadGeneration,
-                isRecoveryCopy: sessions[id]?.isRecoveryCopy == true
-            )
+            sessions[id] = EditingSession(baseline: Data(text.utf8), generation: editorLoadGeneration)
         }
         headings = []
         liveWordCount = text.split(whereSeparator: \.isWhitespace).count
         liveLineCount = text.isEmpty ? 0 : text.components(separatedBy: .newlines).count
+    }
+
+    private func indexedNoteURL(_ file: URL) throws -> URL? {
+        do {
+            return try FolderMover.validateExistingAncestors(
+                of: file, inside: vaultURL, allowSymlinkLeaf: true, forIndexedNote: true
+            )
+        } catch FolderMoveError.unsafeSymlinkAncestor, FolderMoveError.typeConflict {
+            return nil
+        }
+    }
+
+    private func eventPath(for url: URL) -> String {
+        (try? url.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath) ?? url.path
     }
 
     private func readIndexedNote(_ id: String) throws -> String {
@@ -655,8 +667,11 @@ final class VaultStore {
         guard file.pathExtension.lowercased() == "md", allNotes.contains(where: { $0.id == id }) else {
             throw FolderMoveError.invalidPath(id)
         }
-        let url = try FolderMover.validateExistingAncestors(of: file, inside: vaultURL)
-        guard FolderMover.isRegularFile(at: url) else { throw FolderMoveError.sourceNotRegularFile(id) }
+        guard let url = try indexedNoteURL(file), FolderMover.isRegularFile(at: url) else {
+            throw FolderMoveError.sourceNotRegularFile(id)
+        }
+        // The editor's direct read can differ from our last write even within one watcher batch.
+        indexedWrites.removeValue(forKey: eventPath(for: url))
         return try NoteFile.read(url)
     }
 
@@ -947,20 +962,26 @@ final class VaultStore {
                 failedSaveDrafts.removeValue(forKey: noteID)
                 return true
             }
-            let url = try FolderMover.validateExistingAncestors(of: fileURL, inside: vaultURL, allowSymlinkLeaf: true)
-            let preWriteIdentity = FileIdentity.capture(at: url)
-            let result = try NoteFile.save(
-                data, to: url, expected: session.baseline, isRecoveryCopy: session.isRecoveryCopy, exchange: exchangeNote
-            )
+            let destination = try indexedNoteURL(fileURL)
+            let preWriteIdentity = destination.flatMap(FileIdentity.capture(at:))
+            var recoveryIdentity = preWriteIdentity.flatMap { recoveryCopies.contains($0) ? $0 : nil }
+            let result = try destination.map { url in
+                try NoteFile.save(
+                    data, to: url, expected: session.baseline, recoveryIdentity: &recoveryIdentity, exchange: exchangeNote
+                )
+            } ?? .conflict
             switch result {
             case .saved:
                 break
             case .displaced(let copy):
                 reportRecovery("While saving \(noteID), Slate kept the previous version beside it as \(copy.lastPathComponent).")
+            case .failedRecovery(let backup, let error):
+                reportRecovery("Slate couldn't restore the previous version of \(noteID). It is at \(backup.path).")
+                throw error
             case .conflict, .unsupportedSwap:
-                let copyID = try createConflictCopy(data, for: noteID, at: url)
+                let copyID = try createConflictCopy(data, for: noteID, at: destination)
                 sessions[noteID]?.recoveryID = copyID
-                sessions[copyID] = EditingSession(baseline: data, generation: session.generation, isRecoveryCopy: true)
+                sessions[copyID] = EditingSession(baseline: data, generation: session.generation)
                 failedSaveDrafts.removeValue(forKey: noteID)
                 if case .unsupportedSwap = result {
                     reportRecovery("This volume doesn't support atomic swaps. Slate left \(noteID) unchanged and saved your edits in \(copyID).")
@@ -972,6 +993,10 @@ final class VaultStore {
                     reindexVault()
                 }
                 return true
+            }
+            if let preWriteIdentity, let recoveryIdentity {
+                recoveryCopies.remove(preWriteIdentity)
+                recoveryCopies.insert(recoveryIdentity)
             }
             sessions[noteID]?.baseline = data
             refreshActiveUndoRenameIdentityIfMatching(fileURL, preWriteIdentity: preWriteIdentity)
@@ -992,8 +1017,7 @@ final class VaultStore {
                     previewSnippet: NoteItem.makePreviewSnippet(content: text, title: old.title)
                 )
                 allNotes[idx] = updated
-                let eventPath = try? url.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath
-                indexedWrites[eventPath ?? url.path] = data
+                indexedWrites[eventPath(for: fileURL)] = data
                 recentNotes = Array(
                     allNotes.filter { !$0.isArchived }
                         .sorted { $0.modifiedAt > $1.modifiedAt }
@@ -1024,8 +1048,8 @@ final class VaultStore {
         }
     }
 
-    private func createConflictCopy(_ data: Data, for noteID: String, at url: URL) throws -> String {
-        let stem = url.deletingPathExtension().lastPathComponent
+    private func createConflictCopy(_ data: Data, for noteID: String, at destination: URL?) throws -> String {
+        let stem = vaultURL.appendingPathComponent(noteID).deletingPathExtension().lastPathComponent
         let name = (stem.utf8.count < 220 ? stem : "Note") + " (Slate conflict).md"
         var reserved = Set(failedSaveDrafts.keys)
         if let selectedNoteID { reserved.insert(selectedNoteID) }
@@ -1036,15 +1060,15 @@ final class VaultStore {
                 guard path.deletingLastPathComponent.caseInsensitiveCompare(folder) == .orderedSame else { return nil }
                 return path.lastPathComponent.lowercased()
             }
-            let copy = try NoteFile.create(
-                data, at: directory.appendingPathComponent(name), reservedNames: Set(names), isRecoveryCopy: true
-            )
+            let copy = try NoteFile.create(data, at: directory.appendingPathComponent(name), reservedNames: Set(names)) {
+                self.recoveryCopies.insert($0)
+            }
             return folder.isEmpty ? copy.lastPathComponent : "\(folder)/\(copy.lastPathComponent)"
         }
 
         let folder = (noteID as NSString).deletingLastPathComponent
-        if !folder.isEmpty {
-            let parent = try FolderMover.validateExistingAncestors(of: url.deletingLastPathComponent(), inside: vaultURL)
+        if !folder.isEmpty, let destination, let validated = try indexedNoteURL(destination) {
+            let parent = validated.deletingLastPathComponent()
             if FolderMover.isRealDirectory(at: parent) {
                 do {
                     return try create(in: parent, folder: folder)
@@ -1519,20 +1543,6 @@ final class VaultStore {
     }
 
     // MARK: - Duplicate Note & Folder (with 1-click Undo)
-
-    private struct FileIdentity: Equatable, Sendable {
-        let systemNumber: Int
-        let fileNumber: UInt64
-
-        static func capture(at url: URL) -> FileIdentity? {
-            guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-                  let sys = attrs[.systemNumber] as? Int,
-                  let num = attrs[.systemFileNumber] as? UInt64 else {
-                return nil
-            }
-            return FileIdentity(systemNumber: sys, fileNumber: num)
-        }
-    }
 
     private struct DuplicateEntryFingerprint: Equatable, Sendable {
         let isDirectory: Bool
