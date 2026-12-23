@@ -45,9 +45,10 @@ enum NoteFile {
     }
 
     private static func writePrivate(
-        _ data: Data, to url: URL, preservingMode mode: mode_t? = nil
+        _ data: Data, to url: URL, preservingMode mode: mode_t? = nil, directory: Int32 = AT_FDCWD
     ) throws -> FileIdentity {
-        let fd = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        let path = directory == AT_FDCWD ? url.path : url.lastPathComponent
+        let fd = openat(directory, path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         // A new occupant of the path must never inherit this file's recovery status.
@@ -60,9 +61,9 @@ enum NoteFile {
             guard fstat(fd, &created) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         } catch {
             var current = stat()
-            if fstat(fd, &created) == 0, lstat(url.path, &current) == 0,
+            if fstat(fd, &created) == 0, fstatat(directory, path, &current, AT_SYMLINK_NOFOLLOW) == 0,
                created.st_dev == current.st_dev, created.st_ino == current.st_ino,
-               unlink(url.path) != 0, errno != ENOENT {
+               unlinkat(directory, path, 0) != 0, errno != ENOENT {
                 throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
             }
             try file.close()
@@ -73,19 +74,23 @@ enum NoteFile {
     }
 
     static func create(
-        _ data: Data, at desired: URL, reservedNames: Set<String> = [], registerRecovery: ((FileIdentity) -> Void)? = nil
+        _ data: Data, at desired: URL, reservedNames: Set<String> = [], directory: Int32 = AT_FDCWD,
+        registerRecovery: ((FileIdentity) -> Void)? = nil
     ) throws -> URL {
+        var reservedNames = reservedNames
         while true {
             let candidate = FolderMover.uniqueURL(for: desired, isDirectory: false, reservedNames: reservedNames)
             do {
-                if let registerRecovery {
-                    registerRecovery(try writePrivate(data, to: candidate))
+                if registerRecovery != nil || directory != AT_FDCWD {
+                    let identity = try writePrivate(data, to: candidate, directory: directory)
+                    registerRecovery?(identity)
                 } else {
                     try data.write(to: candidate, options: .withoutOverwriting)
                 }
                 return candidate
             } catch let error as POSIXError where error.code == .EEXIST {
-                continue
+                // A pinned directory may no longer be reachable at its original path.
+                reservedNames.insert(candidate.lastPathComponent.lowercased())
             } catch let error as CocoaError where error.code == .fileWriteFileExists {
                 continue
             }

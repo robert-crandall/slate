@@ -10,6 +10,7 @@ import { SlashMenuController } from "./slash-menu";
 import type { WikiSuggestion } from "./wiki-link";
 import { FindBarController } from "./find-bar";
 import { closeLinkEditor, openLinkEditor } from "./link-editor";
+import { imageFiles, insertImages, type DropPoint } from "./image-insertion";
 
 declare global {
   interface Window {
@@ -17,6 +18,9 @@ declare global {
       messageHandlers?: {
         notesBridge?: {
           postMessage: (msg: unknown) => void;
+        };
+        saveImages?: {
+          postMessage: (msg: unknown) => Promise<string[] | null>;
         };
       };
     };
@@ -31,6 +35,7 @@ interface HeadingPayload {
 }
 
 interface NotesBridgeAPI {
+  dropImages: (drop: DropPoint & { token: string; path: string; generation: number }) => Promise<void>;
   loadDocument: (payload: { markdown: string; path: string; readOnly: boolean; generation: number }) => void;
   setTheme: (payload: { theme: string; mode: string }) => void;
   setZoom: (zoom: number) => void;
@@ -57,7 +62,7 @@ function countStats(markdown: string): { wordCount: number; lineCount: number } 
 function resolveVaultImageSrc(src: string, currentPath: string): string {
   if (!src) return src;
   if (/^(https?:|data:|notes-vault:)/i.test(src)) return src;
-  const dir = currentPath.includes("/") ? currentPath.slice(0, currentPath.lastIndexOf("/") + 1) : "";
+  const dir = currentPath.split("/").slice(0, -1).map(part => encodeURIComponent(part) + "/").join("");
   const combined = src.startsWith("/") ? src.slice(1) : dir + src;
   return `notes-vault:///${encodeURI(combined)}`;
 }
@@ -67,6 +72,23 @@ let currentGeneration = -1;
 let lastParse: ParseResult | null = null;
 let isLoading = false;
 let saveTimer: number | null = null;
+let imageSession = 0;
+
+async function saveImages(input: File[] | string, point?: DropPoint) {
+  const session = imageSession;
+  const source = { path: currentPath, generation: currentGeneration };
+  try {
+    await insertImages(editor.view, input, point, async payload => {
+      if (imageSession !== session) return null;
+      const handler = window.webkit?.messageHandlers?.saveImages;
+      if (!handler) throw new Error("Image storage is unavailable.");
+      const paths = await handler.postMessage({ ...source, ...payload });
+      return imageSession === session ? paths : null;
+    });
+  } catch (error) {
+    if (imageSession === session) postToSwift({ type: "imageError", ...source, details: String(error) });
+  }
+}
 
 const surface = document.getElementById("editor-surface")!;
 
@@ -103,6 +125,36 @@ const editor = new Editor({
       return handleLink(event);
     },
     handleDOMEvents: {
+      paste(view, event) {
+        const data = event.clipboardData;
+        if (!data?.files.length || !view.editable) return false;
+        const files = imageFiles(data);
+        if (!files.length) return false;
+        const html = document.createElement("template");
+        html.innerHTML = data.getData("text/html");
+        if (html.content.querySelector("[data-pm-slice]")) return false;
+        html.content.querySelectorAll("style,script").forEach(node => node.remove());
+        const text = data.getData("text/plain");
+        const richText = html.content.textContent?.trim();
+        if (text.trim() || richText) {
+          // Keep Word and spreadsheet formatting, not their clipboard image previews.
+          if (!html.content.querySelector("img")) return false;
+          html.content.querySelectorAll("img").forEach(node => node.remove());
+          event.preventDefault();
+          return richText ? view.pasteHTML(html.innerHTML) : view.pasteText(text);
+        }
+        event.preventDefault();
+        void saveImages(files);
+        return true;
+      },
+      drop(view, event) {
+        if (!view.editable || view.dragging || !event.dataTransfer) return false;
+        const files = imageFiles(event.dataTransfer);
+        if (!files.length) return false;
+        event.preventDefault();
+        void saveImages(files, { left: event.clientX, top: event.clientY });
+        return true;
+      },
       click(_view, event) {
         return handleLink(event);
       },
@@ -194,11 +246,16 @@ function linkedHeadingIndex(heading: string, preferSlug: boolean) {
 }
 
 window.notesBridge = {
+  async dropImages(drop) {
+    if (drop.path !== currentPath || drop.generation !== currentGeneration) return;
+    await saveImages(drop.token, drop);
+  },
   refreshImageEmbeds() {
     imageRevision++;
     refreshImageEmbeds();
   },
   loadDocument({ markdown, path, readOnly, generation }) {
+    imageSession++;
     closeLinkEditor();
     // A conflict copy changes the save destination, not the document or its undo stack.
     if (currentGeneration === generation) {
@@ -246,6 +303,7 @@ window.notesBridge = {
   },
 
   setReadOnly(readOnly) {
+    if (readOnly) imageSession++;
     editor.setEditable(!readOnly, false);
     if (readOnly) {
       slashMenu.reset();

@@ -124,6 +124,7 @@ final class VaultAssetSchemeHandler: NSObject, WKURLSchemeHandler {
 final class EditorBridgeController {
     weak var webView: WKWebView?
     var isReady = false
+    private(set) var isReadOnly = true
     private var pendingLoad: (markdown: String, path: String, readOnly: Bool, generation: Int)?
     private var pendingTheme: (style: String, mode: String)?
     private var pendingZoom: Double?
@@ -143,6 +144,7 @@ final class EditorBridgeController {
 
     private func resetBridgeState() {
         isReady = false
+        isReadOnly = true
         pendingLoad = nil
         pendingTheme = nil
         pendingZoom = nil
@@ -153,6 +155,7 @@ final class EditorBridgeController {
     }
 
     func loadDocument(markdown: String, path: String, readOnly: Bool, generation: Int) {
+        isReadOnly = readOnly
         guard isReady, let webView else {
             pendingLoad = (markdown, path, readOnly, generation)
             return
@@ -187,6 +190,8 @@ final class EditorBridgeController {
     }
 
     func setReadOnly(_ readOnly: Bool) {
+        isReadOnly = readOnly
+        pendingLoad?.readOnly = readOnly
         guard isReady, let webView else { return }
         webView.evaluateJavaScript("window.notesBridge?.setReadOnly(\(readOnly ? "true" : "false"))", completionHandler: nil)
     }
@@ -285,6 +290,40 @@ final class EditorBridgeController {
     }
 }
 
+// WebKit's File objects only expose a basename. Only AppKit can identify a Finder
+// drop as an existing vault file, even when an external file has the same name.
+final class ImageDropWebView: WKWebView {
+    weak var coordinator: WebEditorView.Coordinator?
+
+    private func images(_ sender: NSDraggingInfo) -> [URL]? {
+        guard sender.draggingSource == nil,
+              let urls = sender.draggingPasteboard.readObjects(
+                forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]
+              ) as? [URL] else { return nil }
+        let images = urls.filter { VaultImageIndex.mimeTypes[$0.pathExtension.lowercased()] != nil }
+        return images.isEmpty ? nil : images
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        images(sender) == nil ? super.draggingEntered(sender) : .copy
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        images(sender) == nil ? super.draggingUpdated(sender) : .copy
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        images(sender) != nil || super.prepareForDragOperation(sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let urls = images(sender) else { return super.performDragOperation(sender) }
+        var point = convert(sender.draggingLocation, from: nil)
+        if !isFlipped { point.y = bounds.height - point.y }
+        return coordinator?.dropImages(urls, at: point) ?? false
+    }
+}
+
 struct WebEditorView: NSViewRepresentable {
     let store: VaultStore
     let controller: EditorBridgeController
@@ -304,6 +343,7 @@ struct WebEditorView: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.userContentController.add(context.coordinator, name: "notesBridge")
+        config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "saveImages")
 
         let bundleURL = Bundle.main.url(forResource: "EditorBundle", withExtension: nil)
             ?? Bundle.module.url(forResource: "EditorBundle", withExtension: nil)
@@ -315,7 +355,8 @@ struct WebEditorView: NSViewRepresentable {
             forURLScheme: "notes-vault"
         )
 
-        let webView = WKWebView(frame: .zero, configuration: config)
+        let webView = ImageDropWebView(frame: .zero, configuration: config)
+        webView.coordinator = context.coordinator
         webView.setValue(false, forKey: "drawsBackground")
         webView.navigationDelegate = context.coordinator
         controller.attach(webView: webView)
@@ -328,6 +369,7 @@ struct WebEditorView: NSViewRepresentable {
 
     static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
         nsView.configuration.userContentController.removeScriptMessageHandler(forName: "notesBridge")
+        nsView.configuration.userContentController.removeScriptMessageHandler(forName: "saveImages", contentWorld: .page)
         coordinator.controller.detach(webView: nsView)
     }
 
@@ -355,7 +397,7 @@ struct WebEditorView: NSViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+    final class Coordinator: NSObject, WKScriptMessageHandler, WKScriptMessageHandlerWithReply, WKNavigationDelegate {
         let store: VaultStore
         let controller: EditorBridgeController
         var lastNoteID: String?
@@ -364,10 +406,69 @@ struct WebEditorView: NSViewRepresentable {
         var lastColorScheme: ColorScheme?
         var lastZoom: Double = 0
         var lastReadOnly: Bool?
+        private var finderDrops: [String: [URL]] = [:]
 
         init(store: VaultStore, controller: EditorBridgeController) {
             self.store = store
             self.controller = controller
+        }
+
+        func dropImages(_ urls: [URL], at point: CGPoint) -> Bool {
+            guard let web = controller.webView, let note = store.selectedNoteID,
+                  controller.isReady, !controller.isReadOnly, !store.isSwitchingVault else { return false }
+            let token = UUID().uuidString
+            finderDrops[token] = urls
+            let drop: [String: Any] = ["token": token, "left": point.x, "top": point.y,
+                                       "path": note, "generation": store.editorLoadGeneration]
+            Task {
+                defer { finderDrops[token] = nil }
+                do {
+                    _ = try await web.callAsyncJavaScript("return await window.notesBridge.dropImages(drop)",
+                                                          arguments: ["drop": drop], in: nil, contentWorld: .page)
+                } catch {
+                    imageError(error.localizedDescription)
+                }
+            }
+            return true
+        }
+
+        private func imageError(_ details: String) {
+            store.errorBanner = ErrorBanner(summary: "Could not insert images", details: details, retryAction: nil)
+        }
+
+        private func canInsert(_ message: WKScriptMessage, _ body: [String: Any]) -> Bool {
+            message.frameInfo.isMainFrame && message.frameInfo.request.url?.scheme == "notes-editor" &&
+            message.frameInfo.request.url?.host == "app" &&
+            message.webView === controller.webView && controller.isReady && !controller.isReadOnly &&
+            !store.isSwitchingVault && store.editorSurfaceMode == .wysiwyg &&
+            body["path"] as? String == store.selectedNoteID && body["generation"] as? Int == store.editorLoadGeneration
+        }
+
+        func userContentController(
+            _ userContentController: WKUserContentController, didReceive message: WKScriptMessage,
+            replyHandler: @escaping @MainActor (Any?, String?) -> Void
+        ) {
+            guard let body = message.body as? [String: Any], canInsert(message, body),
+                  let note = store.selectedNoteID else { return replyHandler(nil, nil) }
+            let images: [ImageAttachment]
+            if let token = body["token"] as? String, let urls = finderDrops.removeValue(forKey: token) {
+                images = urls.map(ImageAttachment.file)
+            } else if let files = body["files"] as? [[String: String]], !files.isEmpty {
+                images = files.map { .upload(name: $0["name"], base64: $0["base64"] ?? "") }
+            } else {
+                return replyHandler(nil, "No image data received.")
+            }
+            let vault = store.vaultURL
+            Task {
+                guard vault == store.vaultURL, canInsert(message, body) else { return replyHandler(nil, nil) }
+                do {
+                    let links = try await ImageAttachment.save(images, for: note, in: vault)
+                    replyHandler(vault == store.vaultURL && canInsert(message, body) ? links : nil, nil)
+                } catch {
+                    if vault == store.vaultURL, canInsert(message, body) { imageError(error.localizedDescription) }
+                    replyHandler(nil, nil)
+                }
+            }
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -377,6 +478,9 @@ struct WebEditorView: NSViewRepresentable {
             switch type {
             case "ready":
                 controller.markReady(from: message.webView)
+
+            case "imageError":
+                if canInsert(message, body), let details = body["details"] as? String { imageError(details) }
 
             case "flushed":
                 guard let rawID = body["id"] as? String, let id = UUID(uuidString: rawID) else { return }
