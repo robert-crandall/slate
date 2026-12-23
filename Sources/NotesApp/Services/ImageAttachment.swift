@@ -7,10 +7,12 @@ enum ImageAttachment: Sendable {
 
     static func save(_ images: [Self], for note: String, in vault: URL) async throws -> [String] {
         let root = vault.standardizedFileURL.resolvingSymlinksInPath()
-        let noteURL = try FolderMover.validateNotePath(note, in: root)
+        let noteURL = try FolderMover.validateExistingAncestors(
+            of: root.appendingPathComponent(note), inside: root, forIndexedNote: true
+        )
+        guard FolderMover.isRegularFile(at: noteURL) else { throw FolderMoveError.sourceNotRegularFile(note) }
         let noteFolder = noteURL.deletingLastPathComponent()
         let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
-        var destination: (URL, FileHandle)?
         return try images.map { image in
             let name: String
             let data: Data
@@ -34,8 +36,8 @@ enum ImageAttachment: Sendable {
                 data = decoded
             }
             guard !data.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
-            let (folder, handle) = try destination ?? attachmentFolder(root: root, note: note)
-            destination = (folder, handle)
+            // A folder can move while we read the next file. Reopen it from the vault for each write.
+            let (folder, handle) = try attachmentFolder(root: root, note: note)
             let saved = try withExtendedLifetime(handle) {
                 try NoteFile.create(data, at: folder.appendingPathComponent(name), directory: handle.fileDescriptor)
             }
@@ -72,25 +74,32 @@ enum ImageAttachment: Sendable {
         var path = "./"
         if settings >= 0 {
             let file = FileHandle(fileDescriptor: settings, closeOnDealloc: true)
-            if let bytes = try file.readToEnd(),
-               let configured = try? JSONDecoder().decode(Settings.self, from: bytes).attachmentFolderPath,
+            let bytes = try file.readToEnd() ?? Data()
+            if let configured = try JSONDecoder().decode(Settings.self, from: bytes).attachmentFolderPath,
                !configured.isEmpty {
                 path = configured
             }
+        } else if errno != ENOENT {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
-        var parts = path.hasPrefix("./") ? Array(note.split(separator: "/").dropLast()) : []
+        let adjacent = path.hasPrefix("./")
+        let parent = adjacent ? Array(note.split(separator: "/").dropLast()) : []
+        var parts = parent
         if path != "/" {
             guard !path.hasPrefix("/"), !path.contains("\0"), !path.contains("\\") else {
                 throw FolderMoveError.invalidPath(path)
             }
-            parts += path.dropFirst(path.hasPrefix("./") ? 2 : 0).split(separator: "/")
+            parts += path.dropFirst(adjacent ? 2 : 0).split(separator: "/")
         }
-        let folder = try FolderMover.validateNoteDestinationFolder(parts.joined(separator: "/"), in: root)
+        let base = parent.isEmpty ? root : root.appendingPathComponent(parent.joined(separator: "/"))
+        let folder = try FolderMover.validateNoteDestinationFolder(
+            parts.dropFirst(parent.count).joined(separator: "/"), in: base
+        )
         // Pin each parent before creating its child. A symlink swap must not redirect a write.
-        for part in parts {
+        for (index, part) in parts.enumerated() {
             let name = String(part)
-            guard !name.unicodeScalars.contains("/") else { throw FolderMoveError.invalidPath(path) }
-            if mkdirat(directory.fileDescriptor, name, 0o755) != 0, errno != EEXIST {
+            guard name != ".", name != "..", !name.unicodeScalars.contains("/") else { throw FolderMoveError.invalidPath(path) }
+            if index >= parent.count, mkdirat(directory.fileDescriptor, name, 0o755) != 0, errno != EEXIST {
                 throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
             }
             let child = openat(directory.fileDescriptor, name, flags)

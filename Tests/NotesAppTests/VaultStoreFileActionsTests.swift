@@ -604,6 +604,58 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: vaultRoot.path).filter { $0.hasSuffix(".png") }.count, 1)
     }
 
+    func testFlushWaitsForScreenshotInIndexedArchive() async throws {
+        let note = try writeNote("_Archive/Draft.md", content: "")
+        let store = makeStore()
+        store.selectNote(try XCTUnwrap(store.allNotes.first { $0.id == "_Archive/Draft.md" }))
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        _ = try await web.callAsyncJavaScript("""
+            \(Self.imageScript)
+            pasteImage();
+            """, arguments: [:], in: nil, contentWorld: .page)
+        await flush(store.editorController)
+        XCTAssertTrue(try NoteFile.read(note).hasPrefix("![](Pasted%20image%20"), store.errorBanner?.details ?? "")
+    }
+
+    func testClipboardImagePreviewDoesNotReplaceLiteralCode() async throws {
+        let note = try writeNote("Draft.md", content: "```\ncode\n```\n")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        _ = try await web.callAsyncJavaScript("""
+            \(Self.imageScript)
+            await replace('pre code', 'start:');
+            pasteImage('A\\tB\\nC', '<b>A B C</b><img src="about:blank">');
+            """, arguments: [:], in: nil, contentWorld: .page)
+        await flush(store.editorController)
+        XCTAssertEqual(try NoteFile.read(note), "```\nstart:A\tB\nC\n```\n")
+    }
+
+    func testRelativeImagesResolveAgainWhenSwitchingFolders() async throws {
+        let source = "![](100%.svg)\n"
+        for (folder, width) in [("First folder", 2), ("Other folder", 3)] {
+            try writeNote("\(folder)/Draft.md", content: source)
+            try writeNote("\(folder)/100%.svg", content: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"\(width)\" height=\"1\"/>")
+        }
+        let store = makeStore(flushEditor: { $0(true) })
+        store.openWikiLink("First folder/Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        for (folder, width) in [("First folder", 2), ("Other folder", 3)] {
+            store.openWikiLink("\(folder)/Draft")
+            store.editorController.loadDocument(markdown: source, path: try XCTUnwrap(store.selectedNoteID),
+                                                readOnly: false, generation: store.editorLoadGeneration)
+            let actual = try await web.callAsyncJavaScript("""
+                const img = document.querySelector('img.vault-image');
+                await img.decode();
+                return img.naturalWidth;
+                """, arguments: [:], in: nil, contentWorld: .page)
+            XCTAssertEqual(actual as? Int, width)
+        }
+    }
+
     func testDropAtPointerSavesOrderedImagesAsOneEdit() async throws {
         let note = try writeNote("Work/Draft.md", content: "first\n\nlast\n")
         let settings = try writeNote(".obsidian/app.json", content: #"{"attachmentFolderPath":"Media & photos"}"#)
@@ -668,7 +720,11 @@ final class VaultStoreFileActionsTests: XCTestCase {
             """)
         let point = try XCTUnwrap(coordinates as? [Double])
         let coordinator = try XCTUnwrap((web as? ImageDropWebView)?.coordinator)
-        XCTAssertTrue(coordinator.dropImages([inside, outside], at: CGPoint(x: point[0], y: point[1])))
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        XCTAssertTrue(board.writeObjects([inside as NSURL, outside as NSURL]))
+        let urls = try XCTUnwrap(ImageDropWebView.images(from: board))
+        XCTAssertTrue(coordinator.dropImages(urls, at: CGPoint(x: point[0], y: point[1])))
         let result = try await web.callAsyncJavaScript("""
             \(Self.imageScript)
             return await rendered(2);
@@ -700,6 +756,11 @@ final class VaultStoreFileActionsTests: XCTestCase {
             XCTFail("Should reject parent traversal")
         } catch FolderMoveError.invalidPath { }
         try writeNote(".obsidian/app.json", content: "not JSON")
+        do {
+            _ = try await ImageAttachment.save([image], for: "Draft.md", in: vaultRoot)
+            XCTFail("Should not guess a destination when settings cannot be read")
+        } catch is DecodingError { }
+        try writeNote(".obsidian/app.json", content: "{}")
         let link = vaultRoot.appendingPathComponent("test.webp")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: trashRoot.appendingPathComponent("file"))
         let links = try await ImageAttachment.save([image], for: "Draft.md", in: vaultRoot)

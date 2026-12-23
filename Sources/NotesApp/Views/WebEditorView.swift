@@ -295,13 +295,16 @@ final class EditorBridgeController {
 final class ImageDropWebView: WKWebView {
     weak var coordinator: WebEditorView.Coordinator?
 
-    private func images(_ sender: NSDraggingInfo) -> [URL]? {
-        guard sender.draggingSource == nil,
-              let urls = sender.draggingPasteboard.readObjects(
-                forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]
-              ) as? [URL] else { return nil }
+    static func images(from pasteboard: NSPasteboard) -> [URL]? {
+        guard let urls = pasteboard.readObjects(
+            forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL] else { return nil }
         let images = urls.filter { VaultImageIndex.mimeTypes[$0.pathExtension.lowercased()] != nil }
         return images.isEmpty ? nil : images
+    }
+
+    private func images(_ sender: NSDraggingInfo) -> [URL]? {
+        sender.draggingSource == nil ? Self.images(from: sender.draggingPasteboard) : nil
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
@@ -433,6 +436,10 @@ struct WebEditorView: NSViewRepresentable {
         }
 
         private func imageError(_ details: String) {
+            if store.errorBanner?.retryAction != nil {
+                store.showToast("Could not insert images: \(details)")
+                return
+            }
             store.errorBanner = ErrorBanner(summary: "Could not insert images", details: details, retryAction: nil)
         }
 

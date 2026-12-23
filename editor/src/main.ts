@@ -63,7 +63,9 @@ function resolveVaultImageSrc(src: string, currentPath: string): string {
   if (!src) return src;
   if (/^(https?:|data:|notes-vault:)/i.test(src)) return src;
   const dir = currentPath.split("/").slice(0, -1).map(part => encodeURIComponent(part) + "/").join("");
-  const combined = src.startsWith("/") ? src.slice(1) : dir + src;
+  // A literal percent in an existing link must not prevent decoding the note folder.
+  const target = src.replace(/%(?![0-9a-f]{2})/gi, "%25");
+  const combined = target.startsWith("/") ? target.slice(1) : dir + target;
   return `notes-vault:///${encodeURI(combined)}`;
 }
 
@@ -73,21 +75,23 @@ let lastParse: ParseResult | null = null;
 let isLoading = false;
 let saveTimer: number | null = null;
 let imageSession = 0;
+const pendingImages = new Set<Promise<void>>();
+const mountedEmbeds = new Set<() => void>();
 
-async function saveImages(input: File[] | string, point?: DropPoint) {
+function saveImages(input: File[] | string, point?: DropPoint) {
   const session = imageSession;
   const source = { path: currentPath, generation: currentGeneration };
-  try {
-    await insertImages(editor.view, input, point, async payload => {
-      if (imageSession !== session) return null;
-      const handler = window.webkit?.messageHandlers?.saveImages;
-      if (!handler) throw new Error("Image storage is unavailable.");
-      const paths = await handler.postMessage({ ...source, ...payload });
-      return imageSession === session ? paths : null;
-    });
-  } catch (error) {
+  const pending = insertImages(editor.view, input, point, async payload => {
+    if (imageSession !== session) return null;
+    const handler = window.webkit?.messageHandlers?.saveImages;
+    if (!handler) throw new Error("Image storage is unavailable.");
+    const paths = await handler.postMessage({ ...source, ...payload });
+    return imageSession === session ? paths : null;
+  }).catch(error => {
     if (imageSession === session) postToSwift({ type: "imageError", ...source, details: String(error) });
-  }
+  });
+  pendingImages.add(pending);
+  return pending.finally(() => pendingImages.delete(pending));
 }
 
 const surface = document.getElementById("editor-surface")!;
@@ -119,6 +123,7 @@ const editor = new Editor({
       postToSwift({ type: "copyText", text });
     },
     resolveImageSrc: (src) => resolveVaultImageSrc(src, currentPath),
+    mountedEmbeds,
   }),
   editorProps: {
     handleClick(_view, _pos, event) {
@@ -127,7 +132,7 @@ const editor = new Editor({
     handleDOMEvents: {
       paste(view, event) {
         const data = event.clipboardData;
-        if (!data?.files.length || !view.editable) return false;
+        if (!data || !view.editable) return false;
         const files = imageFiles(data);
         if (!files.length) return false;
         const html = document.createElement("template");
@@ -137,6 +142,7 @@ const editor = new Editor({
         const text = data.getData("text/plain");
         const richText = html.content.textContent?.trim();
         if (text.trim() || richText) {
+          if (text && view.state.selection.$from.parent.type.spec.code) return false;
           // Keep Word and spreadsheet formatting, not their clipboard image previews.
           if (!html.content.querySelector("img")) return false;
           html.content.querySelectorAll("img").forEach(node => node.remove());
@@ -200,7 +206,6 @@ function emitSave() {
 }
 
 let imageRevision = 0;
-const mountedEmbeds = new Set<() => void>();
 const embed = imageEmbedView(target =>
   `notes-vault://embed/?generation=${currentGeneration}&revision=${imageRevision}&note=${encodeURIComponent(currentPath)}&target=${encodeURIComponent(target)}`,
   mountedEmbeds,
@@ -370,11 +375,16 @@ window.notesBridge = {
   },
 
   flushSave(id) {
-    if (saveTimer !== null) {
-      window.clearTimeout(saveTimer);
-      emitSave();
-    }
-    postToSwift({ type: "flushed", id });
+    const finish = () => {
+      if (saveTimer !== null) {
+        window.clearTimeout(saveTimer);
+        emitSave();
+      }
+      postToSwift({ type: "flushed", id });
+    };
+    // Quit can arrive before FileReader or the native save has produced a transaction.
+    if (pendingImages.size) void Promise.all(pendingImages).then(finish);
+    else finish();
   },
 };
 
