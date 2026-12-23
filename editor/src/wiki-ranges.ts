@@ -71,7 +71,7 @@ Object.assign(globalThis, {
         const ends = new Map<number, number>();
         node.children.forEach((child, i) => {
           if (child.type !== "html") return;
-          if (/^<code(?:\s[^>]*)?>$/i.test(child.value)) starts.push(i);
+          if (/^<code(?=\s|>)/i.test(child.value) && !child.value.endsWith("/>")) starts.push(i);
           if (/^<\/code\s*>$/i.test(child.value) && starts.length) ends.set(starts.pop()!, i);
         });
         for (let i = 0; i < node.children.length; i++) {
