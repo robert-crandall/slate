@@ -41,7 +41,7 @@ export function renderProperties(panel: HTMLDetailsElement, parsed: ParseResult)
   const invalid = typeof properties === "string";
   rows.hidden = invalid;
   raw.hidden = !invalid;
-  raw.textContent = invalid ? properties : "";
+  raw.textContent = invalid ? yamlForParsing(properties) : "";
   count.textContent = invalid ? "Raw YAML" : `(${properties.length})`;
   if (invalid) return;
   for (const { key, value } of properties) {
