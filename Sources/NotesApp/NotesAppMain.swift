@@ -300,6 +300,12 @@ struct NotesAppMain: App {
                 Button("Blockquote") { store.editorController.runFormatCommand("blockquote") }
                 Button("Code Block") { store.editorController.runFormatCommand("codeBlock") }
                 Button("Insert Table") { store.editorController.runFormatCommand("table") }
+                Menu("Table") {
+                    if let selection = store.activeTable {
+                        TableMenuItems(store: store, selection: selection)
+                    }
+                }
+                .disabled(store.activeTable == nil)
                 Button("Note Alert") { store.editorController.runFormatCommand("callout-note") }
                 Button("Divider") { store.editorController.runFormatCommand("hr") }
             }

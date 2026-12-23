@@ -591,6 +591,32 @@ function contentArray(node: Node): Node[] {
   return out;
 }
 
+// Distinguish rows within the note and differently spelled rows pasted at the
+// same offset, without putting the source into the clipboard's row attributes.
+function rowId(ctx: Ctx, row: M.TableRow): string {
+  const from = start(ctx, row), to = end(ctx, row);
+  let hash = 0;
+  for (let i = from; i < to; i++) hash = (Math.imul(31, hash) + ctx.source.charCodeAt(i)) | 0;
+  return `${from}:${hash}`;
+}
+
+function cellSpan(ctx: Ctx, cell: M.TableCell): Span {
+  // GFM autolinks can lack inline positions. The cell includes its leading separator
+  // and, for the last cell, possibly a closing pipe. Escaped pipes are content.
+  const { source } = ctx;
+  let from = start(ctx, cell), to = end(ctx, cell);
+  if (source[from] === "|") from++;
+  while (from < to && (source[from] === " " || source[from] === "\t")) from++;
+  while (to > from && (source[to - 1] === " " || source[to - 1] === "\t")) to--;
+  if (to > from && source[to - 1] === "|") {
+    let i = to - 1;
+    while (i > from && source[i - 1] === "\\") i--;
+    if ((to - 1 - i) % 2 === 0) to--;
+  }
+  while (to > from && (source[to - 1] === " " || source[to - 1] === "\t")) to--;
+  return { from, to };
+}
+
 function table(ctx: Ctx, node: M.Table): Out {
   const from = start(ctx, node);
   const to = end(ctx, node);
@@ -599,16 +625,27 @@ function table(ctx: Ctx, node: M.Table): Out {
   try {
     const rows = node.children.map((row, r) =>
       schema.nodes.tableRow.create(
-        null,
-        row.children.map((cell, c) =>
+        { markdownRow: rowId(ctx, row) },
+        // Match the rectangular editor grid without rewriting short source lines.
+        Array.from({ length: Math.max(align.length, row.children.length) }, (_, c) =>
           (r === 0 ? schema.nodes.tableHeader : schema.nodes.tableCell).create(
             { align: align[c] ?? null },
-            schema.nodes.paragraph.create(null, inlines(ctx, cell.children)),
+            schema.nodes.paragraph.create(null, inlines(ctx, row.children[c]?.children ?? [])),
           ),
         ),
       ),
     );
-    return [[schema.nodes.table.create(null, rows), { from, to, hints: inlineHints(ctx, node) }]];
+    const children = node.children.map((row, r) => ({
+      from: start(ctx, row),
+      to: end(ctx, row),
+      children: rows[r]!.children.map((_, c) => {
+        const cell = row.children[c];
+        if (cell) return cellSpan(ctx, cell);
+        const to = end(ctx, row);
+        return { from: to, to };
+      }),
+    }));
+    return [[schema.nodes.table.create(null, rows), { from, to, children, hints: inlineHints(ctx, node) }]];
   } finally {
     ctx.depth--;
   }

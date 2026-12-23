@@ -1,6 +1,6 @@
 import { getMarkRange, getMarksBetween, InputRule, type Range } from "@tiptap/core";
 import Link, { isAllowedUri } from "@tiptap/extension-link";
-import { closeHistory } from "@tiptap/pm/history";
+import { closeHistory, isHistoryTransaction } from "@tiptap/pm/history";
 import { Mark } from "@tiptap/pm/model";
 import { AllSelection, TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { canStoreLink, literalLinkPrefix } from "./wiki-link";
@@ -42,6 +42,10 @@ function finish(tr: Transaction, end: number) {
 
 // Link's markdownLinks option also changes paste. Only extend typing here.
 export const LabeledLink = Link.extend({
+  dispatchTransaction({ transaction, next }) {
+    if (isHistoryTransaction(transaction)) transaction.setMeta("preventAutolink", true);
+    next(transaction);
+  },
   addInputRules() {
     return [new InputRule({
       find: /\[([^\[\]\r\n]+)\]\(((?:[^\s()]|\([^\s()]*\))+)\)$/,

@@ -489,6 +489,121 @@ final class VaultStoreFileActionsTests: XCTestCase {
                                              "**literal**", "## **literal**", "  first|second  ", "  first", "https://example.org"])
     }
 
+    func testCopyingPartOfACellDoesNotIncludeOtherCells() async throws {
+        try writeNote("Draft.md", content: "A|B\n---|---\nhello there|unselected\n")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        let result = try await web.callAsyncJavaScript("""
+            const editor = document.querySelector('.ProseMirror');
+            editor.focus();
+            const text = editor.querySelector('td p').firstChild;
+            const changed = new Promise(resolve => document.addEventListener('selectionchange', resolve, {once: true}));
+            getSelection().setBaseAndExtent(text, 0, text, 5);
+            await changed;
+            const clipboardData = new DataTransfer();
+            editor.dispatchEvent(new ClipboardEvent('copy', {clipboardData, bubbles: true, cancelable: true}));
+            return [clipboardData.getData('text/plain'), clipboardData.getData('text/html')];
+            """, arguments: [:], in: nil, contentWorld: .page)
+        let copied = try XCTUnwrap(result as? [String])
+        XCTAssertEqual(copied.first, "hello")
+        let html = try XCTUnwrap(copied.last)
+        XCTAssertTrue(html.contains("hello"))
+        XCTAssertFalse(html.contains("unselected"))
+    }
+
+    func testPastedTableSpansSaveAsEditableMarkdownColumns() async throws {
+        let note = try writeNote("Draft.md", content: "replace\n")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let bridge = store.editorController
+        let web = try await bundledEditor(for: store)
+        defer { bridge.detach(webView: web) }
+        _ = try await web.callAsyncJavaScript("""
+            \(Self.pasteScript)
+            await replace('p', 'A\\tB\\tC\\nD\\nE\\tF',
+              '<table><tr><td rowspan="0" align="right">A</td><td>B</td><td style="text-align:center">C</td></tr>' +
+              '<tr><td colspan="2">D</td></tr><tr><td>E</td><td>F</td></tr></table>');
+            await replace('tr:first-child p', 'Header');
+            """, arguments: [:], in: nil, contentWorld: .page)
+        await flush(bridge)
+        XCTAssertEqual(try NoteFile.read(note), "| Header | B | C |\n| ---: | --- | :---: |\n|  | D |  |\n|  | E | F |\n")
+        bridge.runTableCommand("deleteColumn", selection: try XCTUnwrap(store.activeTable))
+        await flush(bridge)
+        XCTAssertEqual(try NoteFile.read(note), "| B | C |\n| --- | :---: |\n| D |  |\n| E | F |\n")
+    }
+
+    func testPastedRowspansStopAtRowGroupBoundaries() async throws {
+        let note = try writeNote("Draft.md", content: "H|I|J\n---|---|---\nx|y|one\nx|y|two\nx|y|three\nx|y|four\n")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let bridge = store.editorController
+        let web = try await bundledEditor(for: store)
+        defer { bridge.detach(webView: web) }
+        _ = try await web.callAsyncJavaScript("""
+            \(Self.pasteScript)
+            await replace('td p', 'A\\tB\\nC\\tD\\nE\\nF\\tG',
+              '<table><thead><tr><th rowspan="2">A</th><th rowspan="0">B</th></tr></thead>' +
+              '<tbody><tr><td rowspan="0">C</td><td>D</td></tr><tr><td>E</td></tr></tbody>' +
+              '<tbody><tr><td>F</td><td>G</td></tr></tbody></table>');
+            """, arguments: [:], in: nil, contentWorld: .page)
+        await flush(bridge)
+        XCTAssertEqual(try NoteFile.read(note),
+                       "H|I|J\n---|---|---\n| A | B | one |\n| C | D | two |\n|  | E | three |\n| F | G | four |\n")
+    }
+
+    func testTableCommandsFollowEditableSelectionInPastedHTML() async throws {
+        let note = try writeNote("Draft.md", content: "replace\n")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let bridge = store.editorController
+        let web = try await bundledEditor(for: store)
+        defer { bridge.detach(webView: web) }
+        let highlighted = try await web.callAsyncJavaScript("""
+            \(Self.pasteScript)
+            await replace('p', 'A\\tB\\nx\\ty',
+              '<table><tr><td>A</td><td align="right">B</td></tr><tr><td>x</td><td>y</td></tr></table>');
+            await replace('td p', 'Header');
+            editor.dispatchEvent(new KeyboardEvent('keydown',
+              {key: 'ArrowRight', shiftKey: true, bubbles: true, cancelable: true}));
+            const cells = [...editor.querySelectorAll('td')];
+            return cells.filter(cell =>
+              getComputedStyle(cell).backgroundColor !== getComputedStyle(cells[3]).backgroundColor
+            ).map(cell => cell.textContent);
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(highlighted as? [String], ["Header", "B"])
+        await flush(bridge)
+        let header = try XCTUnwrap(store.activeTable)
+        XCTAssertTrue(header.includesHeader)
+        XCTAssertEqual(header.columns, 2)
+        bridge.runTableCommand("addRowAbove", selection: header)
+        bridge.runTableCommand("addRowBelow", selection: header)
+        await flush(bridge)
+        let body = try XCTUnwrap(store.activeTable)
+        XCTAssertFalse(body.includesHeader)
+        let styles = try await web.evaluateJavaScript("""
+            Array.from(document.querySelectorAll('tr'), row =>
+              row.firstElementChild.tagName + ':' + getComputedStyle(row.lastElementChild).textAlign)
+            """)
+        XCTAssertEqual(styles as? [String], ["TH:right", "TD:right", "TD:right"])
+        bridge.runTableCommand("deleteTable", selection: header)
+        _ = try await web.callAsyncJavaScript("""
+            window.notesBridge.runTableCommand({command: 'deleteTable', path, generation, id});
+            """, arguments: ["path": body.path, "generation": body.generation + 1, "id": body.id],
+            in: nil, contentWorld: .page)
+        bridge.setReadOnly(true, finishingEdits: true)
+        XCTAssertNil(store.activeTable)
+        bridge.runTableCommand("deleteTable", selection: body)
+        await flush(bridge)
+        XCTAssertEqual(try NoteFile.read(note), "| Header | B |\n| --- | ---: |\n|  |  |\n| x | y |\n")
+        bridge.setReadOnly(false)
+        await flush(bridge)
+        XCTAssertNotNil(store.activeTable)
+        store.editorSurfaceMode = .source
+        XCTAssertNil(store.activeTable)
+    }
+
     func testMarkdownPasteInCodeAndTableInBundledEditor() async throws {
         let note = try writeNote("Draft.md", content: "```\ncode\n```\n\n| Key | Value |\n| --- | --- |\n| a | b |\n")
         let store = makeStore()

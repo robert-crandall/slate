@@ -5,7 +5,7 @@ import type { Node } from "prosemirror-model";
 import { align } from "./align";
 import { deepEqual, editYaml, serializeFrontmatter, splitFrontmatter } from "./frontmatter";
 import type { Properties } from "./frontmatter";
-import { fingerprint, importDoc, normalizeForMarkdown } from "./normalize";
+import { fingerprint, importDoc, normalizeForMarkdown, rowIds } from "./normalize";
 import type { DocInput } from "./normalize";
 import { detectEol, parse, parseFragment, rememberParse } from "./parse";
 import type { Fallback, ParseResult, Span } from "./parse";
@@ -17,6 +17,8 @@ import {
   serializeBlock,
   serializeBody,
   serializeListItem,
+  serializeTable,
+  type SerializeCtx,
 } from "./serialize";
 
 export type SaveInput = {
@@ -66,12 +68,55 @@ export function saveVerifiedInFull(input: SaveInput): SaveResult {
   return saveWith(input, false);
 }
 
+// The live editor keeps its row IDs across saves, including when a rewritten row
+// now looks identical to another one. Keep that identity out of the shared parse cache.
+type DeletedSource = Map<string, { node: Node; text: string; prefix: string }>;
+const MAX_DELETED_BLOCKS = 100;
+const savedTables = new WeakMap<ParseResult, { doc: Node; deleted: DeletedSource }>();
+
+function historyKey(node: Node) {
+  if (node.type === schema.nodes.tableRow) return rowIds.get(node);
+  const id = rowIds.get(node.firstChild!);
+  return id && `table:${id}:${node.firstChild!.childCount}`;
+}
+
+function rememberDeleted(deleted: DeletedSource, node: Node, text: string, prefix: string) {
+  const key = historyKey(node);
+  if (!key) return;
+  deleted.set(key, { node, text, prefix });
+  if (deleted.size > MAX_DELETED_BLOCKS) deleted.delete(deleted.keys().next().value!);
+}
+
+// A row ID survives edits. Only reuse source for the exact content and container.
+function restoredSource(deleted: DeletedSource, node: Node, prefix: string) {
+  const key = historyKey(node);
+  if (!key) return;
+  const old = deleted.get(key);
+  if (!old || old.prefix !== prefix || !old.node.eq(node)) return;
+  deleted.delete(key);
+  return old.text;
+}
+
+function containsTable(node: Node): boolean {
+  return node.type === schema.nodes.table || (!node.isTextblock && node.children.some(containsTable));
+}
+
 function saveWith(input: SaveInput, regions: boolean): SaveResult {
   const original = typeof input.original === "string" ? parse(input.original) : input.original;
   const edited = normalized(importDoc(input.doc));
-  const origDoc = normalized(original.doc);
+  const previous = savedTables.get(original);
+  const origDoc = previous?.doc ?? normalized(original.doc);
+  const deleted = new Map(previous?.deleted);
   const head = frontmatterText(original, input.properties);
   const expectedProps = input.properties === undefined ? original.properties : input.properties;
+
+  function verified(result: ParseResult): SaveResult {
+    if (deleted.size || containsTable(edited)) {
+      result = { ...result };
+      savedTables.set(result, { doc: edited, deleted });
+    }
+    return { source: result.source, verified: true, parse: result };
+  }
 
   const attempts: Options[] = [
     { recurse: true, aggressive: false, blankGaps: false },
@@ -82,14 +127,14 @@ function saveWith(input: SaveInput, regions: boolean): SaveResult {
   let first: ParseResult | null = null;
   for (const options of attempts) {
     const layout: Layout = { pieces: [], seams: [] };
-    const source = head + body(original, origDoc, edited, options, layout);
+    const source = head + body(original, origDoc, edited, { ...options, deleted }, layout);
     if (source === original.source) return { source, verified: true, parse: original };
     const quick = regions
       ? verifyRegions(original, source, head.length, layout, edited, expectedProps)
       : null;
     if (quick) {
       rememberParse(quick);
-      return { source, verified: true, parse: quick };
+      return verified(quick);
     }
     let reparsed = parse(source);
     // A reused opening rule can become a YAML fence when an edit adds a closing fence.
@@ -97,8 +142,7 @@ function saveWith(input: SaveInput, regions: boolean): SaveResult {
       reparsed = parse(source.replace("---", "***"));
     }
     first ??= reparsed;
-    if (verify(reparsed, edited, expectedProps))
-      return { source: reparsed.source, verified: true, parse: reparsed };
+    if (verify(reparsed, edited, expectedProps)) return verified(reparsed);
   }
   return { source: first!.source, verified: false, parse: first! };
 }
@@ -298,11 +342,15 @@ function body(
   original: ParseResult,
   origDoc: Node,
   edited: Node,
-  options: Options,
+  options: Options & { deleted: DeletedSource },
   layout: Layout,
 ): string {
   const { source, body: span, eol } = original;
   if (!span.children) {
+    if (edited.childCount === 1 && edited.firstChild!.type === schema.nodes.table) {
+      const restored = restoredSource(options.deleted, edited.firstChild!, "");
+      if (restored !== undefined) return restored + eol;
+    }
     const fresh = serializeBody(edited, eol);
     return fresh === "" ? source.slice(span.from) : fresh;
   }
@@ -317,6 +365,7 @@ function body(
 }
 
 type SpliceCtx = Options & {
+  deleted: DeletedSource;
   source: string;
   eol: string;
   prefix: string;
@@ -386,6 +435,84 @@ function itemMarker(
   return `${span.hints?.bullet ?? "-"} `;
 }
 
+// Use row IDs only to break alignment ties. Copy from the current source, never the editor hint.
+function distinguishTableDuplicates(orig: Node, edited: Node, a: string[], b: string[]) {
+  const sides = [[orig, a], [edited, b]] as const;
+  const duplicates = new Set<string>();
+  for (const [parent, keys] of sides) {
+    const seen = new Set<string>();
+    parent.forEach((node, _, i) => {
+      if (node.type !== schema.nodes.table && node.type !== schema.nodes.tableRow) return;
+      const key = keys[i]!;
+      if (seen.has(key)) duplicates.add(key);
+      seen.add(key);
+    });
+  }
+  if (!duplicates.size) return;
+  for (const [parent, keys] of sides) {
+    parent.forEach((node, _, i) => {
+      if (!duplicates.has(keys[i]!)) return;
+      keys[i] += node.type === schema.nodes.table
+        ? JSON.stringify(node.children.map(row => rowIds.get(row)))
+        : rowIds.get(node) ?? "";
+    });
+  }
+}
+
+function spliceTable(edited: Node, orig: Node, span: Span, ctx: SerializeCtx, { source, deleted }: SpliceCtx): string {
+  if (edited.firstChild!.childCount !== orig.firstChild!.childCount) {
+    // Column edits move cells. Table-wide emphasis hints may not be valid in every cell.
+    const cells = new Map<Node, string>();
+    const keys = (row: Node) => row.children.map(cell => fingerprint(cell.firstChild!));
+    edited.forEach((row, _, r) => {
+      const spans = span.children?.[r]?.children;
+      if (!spans) return;
+      const a = keys(orig.child(r)), b = keys(row);
+      for (const op of align(a, b, a.map(() => "cell"), b.map(() => "cell"))) {
+        if (op.kind !== "keep") continue;
+        const { from, to } = spans[op.a]!;
+        cells.set(row.child(op.b), source.slice(from, to));
+      }
+    });
+    return serializeTable(edited, ctx, cells);
+  }
+  // Alignment belongs to the delimiter line, and a promoted body row can keep its spelling.
+  const fresh = serializeTable(edited, ctx);
+  const before = source.slice(span.from, span.to).split(/(\r\n?|\n)/);
+  const after = fresh.split(/(\r\n?|\n)/);
+  if (before.length !== orig.childCount * 2 + 1 || after.length !== edited.childCount * 2 + 1) return fresh;
+  const keys = (table: Node) => table.children.map(row =>
+    JSON.stringify(row.children.map(cell => cell.content.toJSON())),
+  );
+  const a = keys(orig), b = keys(edited);
+  distinguishTableDuplicates(orig, edited, a, b);
+  // The split keeps line endings, and the delimiter follows row zero.
+  const line = (row: number) => row === 0 ? 0 : 2 * (row + 1);
+  for (const op of align(a, b, a.map(() => "row"), b.map(() => "row"))) {
+    // An adjacent edit can pair a deleted or restored row with a changed one.
+    if (a.length > b.length && (op.kind === "delete" || op.kind === "change") && op.a > 0) {
+      rememberDeleted(deleted, orig.child(op.a), before[line(op.a)]!, ctx.prefix);
+    }
+    if ((op.kind === "insert" || op.kind === "change") && op.b > 0) {
+      const restored = restoredSource(deleted, edited.child(op.b), ctx.prefix);
+      if (restored !== undefined) after[line(op.b)] = restored;
+    }
+    if (op.kind !== "keep") continue;
+    if (ctx.prefix && (op.a === 0) !== (op.b === 0)) continue;
+    const from = line(op.a), to = line(op.b);
+    // A short body row is valid, but a header must match the delimiter's width.
+    if (op.b === 0 && op.a !== 0 &&
+        parseFragment(before[from] + "\n" + before[2]).doc.firstChild?.type !== schema.nodes.table) continue;
+    after[to] = before[from]!;
+    if (before[from + 1] && after[to + 1]) after[to + 1] = before[from + 1]!;
+  }
+  if (orig.firstChild!.children.every((cell, i) => cell.attrs.align === edited.firstChild!.child(i).attrs.align)) {
+    after[2] = before[2]!;
+    if (before[3] && after[3]) after[3] = before[3]!;
+  }
+  return after.join("");
+}
+
 function spliceContainer(edited: Node, orig: Node, span: Span, ctx: SpliceCtx): string {
   const { source, eol } = ctx;
   const kids = span.children!;
@@ -432,10 +559,19 @@ function spliceContainer(edited: Node, orig: Node, span: Span, ctx: SpliceCtx): 
     hintSpan: Span | null;
     recurse: boolean;
   };
+  if (origTypes.includes("table")) distinguishTableDuplicates(orig, edited, origFps, editFps);
   const ops = align(origFps, editFps, origTypes, editTypes);
   const pieces: Piece[] = [];
   for (let o = 0; o < ops.length; o++) {
     const op = ops[o]!;
+    if (op.kind === "delete" || op.kind === "change") {
+      const node = orig.child(op.a);
+      if (node.type === schema.nodes.table && (op.kind === "delete" ||
+          node.firstChild!.childCount > edited.child(op.b).firstChild!.childCount)) {
+        const { from, to } = kids[op.a]!;
+        rememberDeleted(ctx.deleted, node, source.slice(from, to), childPrefix);
+      }
+    }
     if (op.kind === "delete") continue;
     if (op.kind === "keep") {
       const k = kids[op.a]!;
@@ -509,6 +645,13 @@ function spliceContainer(edited: Node, orig: Node, span: Span, ctx: SpliceCtx): 
       avoidMarkers: avoid,
       atFileStart: ctx.fileStart && i === 0 && pre === "",
     };
+    if (ctx.recurse && p.node.type === schema.nodes.table) {
+      p.text = restoredSource(ctx.deleted, p.node, childPrefix) ?? null;
+      if (p.text === null && p.orig !== null && p.hintSpan) {
+        p.text = spliceTable(p.node, orig.child(p.orig), p.hintSpan, blockCtx, ctx);
+      }
+      if (p.text !== null) continue;
+    }
     p.text = isListContainer
       ? serializeListItem(
           p.node,

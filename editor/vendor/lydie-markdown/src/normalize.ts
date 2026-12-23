@@ -64,6 +64,9 @@ export function asParagraph(node: Node): Node {
 
 const WS_MARKS = new Set(["bold", "italic", "strike", "highlight"]);
 
+// Row IDs disambiguate identical rows, but aren't part of Markdown equality.
+export const rowIds = new WeakMap<Node, string>();
+
 // Rewrites a document into the form its Markdown serialisation parses back to: whitespace that
 // Markdown cannot hold (paragraph edges, around line breaks, inside emphasis edges) is removed,
 // empty paragraphs that would vanish are dropped, multi-paragraph table cells are joined.
@@ -112,10 +115,19 @@ function normalizeNode(node: Node, parent: Node | null): Node {
   if (!kept.length) kept = [schema.nodes.paragraph.create()];
   if (isItem && kept[0]!.type !== schema.nodes.paragraph)
     kept.unshift(schema.nodes.paragraph.create());
+  if (node.type === schema.nodes.tableRow && node.attrs.markdownRow != null) {
+    const row = node.type.create(null, kept);
+    rowIds.set(row, node.attrs.markdownRow);
+    return row;
+  }
   return node.type.create(node.attrs, Fragment.fromArray(kept), node.marks);
 }
 
 type Piece = { node: Node; marks: readonly Mark[] };
+
+export function escapeTablePipes(source: string): string {
+  return source.replace(/(\\*)\|/g, (pipe) => pipe.length % 2 === 0 ? pipe : "\\" + pipe);
+}
 
 function normalizeTextblock(node: Node, parent: Node | null): Node {
   if (node.type.spec.code) return node.type.create(node.attrs, node.content, node.marks);
@@ -135,9 +147,7 @@ function normalizeTextblock(node: Node, parent: Node | null): Node {
       if (!text) pieces.pop();
     } else if (inTable && child.type === schema.nodes.rawInline && child.attrs.source.startsWith("![[")) {
       // An embed moved in from outside the table can still have an unescaped size separator.
-      const source = (child.attrs.source as string).replace(/(\\*)\|/g, (pipe) =>
-        pipe.length % 2 === 0 ? pipe : "\\" + pipe,
-      );
+      const source = escapeTablePipes(child.attrs.source);
       pieces.push({ node: child.type.create({ source }, null, child.marks), marks: child.marks });
     } else if (child.type === schema.nodes.hardBreak && inTable) {
       pieces.push({

@@ -1,4 +1,4 @@
-import { Extension, InputRule, Node, findParentNodeClosestToPos, mergeAttributes } from "@tiptap/core";
+import { Extension, InputRule, Node, findParentNodeClosestToPos, mergeAttributes, type Attribute } from "@tiptap/core";
 import { DOMSerializer, NodeRange } from "@tiptap/pm/model";
 import type { NodeViewConstructor } from "@tiptap/pm/view";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
@@ -9,7 +9,8 @@ import Highlight from "@tiptap/extension-highlight";
 import Image from "@tiptap/extension-image";
 import { LabeledLink } from "./labeled-link";
 import Placeholder from "@tiptap/extension-placeholder";
-import { Table, TableRow, TableHeader, TableCell } from "@tiptap/extension-table";
+import { TableRow, TableHeader, TableCell } from "@tiptap/extension-table";
+import { MarkdownTable } from "./table-controls";
 import TaskList from "@tiptap/extension-task-list";
 import TaskItem from "@tiptap/extension-task-item";
 import { FindHighlightExtension } from "./find-bar";
@@ -67,31 +68,29 @@ const ChecklistTaskItem = TaskItem.extend({
   },
 });
 
-const AlignedTableHeader = TableHeader.extend({
-  addAttributes() {
-    return {
-      ...this.parent?.(),
-      align: {
-        default: null,
-        parseHTML: (el) => el.style.textAlign || null,
-        renderHTML: (attrs) => (attrs.align ? { style: `text-align: ${attrs.align}` } : {}),
-      },
-    };
+// TipTap versions before 3.22 don't supply a cell alignment attribute.
+const align: Attribute = {
+  default: null,
+  parseHTML: el => {
+    const value = (el.style.textAlign || el.getAttribute("align") || "").trim().toLowerCase();
+    return ["left", "center", "right"].includes(value) ? value : null;
   },
-});
+  renderHTML: attrs => attrs.align ? { style: `text-align: ${attrs.align}` } : {},
+};
 
-const AlignedTableCell = TableCell.extend({
-  addAttributes() {
-    return {
-      ...this.parent?.(),
-      align: {
-        default: null,
-        parseHTML: (el) => el.style.textAlign || null,
-        renderHTML: (attrs) => (attrs.align ? { style: `text-align: ${attrs.align}` } : {}),
-      },
-    };
+// ProseMirror drops row groups, so bound spans while the section is still available.
+const rowspan: Attribute = {
+  default: 1,
+  parseHTML: el => {
+    if (!(el instanceof HTMLTableCellElement)) return null;
+    if (el.rowSpan === 1) return 1;
+    const row = el.closest("tr");
+    const group = row?.parentElement;
+    if (!row || !(group instanceof HTMLTableSectionElement)) return el.rowSpan;
+    const remaining = group.rows.length - row.sectionRowIndex;
+    return el.rowSpan === 0 ? remaining : Math.min(el.rowSpan, remaining);
   },
-});
+};
 
 const CalloutNode = Node.create({
   name: "callout",
@@ -539,10 +538,14 @@ export function buildExtensions(callbacks: EditorCallbacks) {
     Highlight,
     TaskList,
     ChecklistTaskItem.configure({ nested: true }),
-    Table.configure({ resizable: false }),
-    TableRow,
-    AlignedTableHeader,
-    AlignedTableCell,
+    MarkdownTable.configure({ resizable: false }),
+    TableRow.extend({
+      addAttributes() {
+        return { ...this.parent?.(), markdownRow: { default: null, rendered: false, parseHTML: () => null } };
+      },
+    }),
+    TableHeader.extend({ addAttributes() { return { align, ...this.parent?.(), rowspan }; } }),
+    TableCell.extend({ addAttributes() { return { align, ...this.parent?.(), rowspan }; } }),
     // Markdown images live inside paragraphs, including in pasted documents.
     createVaultImageExtension(callbacks).configure({ inline: true }),
     CalloutNode,

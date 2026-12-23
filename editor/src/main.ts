@@ -7,6 +7,7 @@ import type { ParseResult } from "../vendor/lydie-markdown/src/index";
 import { buildExtensions, imageEmbedView } from "./extensions";
 import { loadNoteContent } from "./load-note";
 import { SlashMenuController } from "./slash-menu";
+import { runTableCommand, tableTarget } from "./table-controls";
 import type { WikiSuggestion } from "./wiki-link";
 import { FindBarController } from "./find-bar";
 import { closeLinkEditor, openLinkEditor } from "./link-editor";
@@ -44,6 +45,7 @@ interface NotesBridgeAPI {
   refreshImageEmbeds: () => void;
   scrollToHeading: (target: number | { heading: string; preferSlug: boolean; path: string; generation: number }) => void;
   runFormatCommand: (cmd: string) => void;
+  runTableCommand: (request: { command: string; path: string; generation: number; id: string }) => void;
   openFind: () => void;
   flushSave: (id: string) => void;
 }
@@ -180,6 +182,22 @@ const editor = new Editor({
 const slashMenu = new SlashMenuController(editor);
 const findBar = new FindBarController(editor);
 
+let lastTableID: string | undefined;
+function reportTableSelection(force = false) {
+  if (isLoading) return;
+  const target = tableTarget(editor);
+  if (!force && target?.id === lastTableID) return;
+  lastTableID = target?.id;
+  const rect = target?.rect;
+  postToSwift({
+    type: "tableSelection", path: currentPath, generation: currentGeneration, id: target?.id ?? null,
+    includesHeader: rect?.top === 0,
+    rows: rect ? rect.bottom - rect.top : 0,
+    columns: rect ? rect.right - rect.left : 0,
+  });
+}
+editor.on("transaction", () => reportTableSelection());
+
 function extractHeadings(parsed: ParseResult): HeadingPayload[] {
   const info = extract(parsed.source);
   return info.headings.map((h, index) => ({
@@ -270,6 +288,7 @@ window.notesBridge = {
     if (currentGeneration === generation) {
       currentPath = path;
       editor.setEditable(!readOnly, false);
+      reportTableSelection(true);
       refreshImageEmbeds();
       return;
     }
@@ -290,6 +309,7 @@ window.notesBridge = {
     window.scrollTo({ top: 0 });
     isLoading = false;
     findBar.reset();
+    reportTableSelection(true);
 
     const stats = countStats(markdown);
     postToSwift({
@@ -314,6 +334,7 @@ window.notesBridge = {
   setReadOnly(readOnly, finishingEdits) {
     if (readOnly && !finishingEdits) imageSession++;
     editor.setEditable(!readOnly, false);
+    reportTableSelection(true);
     if (readOnly) {
       slashMenu.reset();
       closeLinkEditor();
@@ -342,6 +363,11 @@ window.notesBridge = {
     } else if (linked) {
       window.scrollTo({ top: 0 });
     }
+  },
+
+  runTableCommand({ command, path, generation, id }) {
+    if (path !== currentPath || generation !== currentGeneration || !id || isLoading) return;
+    if (runTableCommand(editor, command, id)) editor.view.focus();
   },
 
   runFormatCommand(cmd) {

@@ -5,7 +5,7 @@
 // containers mix freshly serialised children with verbatim slices of the original source.
 import type { Mark, Node } from "prosemirror-model";
 
-import { asParagraph, normalizeForMarkdown } from "./normalize";
+import { asParagraph, escapeTablePipes, normalizeForMarkdown } from "./normalize";
 import type { Hints } from "./parse";
 import { schema } from "./schema";
 import { wikiSyntax } from "./wiki";
@@ -128,7 +128,7 @@ export function serializeBlock(node: Node, ctx: SerializeCtx): string {
     case "orderedList":
       return list(node, ctx);
     case "table":
-      return table(node, ctx);
+      return serializeTable(node, ctx);
     case "footnoteDefinition": {
       const inner = serializeChildren(node, { ...ctx, prefix: prefix + "    " });
       const head = `[^${node.attrs.label as string}]:`;
@@ -236,21 +236,27 @@ export function serializeListItem(
   return inner === "" ? head.trimEnd() : head + inner;
 }
 
-function table(node: Node, ctx: SerializeCtx): string {
+export function serializeTable(node: Node, ctx: SerializeCtx, originalCells?: ReadonlyMap<Node, string>): string {
   const lines: string[] = [];
   const cellCtx: SerializeCtx = { ...ctx, inTable: true };
   node.forEach((row, _, r) => {
     const cells: string[] = [];
     row.forEach((cell) => {
+      const original = originalCells?.get(cell);
+      if (original !== undefined) {
+        cells.push(original);
+        return;
+      }
       const p = cell.firstChild;
-      cells.push(p ? serializeInline(p, cellCtx).replace(/\n/g, " ") : "");
+      // Image labels, destinations and titles can also contain table separators.
+      cells.push(p ? escapeTablePipes(serializeInline(p, cellCtx).replace(/\n/g, " ")) : "");
     });
     lines.push(`| ${cells.join(" | ")} |`);
     if (r === 0) {
       const align: string[] = [];
       row.forEach((cell) => {
         const a = cell.attrs.align as string | null;
-        align.push(a === "left" ? ":--" : a === "center" ? ":-:" : a === "right" ? "--:" : "---");
+        align.push(a === "left" ? ":---" : a === "center" ? ":---:" : a === "right" ? "---:" : "---");
       });
       lines.push(`| ${align.join(" | ")} |`);
     }
@@ -357,20 +363,12 @@ function inlineItems(node: Node): Item[] {
 // Serialises the inline content of a textblock. Soft line breaks stay "\n"; the caller prefixes lines.
 export function serializeInline(node: Node, ctx: SerializeCtx): string {
   const items = inlineItems(node);
-  const stack: Mark[] = [];
+  const stack: { mark: Mark; close: string }[] = [];
   let out = "";
   const hints = ctx.hints;
 
   const closeFrom = (index: number) => {
-    while (stack.length > index) {
-      const mark = stack.pop()!;
-      out += closeMark(mark);
-    }
-  };
-  const closeMark = (mark: Mark): string => {
-    if (mark.type === schema.marks.link) return linkClose(mark);
-    const d = delim(mark);
-    return d;
+    while (stack.length > index) out += stack.pop()!.close;
   };
   const delim = (mark: Mark): string => {
     const name = mark.type.name;
@@ -384,23 +382,27 @@ export function serializeInline(node: Node, ctx: SerializeCtx): string {
     return `](${destination(href)}${title ? ` "${title.replace(/(["\\])/g, "\\$1")}"` : ""})`;
   };
 
+  function open(mark: Mark, i: number) {
+    const link = mark.type === schema.marks.link;
+    const marker = link ? "[" : delimFor(mark, out, items, i);
+    out += marker;
+    stack.push({ mark, close: link ? linkClose(mark) : marker });
+  }
+
   for (let i = 0; i < items.length; i++) {
     const { node: child, marks } = items[i]!;
     let keep = 0;
-    while (keep < stack.length && marks.some((m) => m.eq(stack[keep]!))) keep++;
+    while (keep < stack.length && marks.some((m) => m.eq(stack[keep]!.mark))) keep++;
     closeFrom(keep);
 
     // Autolinks: a link whose only content is its own URL is written without brackets.
     const linkMark = marks.find((m) => m.type === schema.marks.link);
-    if (linkMark && !stack.includes(linkMark)) {
+    if (linkMark && !stack.some(({ mark }) => mark.eq(linkMark))) {
       const auto = autolink(items, i, linkMark, out);
-      if (auto) {
+      if (auto && (!ctx.inTable || escapeTablePipes(auto.text) === auto.text)) {
         // Marks other than the link still open around it.
         for (const m of marks) {
-          if (m !== linkMark && !stack.some((s) => s.eq(m))) {
-            out += delim(m);
-            stack.push(m);
-          }
+          if (m !== linkMark && !stack.some(({ mark }) => mark.eq(m))) open(m, i);
         }
         out += auto.text;
         i = auto.end - 1;
@@ -409,17 +411,14 @@ export function serializeInline(node: Node, ctx: SerializeCtx): string {
     }
     // Marks that last longer open first (outside), so they need not close and reopen.
     const opening = marks
-      .filter((m) => !stack.some((s) => s.eq(m)))
+      .filter((m) => !stack.some(({ mark }) => mark.eq(m)))
       .sort(
         (a, b) =>
           runLength(items, i, b) - runLength(items, i, a) ||
           (a.type === schema.marks.link ? -1 : b.type === schema.marks.link ? 1 : 0),
       );
-    for (const m of opening) {
-      out += m.type === schema.marks.link ? "[" : delimFor(m, out, items, i);
-      stack.push(m);
-    }
-    const insideLink = stack.some((m) => m.type === schema.marks.link);
+    for (const m of opening) open(m, i);
+    const insideLink = stack.some(({ mark }) => mark.type === schema.marks.link);
     const after = nextChar(items, i);
     out += inlineAtom(child, ctx, lastChar(out), after, insideLink);
   }
@@ -428,12 +427,24 @@ export function serializeInline(node: Node, ctx: SerializeCtx): string {
 
   // `_` cannot open or close intraword; fall back to `*` there.
   function delimFor(m: Mark, before: string, list: Item[], i: number): string {
-    const d = delim(m);
-    if (d[0] !== "_") return d;
+    let d = delim(m);
     const prev = lastChar(before);
+    // Touching closing and opening markers can parse as a single delimiter run.
+    if (ctx.inTable && (prev === "*" || prev === "_") && prev === d[0] &&
+        list[i - 1]?.marks.some(mark => !mark.isInSet(list[i]!.marks))) {
+      d = (prev === "*" ? "_" : "*").repeat(d.length);
+    }
+    if (d[0] !== "_") return d;
     const first = list[i]?.node.isText ? ((list[i]!.node.text ?? "")[0] ?? "") : "";
-    if (isAlnum(prev) || !first) return m.type.name === "italic" ? "*" : "**";
-    return d;
+    const stars = m.type.name === "italic" ? "*" : "**";
+    if (isAlnum(prev) || !first) return stars;
+    if (!ctx.inTable) return d;
+    const end = i + runLength(list, i, m) - 1;
+    const opensMark = list[end + 1]?.marks.some(mark => !mark.isInSet(list[end]!.marks));
+    // Code fences separate runs.
+    const opensCode = list[end + 1]?.node.marks.some(mark => mark.type === schema.marks.code);
+    const next = opensMark || opensCode ? "" : nextChar(list, end);
+    return isAlnum(next) ? stars : d;
   }
 }
 

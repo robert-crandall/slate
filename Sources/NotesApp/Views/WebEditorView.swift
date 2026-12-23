@@ -120,8 +120,29 @@ final class VaultAssetSchemeHandler: NSObject, WKURLSchemeHandler {
     func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {}
 }
 
+struct TableSelection: Equatable {
+    let path: String
+    let generation: Int
+    let id: String
+    let includesHeader: Bool
+    let rows: Int
+    let columns: Int
+}
+
+extension VaultStore {
+    var activeTable: TableSelection? {
+        guard editorSurfaceMode == .wysiwyg, !isSwitchingVault,
+              let selection = editorController.tableSelection,
+              selection.path == selectedNoteID, selection.generation == editorLoadGeneration,
+              editorController.isReady, !editorController.isReadOnly else { return nil }
+        return selection
+    }
+}
+
 @MainActor
+@Observable
 final class EditorBridgeController {
+    fileprivate(set) var tableSelection: TableSelection?
     weak var webView: WKWebView?
     var isReady = false
     private(set) var isReadOnly = true
@@ -144,6 +165,7 @@ final class EditorBridgeController {
     }
 
     private func resetBridgeState() {
+        tableSelection = nil
         isReady = false
         isReadOnly = true
         finishingEdits = false
@@ -157,6 +179,7 @@ final class EditorBridgeController {
     }
 
     func loadDocument(markdown: String, path: String, readOnly: Bool, generation: Int) {
+        tableSelection = nil
         isReadOnly = readOnly
         finishingEdits = false
         guard isReady, let webView else {
@@ -193,6 +216,7 @@ final class EditorBridgeController {
     }
 
     func setReadOnly(_ readOnly: Bool, finishingEdits: Bool = false) {
+        if readOnly { tableSelection = nil }
         // A flush locks new input but must let already accepted image saves finish.
         self.finishingEdits = readOnly && finishingEdits && (!isReadOnly || self.finishingEdits)
         isReadOnly = readOnly
@@ -230,6 +254,14 @@ final class EditorBridgeController {
         guard isReady, let webView else { return }
         callJS("window.notesBridge?.scrollToHeading", jsonObject: [
             "heading": heading, "preferSlug": preferSlug, "path": path, "generation": generation
+        ], in: webView)
+    }
+
+    func runTableCommand(_ command: String, selection: TableSelection) {
+        guard isReady, !isReadOnly, selection == tableSelection, let webView else { return }
+        webView.window?.makeFirstResponder(webView)
+        callJS("window.notesBridge?.runTableCommand", jsonObject: [
+            "command": command, "id": selection.id, "path": selection.path, "generation": selection.generation
         ], in: webView)
     }
 
@@ -494,6 +526,15 @@ struct WebEditorView: NSViewRepresentable {
 
             case "imageError":
                 if canInsert(message, body), let details = body["details"] as? String { imageError(details) }
+
+            case "tableSelection":
+                guard canInsert(message, body), !controller.isReadOnly, let path = store.selectedNoteID,
+                      let includesHeader = body["includesHeader"] as? Bool,
+                      let rows = body["rows"] as? Int, let columns = body["columns"] as? Int else { return }
+                controller.tableSelection = (body["id"] as? String).map {
+                    TableSelection(path: path, generation: store.editorLoadGeneration, id: $0,
+                                   includesHeader: includesHeader, rows: rows, columns: columns)
+                }
 
             case "flushed":
                 guard let rawID = body["id"] as? String, let id = UUID(uuidString: rawID) else { return }

@@ -43,7 +43,7 @@ export const schema = new Schema({
       attrs: { src: { default: "" }, alt: { default: null }, title: { default: null } },
     },
     table: { group: "block", content: "tableRow+", isolating: true },
-    tableRow: { content: "(tableCell | tableHeader)*" },
+    tableRow: { content: "(tableCell | tableHeader)*", attrs: { markdownRow: { default: null } } },
     tableHeader: {
       content: "paragraph",
       isolating: true,
