@@ -421,8 +421,19 @@ final class VaultStore {
                 guard updateLinks != nil || ext == "md" || isImage else { continue }
                 guard let values = try? fileURL.resourceValues(forKeys: [
                     .isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey, .attributeModificationDateKey, .fileSizeKey
-                ]),
-                      values.isRegularFile == true, values.isSymbolicLink != true else { continue }
+                ]) else { continue }
+                if values.isSymbolicLink == true {
+                    // Only Markdown images follow a leaf alias. Never index it as
+                    // a note, a wiki embed or a directory to enumerate.
+                    if updateLinks != nil, isImage {
+                        let target = fileURL.resolvingSymlinksInPath()
+                        if target.path.hasPrefix(rootPrefix), FolderMover.isRegularFile(at: target) {
+                            files.append(rel)
+                        }
+                    }
+                    continue
+                }
+                guard values.isRegularFile == true else { continue }
                 if updateLinks != nil { files.append(rel) }
                 if ext != "md" {
                     guard isImage else { continue }
@@ -1323,7 +1334,7 @@ final class VaultStore {
                     }
                     path = (path as NSString).deletingLastPathComponent
                 }
-                destinations[previousPaths[id] ?? id] = id
+                destinations[images.markdownKey(previousPaths[id] ?? id)] = id
             }
             // Unreadable paths can veto an ambiguous lookup, but aren't
             // destinations the editor can open.
@@ -1354,6 +1365,8 @@ final class VaultStore {
                 notes: WikiLinkIndex(notes, previousPaths: previousPaths, unreadable: unreadable),
                 images: images.remapping(previousPaths)
             )
+            let roots = Set(paths.keys.map { ($0 as NSString).lastPathComponent.lowercased() })
+            let movingImages = previousPaths.keys.contains(where: WikiLinkIndex.isImage)
             var pending = undo?.files ?? [:]
             for i in notes.indices {
                 let note = notes[i]
@@ -1363,13 +1376,19 @@ final class VaultStore {
                 if undo?.failed.contains(priorID) == true { continue }
                 var count = receipt?.changedCount ?? 1
                 do {
-                    let planned = try changes.plan(note.content, from: priorID, to: id,
-                                                   before: before, after: after, destinations: destinations, undo: receipt)
+                    let candidate = receipt != nil || changes.isCandidate(
+                        note.content, moved: priorID != id, before: before, roots: roots, movingImages: movingImages
+                    )
+                    let planned = candidate ? try changes.plan(
+                        note.content, from: priorID, to: id, before: before, after: after,
+                        destinations: destinations, undo: receipt
+                    ) : []
                     let edits = planned.filter {
                         !(note.content as NSString).substring(with: $0.range).utf8.elementsEqual($0.text.utf8)
                     }
                     guard !edits.isEmpty else {
                         if undo == nil {
+                            // Even a noncandidate may contain a broken link Undo must not adopt.
                             changes.files[id] = .init(written: note.content, planned: planned, changedCount: 0)
                         }
                         continue

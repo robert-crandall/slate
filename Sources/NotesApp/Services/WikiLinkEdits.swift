@@ -30,6 +30,19 @@ struct WikiLinkEdits {
         skipped == 0 ? "" : " · \(skipped) link\(skipped == 1 ? "" : "s") skipped"
     }
 
+    func isCandidate(_ source: String, moved: Bool, before: Index, roots: Set<String>, movingImages: Bool) -> Bool {
+        guard source.contains("]") else { return false }
+        // A moving image can shadow a stationary embed's vault-root fallback.
+        if (moved || movingImages) && source.contains("![[") { return true }
+        if before.notes.containsLink(in: source, matching: { moves[$0] != nil }) { return true }
+        guard source.contains("](") || source.contains("]:") else { return false }
+        // From outside a moved subtree its old root must occur in the path,
+        // unless Markdown or URL escapes hide it from a literal search.
+        if moved || source.contains("%") || source.contains("&") || source.contains("\\") { return true }
+        let folded = source.lowercased()
+        return roots.contains { folded.contains($0) }
+    }
+
     fileprivate struct Link: Decodable {
         enum Kind: String, Decodable { case wiki, embed, markdown }
 
@@ -43,12 +56,16 @@ struct WikiLinkEdits {
         var isWikiNote: Bool { kind != .markdown && !isImage }
         var path: String { target.removingPercentEncoding ?? target }
 
+        func key(_ id: String, in index: Index) -> String {
+            isWikiNote ? id : index.images.markdownKey(id)
+        }
+
         func resolve(in index: Index, from note: String, strict: Bool = false) -> String? {
             if isWikiNote { return index.notes.resolve(target, strict: strict) }
-            if isImage { return index.images.resolve(target, from: note) }
+            if isImage { return index.images.resolve(target, from: note).map(index.images.markdownKey) }
             let path = self.path
             guard !path.hasSuffix("/"), !path.hasPrefix("//"), !path.contains("\\") else { return nil }
-            return VaultImageIndex.relativePath(path, from: path.hasPrefix("/") ? "" : note)
+            return VaultImageIndex.relativePath(path, from: path.hasPrefix("/") ? "" : note).map(index.images.markdownKey)
         }
 
         func replacement(for destination: String, in index: Index, from note: String) -> String? {
@@ -74,6 +91,8 @@ struct WikiLinkEdits {
             // backslash-escaped parentheses and the author's percent escapes.
             let original = path.split(separator: "/")
             let spelling = raw.split(separator: "/")
+            // One literal percent disables decoding of the entire new path.
+            let reuse = original.count == spelling.count && target.removingPercentEncoding != nil && !raw.contains("\\/")
             let literal = angle == true && !raw.contains("%20")
             var allowed = CharacterSet.urlPathAllowed
             allowed.remove(charactersIn: "%&:()")
@@ -81,8 +100,9 @@ struct WikiLinkEdits {
             var result = [String]()
             for (i, part) in components.enumerated() {
                 let suffix = original.count - (components.count - i)
-                if original.count == spelling.count,
-                   let match = [suffix, i].first(where: { original.indices.contains($0) && original[$0] == part }) {
+                if reuse, !(i == 0 && prefix.isEmpty && (part.contains(":") || part.hasPrefix("<"))),
+                   let match = [suffix, i].first(where: { original.indices.contains($0) && original[$0] == part }),
+                   angle == true || Self.balanced(spelling[match]) {
                     result.append(String(spelling[match]))
                 } else if let encoded = part.addingPercentEncoding(withAllowedCharacters: allowed) {
                     result.append(encoded)
@@ -91,6 +111,23 @@ struct WikiLinkEdits {
                 }
             }
             return prefix + result.joined(separator: "/")
+        }
+
+        // A parenthesis in a removed folder may have balanced one in the filename.
+        private static func balanced(_ part: Substring) -> Bool {
+            var depth = 0
+            var scalars = part.unicodeScalars.makeIterator()
+            while let scalar = scalars.next() {
+                switch scalar {
+                case "\\": _ = scalars.next()
+                case "(": depth += 1
+                case ")":
+                    guard depth > 0 else { return false }
+                    depth -= 1
+                default: break
+                }
+            }
+            return depth == 0
         }
     }
 
@@ -123,12 +160,13 @@ struct WikiLinkEdits {
                 let link = edit.link
                 let range = NSRange(location: edit.range.location + delta, length: edit.text.utf16.count)
                 delta += range.length - edit.range.length
-                let destination = link.isWikiNote ? moves[edit.destination] : destinations[edit.destination]
+                let old = link.key(edit.destination, in: before)
+                let destination = link.isWikiNote ? moves[old] : destinations[old]
                 guard let destination else {
                     skipped += 1
                     continue
                 }
-                let replacement = link.resolve(in: after, from: id) == destination
+                let replacement = link.resolve(in: after, from: id) == link.key(destination, in: after)
                     ? link.raw : link.replacement(for: destination, in: after, from: id)
                 guard let replacement else {
                     skipped += 1
@@ -142,10 +180,11 @@ struct WikiLinkEdits {
             guard let old = link.resolve(in: before, from: priorID, strict: true),
                   let destination = link.isWikiNote ? moves[old] : destinations[old] else { return nil }
             let range = NSRange(location: link.start, length: link.raw.utf16.count)
-            if link.resolve(in: after, from: id) == destination {
+            let destinationKey = link.key(destination, in: after)
+            if link.resolve(in: after, from: id) == destinationKey {
                 if link.isWikiNote {
                     unchanged[destination, default: [:]][link.target, default: 0] += 1
-                } else if old != destination || (link.isImage && priorID != id) {
+                } else if old != destinationKey || (link.isImage && priorID != id) {
                     // Adjacent files can move together, then separate on an Undo collision.
                     return Edit(range: range, text: link.raw, destination: destination, link: link)
                 }

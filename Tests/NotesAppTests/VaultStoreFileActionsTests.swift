@@ -2535,6 +2535,101 @@ final class VaultStoreFileActionsTests: XCTestCase {
 
     // MARK: - Note Rename
 
+    func testMovedLinksMatchAssetCaseByVolumeButRequireExactMarkdownPaths() throws {
+        let original = "![photo](photo.png) [file](file.pdf) [note](b.md) ![missing](other.png)"
+        let source = try writeNote("Work/A.md", content: original)
+        try writeNote("Work/Photo.PNG")
+        try writeNote("Work/File.PDF")
+        try writeNote("Work/B.md")
+        try writeNote("New/photo.png")
+        try writeNote("New/file.pdf")
+        try writeNote("Elsewhere/other.png")
+        let store = makeStore()
+        store.openWikiLink("Work/A")
+        store.moveNote(try XCTUnwrap(store.selectedNote), toFolder: "New")
+        let caseSensitive = try vaultRoot.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+            .volumeSupportsCaseSensitiveNames
+        let expected = "![photo](../Work/Photo.PNG) [file](../Work/File.PDF) [note](b.md) ![missing](other.png)"
+        XCTAssertEqual(store.editorText, caseSensitive == false ? expected : original)
+        try XCTUnwrap(store.toast?.undoAction)()
+        XCTAssertEqual(try NoteFile.read(source), original)
+    }
+
+    func testMovedLinksRebaseOnlyInVaultLeafImageSymlinksForMarkdown() throws {
+        let original = "![ok](alias.png) ![[alias.png]] ![external](outside.png) ![dir](alias/photo.png) [note](alias.md)"
+        let source = try writeNote("Work/A.md", content: original)
+        let image = try writeNote("Assets/photo.png", content: "image")
+        let outside = try writeNote("outside.png", in: tempRoot)
+        let note = try writeNote("B.md", content: "[source](Work/A.md)")
+        for (name, target) in [("alias.png", image), ("outside.png", outside),
+                               ("alias", image.deletingLastPathComponent()), ("alias.md", note)] {
+            try FileManager.default.createSymbolicLink(at: vaultRoot.appendingPathComponent("Work/\(name)"),
+                                                      withDestinationURL: target)
+        }
+        let store = makeStore()
+        store.openWikiLink("Work/A")
+        store.moveNote(try XCTUnwrap(store.selectedNote), toFolder: "New")
+        XCTAssertEqual(store.editorText,
+            "![ok](../Work/alias.png) ![[alias.png]] ![external](outside.png) ![dir](alias/photo.png) [note](alias.md)")
+        XCTAssertNil(store.images.resolve("alias.png", from: "Work/A.md"))
+        XCTAssertTrue(FolderMover.isSymbolicLink(at: vaultRoot.appendingPathComponent("Work/alias.md")))
+        XCTAssertEqual(try NoteFile.read(image), "image")
+        try XCTUnwrap(store.toast?.undoAction)()
+        XCTAssertEqual(try NoteFile.read(source), original)
+    }
+
+    func testMovedLinksFindShadowedEmbedsAndEscapedFolderReferences() throws {
+        try writeNote("Local/photo.png")
+        try writeNote("Other/Old/photo.png")
+        let ref = try writeNote("Other/Ref.md", content: "![[Local/photo.png]]")
+        let definition = try writeNote("Index.md", content: "[asset]: Other/%4Fld/photo.png")
+        let entity = try writeNote("Entity.md", content: "![asset](Other/&#79;ld/photo.png)")
+        let store = makeStore()
+        store.renameFolder("Other/Old", to: "Local")
+        XCTAssertEqual(try NoteFile.read(ref), "![[../Local/photo.png]]")
+        XCTAssertEqual(try NoteFile.read(definition), "[asset]: Other/Local/photo.png")
+        XCTAssertEqual(try NoteFile.read(entity), "![asset](Other/Local/photo.png)")
+        try XCTUnwrap(store.toast?.undoAction)()
+        XCTAssertEqual(try NoteFile.read(ref), "![[Local/photo.png]]")
+        XCTAssertEqual(try NoteFile.read(definition), "[asset]: Other/%4Fld/photo.png")
+        XCTAssertEqual(try NoteFile.read(entity), "![asset](Other/&#79;ld/photo.png)")
+    }
+
+    func testMovedLinksEscapeParenthesesPreviouslyBalancedAcrossComponents() throws {
+        try writeNote("old(/a).md")
+        let original = "[one](old(/a).md)"
+        let ref = try writeNote("Ref.md", content: original)
+        let store = makeStore()
+        store.renameFolder("old(", to: "New Folder")
+        XCTAssertEqual(try NoteFile.read(ref), "[one](New%20Folder/a%29.md)")
+        try XCTUnwrap(store.toast?.undoAction)()
+        XCTAssertEqual(try NoteFile.read(ref), original)
+    }
+
+    func testMovedLinksEscapeLiteralPercentAlongsideNewEscapes() throws {
+        let original = "[percent](100%.md)"
+        let source = try writeNote("My Folder/A.md", content: original)
+        try writeNote("My Folder/100%.md")
+        let store = makeStore()
+        store.openWikiLink("My Folder/A")
+        store.moveNote(try XCTUnwrap(store.selectedNote), toFolder: "Docs")
+        XCTAssertEqual(store.editorText, "[percent](../My%20Folder/100%25.md)")
+        try XCTUnwrap(store.toast?.undoAction)()
+        XCTAssertEqual(try NoteFile.read(source), original)
+    }
+
+    func testMovedLinksEscapeLeadingScheme() throws {
+        let original = "[colon](Docs/part:one.md)"
+        let source = try writeNote("A.md", content: original)
+        try writeNote("Docs/part:one.md")
+        let store = makeStore()
+        store.openWikiLink("A")
+        store.moveNote(try XCTUnwrap(store.selectedNote), toFolder: "Docs")
+        XCTAssertEqual(store.editorText, "[colon](part%3Aone.md)")
+        try XCTUnwrap(store.toast?.undoAction)()
+        XCTAssertEqual(try NoteFile.read(source), original)
+    }
+
     func testMovedLinksUseFreshBodyRangesAndUnambiguousTargets() throws {
         try writeNote("Team/Plan.md")
         try writeNote("Other/Plan.md")
@@ -2566,7 +2661,7 @@ final class VaultStoreFileActionsTests: XCTestCase {
         [code](B.md)
         ~~~
         """
-        let old = prefix + #"[![alt](photo.png 'img')](  ./B.md?q=1#Hi "title" ) ![[ photo.png |300]]"# +
+        let old = prefix + #"[![alt](photo.png 'img')](  ./B.md?q=1#Hi "title" ) ![[photo.png|300]]"# +
             "\r\n\r\n[pdf]: <A file.pdf#page=3>  'PDF'\r\n\r\n" + untouched
         let original = try writeNote("Work/A.md", content: old)
         try writeNote("Work/B.md")
@@ -2578,7 +2673,7 @@ final class VaultStoreFileActionsTests: XCTestCase {
         store.openWikiLink("Work/A")
         try writeNote("Work/A file.pdf")
         store.moveNote(try XCTUnwrap(store.selectedNote), toFolder: "New")
-        let expected = prefix + #"[![alt](../Work/photo.png 'img')](  ../Work/B.md?q=1#Hi "title" ) ![[ ../Work/photo.png |300]]"# +
+        let expected = prefix + #"[![alt](../Work/photo.png 'img')](  ../Work/B.md?q=1#Hi "title" ) ![[../Work/photo.png|300]]"# +
             "\r\n\r\n[pdf]: <../Work/A file.pdf#page=3>  'PDF'\r\n\r\n" + untouched
         XCTAssertEqual(Data(store.editorText.utf8), Data(expected.utf8))
         XCTAssertEqual(try NoteFile.read(ref), "[in](New/A.md) [[A]]")
