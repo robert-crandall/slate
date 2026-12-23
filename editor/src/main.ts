@@ -3,6 +3,7 @@ import { Editor } from "@tiptap/core";
 import { parse, save, extract } from "../vendor/lydie-markdown/src/index";
 import type { ParseResult } from "../vendor/lydie-markdown/src/index";
 import { buildExtensions } from "./extensions";
+import { loadNoteContent } from "./load-note";
 import { SlashMenuController } from "./slash-menu";
 import { FindBarController } from "./find-bar";
 
@@ -144,7 +145,7 @@ window.notesBridge = {
     const parsed = parse(markdown);
     lastParse = parsed;
     editor.setEditable(!readOnly);
-    editor.commands.setContent(parsed.doc.toJSON(), { emitUpdate: false });
+    loadNoteContent(editor, parsed);
     window.scrollTo({ top: 0 });
     isLoading = false;
     findBar.reset();
