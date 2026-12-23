@@ -1,5 +1,5 @@
 import "./theme.css";
-import { Editor } from "@tiptap/core";
+import { Editor, type JSONContent } from "@tiptap/core";
 import { closeHistory } from "@tiptap/pm/history";
 import { Selection } from "@tiptap/pm/state";
 import { parse, save, extract, plainText } from "../vendor/lydie-markdown/src/index";
@@ -13,6 +13,7 @@ import type { WikiSuggestion } from "./wiki-link";
 import { FindBarController } from "./find-bar";
 import { closeLinkEditor, openLinkEditor } from "./link-editor";
 import { closeLanguagePicker } from "./code-language";
+import { refreshCodeSyntax } from "./code-syntax";
 import { imageFiles, insertImages, type DropPoint } from "./image-insertion";
 
 declare global {
@@ -38,6 +39,8 @@ interface HeadingPayload {
 }
 
 interface NotesBridgeAPI {
+  printSnapshot: (path: string, generation: number) => Promise<JSONContent | null>;
+  renderPrint: (payload: { path: string; generation: number } & ({ doc: JSONContent } | { markdown: string })) => Promise<void>;
   dropImages: (drop: DropPoint & { token: string; path: string; generation: number }) => Promise<void>;
   loadDocument: (payload: { markdown: string; path: string; readOnly: boolean; generation: number; propertiesExpanded: boolean }) => void;
   applyLinkEdits: (payload: { markdown: string; path: string; generation: number }) => void;
@@ -284,6 +287,31 @@ function linkedHeadingIndex(heading: string, preferSlug: boolean) {
 }
 
 window.notesBridge = {
+  async printSnapshot(path, generation) {
+    if (pendingImages.size) await Promise.all(pendingImages);
+    if (isLoading || path !== currentPath || generation !== currentGeneration) return null;
+    return editor.getJSON();
+  },
+  async renderPrint(payload) {
+    if (location.search !== "?print") throw new Error("Expected an isolated print view");
+    currentPath = payload.path;
+    currentGeneration = payload.generation;
+    document.documentElement.dataset.mode = "light";
+    document.documentElement.dataset.print = "";
+    const doc = "doc" in payload ? payload.doc : parse(payload.markdown).doc.toJSON();
+    editor.commands.setContent(doc, { emitUpdate: false, errorOnInvalidContent: true });
+    refreshCodeSyntax(editor.view);
+
+    // Broken images reject individually. A stalled remote image must not hold the dialog open.
+    const images = Array.from(surface.querySelectorAll<HTMLImageElement>("img[src]"));
+    await Promise.race([
+      Promise.allSettled(images.map(image => image.decode())),
+      new Promise(resolve => setTimeout(resolve, 5000)),
+    ]);
+    for (const image of images) {
+      if (!image.naturalWidth) image.replaceWith(image.alt);
+    }
+  },
   async dropImages(drop) {
     if (drop.path !== currentPath || drop.generation !== currentGeneration) return;
     await saveImages(drop.token, drop);

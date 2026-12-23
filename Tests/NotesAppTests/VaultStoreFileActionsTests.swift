@@ -1,3 +1,4 @@
+import PDFKit
 import WebKit
 import SwiftUI
 import XCTest
@@ -77,13 +78,10 @@ final class VaultStoreFileActionsTests: XCTestCase {
 
     private func bundledEditor(for store: VaultStore) async throws -> WKWebView {
         let bridge = store.editorController
-        let config = WKWebViewConfiguration()
+        let config = WebEditorView.configuration(for: store)
         let coordinator = WebEditorView.Coordinator(store: store, controller: bridge)
         config.userContentController.add(coordinator, name: "notesBridge")
         config.userContentController.addScriptMessageHandler(coordinator, contentWorld: .page, name: "saveImages")
-        let bundle = try XCTUnwrap(Bundle.module.url(forResource: "EditorBundle", withExtension: nil))
-        config.setURLSchemeHandler(EditorBundleSchemeHandler(bundleDir: bundle), forURLScheme: "notes-editor")
-        config.setURLSchemeHandler(VaultAssetSchemeHandler(store: store), forURLScheme: "notes-vault")
         let web = ImageDropWebView(frame: CGRect(x: 0, y: 0, width: 700, height: 500), configuration: config)
         web.coordinator = coordinator
         bridge.attach(webView: web)
@@ -1048,6 +1046,107 @@ final class VaultStoreFileActionsTests: XCTestCase {
                                                    in: nil, contentWorld: .page)
         }
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: vaultRoot.path), ["Draft.md"])
+    }
+
+    func testPrintCapturesLiveEditsWithoutChangingTheEditor() async throws {
+        try writeNote("Plan.md", content: "# Old\n\nA short paragraph\n")
+        let store = makeStore()
+        store.openWikiLink("Plan")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        store.editorController.setTheme(style: .quietStudio, scheme: .dark)
+        let job = NotePrintJob(store: store)
+        _ = try await web.callAsyncJavaScript("""
+            \(Self.pasteScript)
+            await replace('h1', 'Unsaved');
+            getSelection().setBaseAndExtent(editor.querySelector('h1').firstChild, 0,
+                                            editor.querySelector('h1').firstChild, 3);
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertFalse(store.editorText.contains("Unsaved"))
+        let operation = try await job.prepare()
+        XCTAssertEqual(operation.jobTitle, "Plan")
+        let printed = try await job.webView.evaluateJavaScript("document.body.innerText")
+        XCTAssertEqual((printed as? String)?.components(separatedBy: .newlines).filter { !$0.isEmpty },
+                       ["Unsaved", "A short paragraph"])
+        let state = try await web.callAsyncJavaScript("""
+            const editor = document.querySelector('.ProseMirror');
+            const result = [document.documentElement.dataset.mode, getSelection().toString()];
+            editor.dispatchEvent(new KeyboardEvent('keydown', {key:'z', metaKey:true, bubbles:true, cancelable:true}));
+            return [...result, editor.querySelector('h1').textContent];
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(state as? [String], ["dark", "Uns", "Old"])
+        store.editorController.setReadOnly(true)
+        XCTAssertTrue(store.canPrintNote)
+        store.editorLoadGeneration += 1
+        do {
+            _ = try await NotePrintJob(store: store).prepare()
+            XCTFail("Printed a stale editor generation")
+        } catch is CancellationError {}
+    }
+
+    func testPrintMarkdownRendersWholeDraftToPDFWithImagesAndSyntax() async throws {
+        _ = NSApplication.shared
+        let store = makeStore()
+        store.editorSurfaceMode = .source
+        XCTAssertFalse(store.canPrintNote)
+        let note = try writeNote("Work/Report.md", content: "On disk")
+        try writeNote("Work/chart.svg", content: """
+            <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="80"><rect width="1000" height="80"/></svg>
+            """)
+        store.reloadVault()
+        store.openWikiLink("Work/Report")
+        store.editorText = """
+            ---
+            title: PrivateProperty
+            ---
+            # StartHere
+
+            ![chart](chart.svg)
+
+            ![[chart.svg|100]]
+
+            ![[missing.png]]
+
+            ![MissingChart](missing.png)
+
+            ```js
+            const message = "Hello"
+            ```
+
+            \(String(repeating: "A paragraph.\n\n", count: 90))
+            **EndHere**
+            """
+        XCTAssertTrue(store.canPrintNote)
+        let job = NotePrintJob(store: store)
+        let output = tempRoot.appendingPathComponent("Report.pdf")
+        let info = NSPrintInfo.shared.copy() as! NSPrintInfo
+        info.jobDisposition = .save
+        info.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] = output
+        let operation = try await job.prepare(printInfo: info)
+        let rendered = try await job.webView.evaluateJavaScript("""
+            [...document.querySelectorAll('img.vault-image, img.image-embed')].map(image => image.naturalWidth.toString())
+                .concat(document.querySelector('pre .syntax-keyword')?.textContent)
+            """)
+        XCTAssertEqual(rendered as? [String], ["1000", "1000", "const"])
+        operation.showsPrintPanel = false
+        operation.showsProgressPanel = false
+        guard operation.printInfo.jobDisposition == .save,
+              operation.printInfo.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] as? URL == output else {
+            return XCTFail("Expected a file-only print operation")
+        }
+        let window = NSWindow(contentRect: job.webView.bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        await job.present(operation, in: window)
+        let pdf = try XCTUnwrap(PDFDocument(url: output))
+        XCTAssertGreaterThan(pdf.pageCount, 1)
+        let text = try XCTUnwrap(pdf.string)
+        XCTAssertTrue(text.contains("StartHere"))
+        XCTAssertTrue(text.contains("EndHere"))
+        XCTAssertTrue(text.contains("Hello"))
+        XCTAssertTrue(text.contains("MissingChart"))
+        for excluded in ["Copy", "PrivateProperty", "Properties", "**", "# StartHere"] {
+            XCTAssertFalse(text.contains(excluded), excluded)
+        }
+        XCTAssertEqual(try NoteFile.read(note), "On disk")
     }
 
     func testImageEmbedsInBundledEditor() async throws {

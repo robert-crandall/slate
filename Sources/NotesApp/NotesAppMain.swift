@@ -439,5 +439,14 @@ private struct SlateFileCommands: Commands {
             }
             .keyboardShortcut("s", modifiers: [.command, .shift])
         }
+
+        CommandGroup(replacing: .printItem) {
+            Button("Print…") {
+                guard let window = appDelegate.mainWindow, window.isVisible else { return }
+                store.printNote(in: window)
+            }
+            .keyboardShortcut("p", modifiers: .command)
+            .disabled(!store.canPrintNote)
+        }
     }
 }

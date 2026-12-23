@@ -395,11 +395,8 @@ struct WebEditorView: NSViewRepresentable {
         Coordinator(store: store, controller: controller)
     }
 
-    func makeNSView(context: Context) -> WKWebView {
+    static func configuration(for store: VaultStore) -> WKWebViewConfiguration {
         let config = WKWebViewConfiguration()
-        config.userContentController.add(context.coordinator, name: "notesBridge")
-        config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "saveImages")
-
         let bundleURL = Bundle.main.url(forResource: "EditorBundle", withExtension: nil)
             ?? Bundle.module.url(forResource: "EditorBundle", withExtension: nil)
         if let bundleURL {
@@ -409,7 +406,13 @@ struct WebEditorView: NSViewRepresentable {
             VaultAssetSchemeHandler(store: store),
             forURLScheme: "notes-vault"
         )
+        return config
+    }
 
+    func makeNSView(context: Context) -> WKWebView {
+        let config = Self.configuration(for: store)
+        config.userContentController.add(context.coordinator, name: "notesBridge")
+        config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "saveImages")
         let webView = ImageDropWebView(frame: .zero, configuration: config)
         webView.coordinator = context.coordinator
         webView.setValue(false, forKey: "drawsBackground")
