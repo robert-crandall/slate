@@ -17,8 +17,23 @@ struct VaultImageIndex: Equatable {
         caseSensitive ? path : path.lowercased()
     }
 
+    // Note navigation looks up an exact ID. Assets are opened by the filesystem.
+    func markdownKey(_ path: String) -> String {
+        path.lowercased().hasSuffix(".md") ? path : key(path)
+    }
+
     mutating func add(_ path: String, modified: Date) {
         paths[key((path as NSString).lastPathComponent), default: [:]][path] = modified
+    }
+
+    func remapping(_ moves: [String: String]) -> Self {
+        var result = Self(caseSensitive: caseSensitive)
+        for names in paths.values {
+            for (path, modified) in names {
+                result.add(moves[path] ?? path, modified: modified)
+            }
+        }
+        return result
     }
 
     func resolve(_ target: String, from note: String) -> String? {

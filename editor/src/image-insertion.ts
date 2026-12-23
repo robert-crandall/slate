@@ -6,6 +6,10 @@ import type { EditorView } from "@tiptap/pm/view";
 export type DropPoint = { left: number; top: number };
 type Upload = { name?: string; base64: string };
 
+export function escapeImagePercents(src: string) {
+  return src.replace(/%(?![0-9a-f]{2})/gi, "%25");
+}
+
 function dropPosition(view: EditorView, point: DropPoint) {
   // Finder accepts drops in the web view's padding, outside ProseMirror's hit area.
   const box = view.dom.getBoundingClientRect();

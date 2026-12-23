@@ -353,7 +353,7 @@ final class VaultStore {
 
     private func reindexVault(
         autoSelectFallback: Bool = true, checkEditor: Bool = false,
-        updateLinks: ((inout [NoteItem], WikiLinkIndex, [String]) -> Void)? = nil
+        updateLinks: ((inout [NoteItem], WikiLinkIndex, [String], [String], VaultImageIndex) -> Void)? = nil
     ) {
         let rootURL = vaultURL.standardizedFileURL.resolvingSymlinksInPath()
         let rootPrefix = rootURL.path.hasSuffix("/") ? rootURL.path : rootURL.path + "/"
@@ -361,6 +361,7 @@ final class VaultStore {
 
         var loaded: [NoteItem] = []
         var unreadable: [String] = []
+        var files: [String] = []
         let volume = try? rootURL.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
         var images = VaultImageIndex(caseSensitive: volume?.volumeSupportsCaseSensitiveNames != false)
         var selectedReadFailed = false
@@ -416,12 +417,26 @@ final class VaultStore {
                 }
 
                 let ext = fileURL.pathExtension.lowercased()
-                guard ext == "md" || VaultImageIndex.mimeTypes[ext] != nil else { continue }
+                let isImage = VaultImageIndex.mimeTypes[ext] != nil
+                guard updateLinks != nil || ext == "md" || isImage else { continue }
                 guard let values = try? fileURL.resourceValues(forKeys: [
-                    .isRegularFileKey, .contentModificationDateKey, .attributeModificationDateKey, .fileSizeKey
-                ]),
-                      values.isRegularFile == true else { continue }
+                    .isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey, .attributeModificationDateKey, .fileSizeKey
+                ]) else { continue }
+                if values.isSymbolicLink == true {
+                    // Only Markdown images follow a leaf alias. Never index it as
+                    // a note, a wiki embed or a directory to enumerate.
+                    if updateLinks != nil, isImage {
+                        let target = fileURL.resolvingSymlinksInPath()
+                        if target.path.hasPrefix(rootPrefix), FolderMover.isRegularFile(at: target) {
+                            files.append(rel)
+                        }
+                    }
+                    continue
+                }
+                guard values.isRegularFile == true else { continue }
+                if updateLinks != nil { files.append(rel) }
                 if ext != "md" {
+                    guard isImage else { continue }
                     // A replacement can preserve the original file's modification time.
                     images.add(rel, modified: values.attributeModificationDate ?? values.contentModificationDate ?? .distantPast)
                     continue
@@ -477,7 +492,7 @@ final class VaultStore {
         indexedWrites.removeAll()
         loaded.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
         let index = WikiLinkIndex(loaded)
-        updateLinks?(&loaded, index, unreadable)
+        updateLinks?(&loaded, index, unreadable, files, images)
         allNotes = loaded
         wikiLinks = index
         if self.images != images {
@@ -1298,18 +1313,19 @@ final class VaultStore {
         }
     }
 
-    // MARK: - Incoming links
+    // MARK: - Links affected by moves
 
     private func reindexAfterMove(
         _ paths: [String: String], followingSelection: Bool = true, undo: WikiLinkEdits? = nil
     ) -> WikiLinkEdits {
         let origins = Dictionary(uniqueKeysWithValues: paths.map { ($1, $0) })
         var changes = WikiLinkEdits()
-        reindexVault { [self] notes, index, unreadable in
+        reindexVault { [self] notes, index, unreadable, files, images in
             // Expand moved files and whole subtrees from the scan, not the
             // watcher cache. A sync may have added descendants before the move.
             var previousPaths = [String: String]()
-            for id in notes.map(\.id) + unreadable {
+            var destinations = [String: String]()
+            for id in files {
                 var path = id
                 while !path.isEmpty {
                     if let origin = origins[path] {
@@ -1318,6 +1334,7 @@ final class VaultStore {
                     }
                     path = (path as NSString).deletingLastPathComponent
                 }
+                destinations[images.markdownKey(previousPaths[id] ?? id)] = id
             }
             // Unreadable paths can veto an ambiguous lookup, but aren't
             // destinations the editor can open.
@@ -1325,7 +1342,10 @@ final class VaultStore {
                 previousPaths[note.id].map { ($0, note.id) }
             })
             changes.moves = moves
-            let after = unreadable.isEmpty ? index : WikiLinkIndex(notes, unreadable: unreadable)
+            let after = WikiLinkEdits.Index(
+                notes: unreadable.isEmpty ? index : WikiLinkIndex(notes, unreadable: unreadable),
+                images: images
+            )
             if followingSelection, let id = selectedNoteID, let moved = moves[id] {
                 selectedNoteID = moved
                 if failedSaveDrafts[moved] == nil {
@@ -1336,32 +1356,43 @@ final class VaultStore {
             // was never rewritten, so report it rather than changing user text.
             if let undo {
                 for (id, targets) in undo.unchanged {
-                    for (target, count) in targets where moves[id] == nil || after.resolve(target) != moves[id] {
+                    for (target, count) in targets where moves[id] == nil || after.notes.resolve(target) != moves[id] {
                         changes.skipped += count
                     }
                 }
             }
-            let before = WikiLinkIndex(notes, previousPaths: previousPaths, unreadable: unreadable)
+            let before = WikiLinkEdits.Index(
+                notes: WikiLinkIndex(notes, previousPaths: previousPaths, unreadable: unreadable),
+                images: images.remapping(previousPaths)
+            )
+            let roots = Set(paths.keys.map { ($0 as NSString).lastPathComponent.lowercased() })
+            let movingImages = previousPaths.keys.contains(where: WikiLinkIndex.isImage)
             var pending = undo?.files ?? [:]
             for i in notes.indices {
                 let note = notes[i]
                 let id = note.id
                 let priorID = previousPaths[id] ?? id
                 let receipt = pending.removeValue(forKey: priorID)
-                if let undo {
-                    if undo.failed.contains(priorID) || undo.untouched[priorID]?.utf8.elementsEqual(note.content.utf8) == true {
+                if undo?.failed.contains(priorID) == true { continue }
+                var count = receipt?.changedCount ?? 1
+                do {
+                    let candidate = receipt != nil || changes.isCandidate(
+                        note.content, moved: priorID != id, before: before, roots: roots, movingImages: movingImages
+                    )
+                    let planned = candidate ? try changes.plan(
+                        note.content, from: priorID, to: id, before: before, after: after,
+                        destinations: destinations, undo: receipt
+                    ) : []
+                    let edits = planned.filter {
+                        !(note.content as NSString).substring(with: $0.range).utf8.elementsEqual($0.text.utf8)
+                    }
+                    guard !edits.isEmpty else {
+                        if undo == nil {
+                            // Even a noncandidate may contain a broken link Undo must not adopt.
+                            changes.files[id] = .init(written: note.content, planned: planned, changedCount: 0)
+                        }
                         continue
                     }
-                } else {
-                    changes.untouched[id] = note.content
-                }
-                // Scan candidates once, even for a whole folder. Only the
-                // Markdown parser can decide which ranges are safe to edit.
-                if receipt == nil && !before.containsLink(in: note.content, matching: { moves[$0] != nil }) { continue }
-                var count = receipt?.inverse.count ?? 0
-                do {
-                    let edits = try changes.plan(note.content, before: before, after: after, undo: receipt)
-                    guard !edits.isEmpty else { continue }
                     count = edits.count
                     changes.failed.insert(id)
                     guard failedSaveDrafts[id] == nil else {
@@ -1376,7 +1407,7 @@ final class VaultStore {
                         continue
                     }
                     let update = WikiLinkEdits.apply(edits, to: note.content)
-                    let data = Data(update.written.utf8)
+                    let data = Data(update.utf8)
                     var recovery: FileIdentity?
                     switch try NoteFile.save(data, to: url, expected: bytes, recoveryIdentity: &recovery, exchange: exchangeNote) {
                     case .saved: break
@@ -1391,16 +1422,15 @@ final class VaultStore {
                     }
                     if undo == nil {
                         changes.failed.remove(id)
-                        changes.untouched.removeValue(forKey: id)
-                        changes.files[id] = update
+                        changes.files[id] = .init(written: update, planned: planned, changedCount: count)
                     }
-                    notes[i] = note.replacingContent(update.written)
+                    notes[i] = note.replacingContent(update)
                     if id == selectedNoteID {
                         // An external revision needs the normal reindex reload,
                         // not splices against the previous editor offsets.
                         guard editorText.utf8.elementsEqual(bytes) else { continue }
                         sessions[id]?.baseline = data
-                        editorText = update.written
+                        editorText = update
                         if editorSurfaceMode == .source {
                             if let view = editorController.sourceView, view.string.utf8.elementsEqual(bytes) {
                                 view.reloadMarkdown(editorText, edits: edits)
@@ -1412,11 +1442,12 @@ final class VaultStore {
                         sessions.removeValue(forKey: id)
                     }
                 } catch {
+                    changes.failed.insert(id)
                     changes.skipped += count
                     errorBanner = ErrorBanner(summary: "Could not update links in \(id)", details: error.localizedDescription, retryAction: nil)
                 }
             }
-            changes.skipped += pending.values.reduce(0) { $0 + $1.inverse.count }
+            changes.skipped += pending.values.reduce(0) { $0 + $1.changedCount }
         }
         return changes
     }

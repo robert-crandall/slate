@@ -54,7 +54,9 @@ Type `[[` in the editor to search active notes by name or path. Click a suggesti
 
 Slate inserts the note name when possible. For duplicate names, it includes just enough folders to distinguish the note. An exact vault-relative path wins over a longer path with the same ending. Backlinks use the same rule.
 
-When you rename, move, archive, or restore notes or folders in Slate, Slate updates broken wiki links and note embeds that clearly pointed to the moved notes. It keeps headings, aliases, and links that still work. It leaves ambiguous links, code, frontmatter, image embeds, and relative Markdown links alone. The move notification reports skipped updates. **Undo** restores the original links in unchanged notes. In notes you edited afterward, it updates only links that would break on the way back.
+When you rename, move, archive, or restore a note or folder, Slate updates links to and from it that would break or point somewhere else. This includes wiki links, note and image embeds, Markdown links and images, and reference definitions for notes, PDFs, and other files in the vault. Moving a note leaves its attachments in place. Moving a folder takes its contents with it.
+
+Slate keeps labels, titles, headings, aliases, and links that still work. It leaves missing or ambiguous targets, web URLs, code, frontmatter, and raw HTML alone. The move notification reports skipped updates. **Undo** restores the original link spelling in unchanged notes unless a name conflict requires a different path. In notes you edited afterward, it updates only links that would break or change targets on the way back.
 
 When Slate changes links in the open note, it keeps your edits and cursor but clears the editor's undo history. Use **Undo** in the move notification to reverse the move and its link updates.
 

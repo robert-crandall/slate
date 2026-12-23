@@ -14,7 +14,7 @@ import { FindBarController } from "./find-bar";
 import { closeLinkEditor, openLinkEditor } from "./link-editor";
 import { closeLanguagePicker } from "./code-language";
 import { refreshCodeSyntax } from "./code-syntax";
-import { imageFiles, insertImages, type DropPoint } from "./image-insertion";
+import { escapeImagePercents, imageFiles, insertImages, type DropPoint } from "./image-insertion";
 
 declare global {
   interface Window {
@@ -72,7 +72,7 @@ function resolveVaultImageSrc(src: string, currentPath: string): string {
   if (/^(https?:|data:|notes-vault:)/i.test(src)) return src;
   const dir = currentPath.split("/").slice(0, -1).map(part => encodeURIComponent(part) + "/").join("");
   // A literal percent in an existing link must not prevent decoding the note folder.
-  const target = src.replace(/%(?![0-9a-f]{2})/gi, "%25");
+  const target = escapeImagePercents(src);
   const combined = target.startsWith("/") ? target.slice(1) : dir + target;
   return `notes-vault:///${encodeURI(combined)}`;
 }

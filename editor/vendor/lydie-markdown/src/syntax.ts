@@ -684,6 +684,9 @@ function parserFor(kinds: AutolinkKinds): Parser {
 
 // Parses Markdown (without frontmatter) into mdast with source positions.
 // `kinds`: which literal autolinks to look for (tests pass all of them to compare).
-export function parseMdast(markdown: string, kinds = autolinkKinds(markdown)): Root {
-  return fromMarkdown(markdown, parserFor(kinds));
+export function parseMdast(markdown: string, kinds = autolinkKinds(markdown), extra?: FromMarkdownExtension): Root {
+  const parser = parserFor(kinds);
+  return fromMarkdown(markdown, extra
+    ? { ...parser, mdastExtensions: [...parser.mdastExtensions, extra] }
+    : parser);
 }
