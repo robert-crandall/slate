@@ -227,10 +227,14 @@ const MathInlineNode = Node.create({
   },
 });
 
+// Allow links through block conversions and joins until appendTransaction expands them.
+const literalBlockContent = "(text | wikiLink)*";
+const EditorCodeBlock = CodeBlock.extend({ content: literalBlockContent });
+
 const MathBlockNode = Node.create({
   name: "mathBlock",
   group: "block",
-  content: "text*",
+  content: literalBlockContent,
   marks: "",
   code: true,
   defining: true,
@@ -375,9 +379,6 @@ function createVaultImageExtension(callbacks: EditorCallbacks) {
   });
 }
 
-// Let links survive ProseMirror's content checks on block conversions and joins.
-const EditorCodeBlock = CodeBlock.extend({ content: "(text | wikiLink)*" });
-
 function createCodeBlockChromeExtension(callbacks: EditorCallbacks) {
   return Extension.create({
     name: "codeBlockChrome",
@@ -394,9 +395,10 @@ function createCodeBlockChromeExtension(callbacks: EditorCallbacks) {
             if (!end || end.b <= from) return null;
             const tr = state.tr;
             doc.nodesBetween(from, end.b, (node, pos, parent) => {
-              if (node.type !== schema.nodes.wikiLink || parent?.type !== schema.nodes.codeBlock) return;
+              if (node.type !== schema.nodes.wikiLink) return;
+              if (!parent?.type.spec.code && !schema.marks.code.isInSet(node.marks)) return;
               const start = tr.mapping.map(pos);
-              tr.replaceWith(start, start + node.nodeSize, schema.text(wikiSyntax(node)));
+              tr.replaceWith(start, start + node.nodeSize, schema.text(wikiSyntax(node), node.marks));
             });
             return tr.docChanged ? tr : null;
           },
@@ -467,13 +469,14 @@ function createCodeBlockChromeExtension(callbacks: EditorCallbacks) {
 
 export function buildExtensions(callbacks: EditorCallbacks) {
   return [
+    // TipTap runs keymaps in reverse order. Let StarterKit undo fence input before exiting code.
+    EditorCodeBlock.configure({ HTMLAttributes: { class: "code-block" } }),
     StarterKit.configure({
       link: false,
       underline: false,
       heading: { levels: [1, 2, 3, 4, 5, 6] },
       codeBlock: false,
     }),
-    EditorCodeBlock.configure({ HTMLAttributes: { class: "code-block" } }),
     createCodeBlockChromeExtension(callbacks),
     FindHighlightExtension,
     Link.configure({

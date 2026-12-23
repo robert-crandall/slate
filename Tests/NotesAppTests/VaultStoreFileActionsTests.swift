@@ -161,6 +161,20 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(store.backlinksForSelectedNote.map(\.id), ["References.md"])
     }
 
+    func testWikiLinkExactPathPrecedesStrippedSuffixAndActiveTitlePrecedesArchive() throws {
+        try writeNote("Docs/Plan.md.md")
+        try writeNote("Deep/Docs/Plan.md")
+        try writeNote("Work/Old.md.md")
+        try writeNote("_archive/Old.md")
+        try writeNote("References.md", content: "[[Docs/Plan.md]] [[Old.md]]")
+        let store = makeStore()
+        store.openWikiLink("Docs/Plan.md")
+        XCTAssertEqual(store.selectedNoteID, "Docs/Plan.md.md")
+        XCTAssertEqual(store.backlinksForSelectedNote.map(\.id), ["References.md"])
+        store.openWikiLink("Old.md")
+        XCTAssertEqual(store.selectedNoteID, "Work/Old.md.md")
+    }
+
     func testWikiLinkBacklinksRespectEscapedBracketsAndBackslashPairs() throws {
         try writeNote("Plan.md")
         try writeNote("Alias.md", content: #"[[Plan|a\]b]]"#)

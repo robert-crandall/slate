@@ -108,6 +108,26 @@ test("the closing backtick still turns a literal link into inline code", () => {
   expect(result.source.trimEnd()).toBe("`see [[Note]]`");
 });
 
+test("applying inline code to a selection preserves the link syntax inside the code span", () => {
+  const { editor, original } = createEditor();
+  type(editor, "see [[Plan]] now");
+  editor.commands.selectAll();
+  editor.commands.toggleCode();
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.source.trimEnd()).toBe("`see [[Plan]] now`");
+  expect(parse(result.source).doc.toJSON()).toEqual(editor.getJSON());
+});
+
+test("an even backslash prefix allows completion and an escaped bracket stays in the alias", () => {
+  const { editor, original } = createEditor();
+  type(editor, String.raw`\\[[Plan`);
+  expect(wikiTrigger(editor.state)?.query).toBe("Plan");
+  type(editor, String.raw`|a\]b]]`);
+  expect(editor.state.selection.$from.nodeBefore?.attrs.alias).toBe(String.raw`a\]b`);
+  const result = save({ original, doc: editor.getJSON() });
+  expect(parse(result.source).doc.toJSON()).toEqual(editor.getJSON());
+});
+
 test("bold delimiters around a typed link format the link, not the surrounding text", () => {
   const { editor, original } = createEditor();
   const source = "See **[[Note]]** now";
@@ -143,21 +163,28 @@ for (const fence of ["``` ", "~~~ "]) {
     const result = save({ original, doc: editor.getJSON() });
     expect(result.verified).toBe(true);
     expect(parse(result.source).doc.firstChild?.textContent).toBe(source);
-    expect(editor.commands.undoInputRule()).toBe(true);
+    const backspace = { key: "Backspace" } as KeyboardEvent;
+    expect(editor.extensionManager.plugins.some(plugin =>
+      plugin.props.handleKeyDown?.call(plugin, editor.view, backspace),
+    )).toBe(true);
     expect(editor.isActive("paragraph")).toBe(true);
+    expect(editor.state.doc.firstChild?.firstChild?.text).toBe(fence);
     expect(editor.state.doc.firstChild?.child(1).type.name).toBe("wikiLink");
   });
 }
 
-test("joining a paragraph into code keeps the typed link at the join", () => {
-  const { editor } = createEditor("```\nstart\n```\n\nend\n");
-  const start = editor.state.doc.firstChild!.nodeSize + 1;
-  editor.commands.setTextSelection(start);
-  type(editor, "[[Plan]] ");
-  editor.commands.setTextSelection(start);
-  expect(editor.commands.joinBackward()).toBe(true);
-  expect(editor.state.doc.firstChild?.textContent).toBe("start[[Plan]] end");
-});
+for (const fence of ["```", "$$"]) {
+  test("joining a paragraph into a literal block keeps the typed link: " + fence, () => {
+    const { editor, original } = createEditor(fence + "\nstart\n" + fence + "\n\nend\n");
+    const start = editor.state.doc.firstChild!.nodeSize + 1;
+    editor.commands.setTextSelection(start);
+    type(editor, "[[Plan]] ");
+    editor.commands.setTextSelection(start);
+    expect(editor.commands.joinBackward()).toBe(true);
+    const result = save({ original, doc: editor.getJSON() });
+    expect(parse(result.source).doc.firstChild?.textContent).toBe("start[[Plan]] end");
+  });
+}
 
 test("prepending a list marker to a table cell keeps previously typed link text", () => {
   const { editor, original } = createEditor("| Header |\n| --- |\n| Row |\n");

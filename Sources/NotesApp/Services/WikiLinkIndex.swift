@@ -8,12 +8,20 @@ final class WikiLinkIndex {
         let target: String
     }
 
+    private var paths: [String: String] = [:]
     private var destinations: [String: String] = [:]
+    private var archivedTitles: [String: String] = [:]
     private(set) var suggestions: [Suggestion] = []
 
     init(_ notes: [NoteItem] = []) {
         var ambiguous = Set<String>()
-        for note in notes where !note.isArchived {
+        for note in notes {
+            paths[note.id.lowercased()] = note.id
+            if note.isArchived {
+                let key = note.title.lowercased()
+                if archivedTitles[key] == nil { archivedTitles[key] = note.id }
+                continue
+            }
             for suffix in Self.suffixes(of: note) {
                 let key = suffix.lowercased()
                 if destinations.updateValue(note.id, forKey: key) != nil {
@@ -22,10 +30,6 @@ final class WikiLinkIndex {
             }
         }
         for key in ambiguous { destinations.removeValue(forKey: key) }
-        // A vault-relative path always wins, even when it's another note's suffix.
-        for note in notes {
-            destinations[Self.stem(note.id).lowercased()] = note.id
-        }
         for note in notes where !note.isArchived {
             for suffix in Self.suffixes(of: note) {
                 let target = suffix.lowercased().hasSuffix(".md") ? suffix + ".md" : suffix
@@ -36,11 +40,9 @@ final class WikiLinkIndex {
             }
         }
         // Keep legacy bare links working, but never suggest an ambiguous shorthand.
-        for archived in [false, true] {
-            for note in notes where note.isArchived == archived {
-                let key = note.title.lowercased()
-                if destinations[key] == nil { destinations[key] = note.id }
-            }
+        for note in notes where !note.isArchived {
+            let key = note.title.lowercased()
+            if destinations[key] == nil { destinations[key] = note.id }
         }
     }
 
@@ -60,7 +62,10 @@ final class WikiLinkIndex {
 
     func resolve(_ target: String) -> String? {
         let key = target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return destinations[Self.stem(key)] ?? destinations[key]
+        // Both spellings of an exact vault path beat another note's suffix.
+        if let path = paths[key] ?? paths[key + ".md"] { return path }
+        let stem = Self.stem(key)
+        return destinations[stem] ?? destinations[key] ?? archivedTitles[stem] ?? archivedTitles[key]
     }
 
     func links(to id: String, in content: String) -> Bool {

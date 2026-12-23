@@ -14,9 +14,10 @@ function wikiText(doc: Node, range: Range, alias?: string | null) {
   const start = doc.resolve(range.from);
   const text = start.nodeAfter;
   const prefix = start.nodeBefore?.text ?? "";
+  const escapes = prefix.match(/\\+$/)?.[0].length ?? 0;
   // Never swallow an atom, a mark boundary, an escape, or an embed prefix.
   if (!text?.isText || text.nodeSize < range.to - range.from ||
-      start.parent.type.spec.code || /[!\\\[]$/.test(prefix) ||
+      start.parent.type.spec.code || /[!\[]$/.test(prefix) || escapes % 2 !== 0 ||
       text.marks.some(mark => mark.type.spec.code || mark.type.name === "link")) return null;
   // Inline code only acquires a code mark when the closing backtick is typed.
   let openTicks = 0;
@@ -35,7 +36,7 @@ function wikiText(doc: Node, range: Range, alias?: string | null) {
 export function preventWikiAutolink(tr: Transaction) {
   if (!tr.docChanged || !tr.selection.empty) return;
   const { $from } = tr.selection;
-  const match = /\[\[[^\[\]\r\n]*\s$/.exec($from.nodeBefore?.text ?? "");
+  const match = /\[\[(?:\\[^\[\r\n]|[^\[\]\\\r\n])*\s$/.exec($from.nodeBefore?.text ?? "");
   if (match && wikiText(tr.doc, { from: $from.pos - match[0].length, to: $from.pos })) {
     tr.setMeta("preventAutolink", true);
   }
@@ -44,13 +45,13 @@ export function preventWikiAutolink(tr: Transaction) {
 function replaceWikiText(state: EditorState, range: Range, value: string) {
   const attrs = parseWikiTarget(value);
   const text = wikiText(state.doc, range, attrs.alias);
-  if (!text || !attrs.target.trim() || value.endsWith("\\")) return null;
+  if (!text || !attrs.target.trim()) return null;
   const link = state.schema.nodes.wikiLink.create(attrs, null, text.marks);
   return closeHistory(state.tr.replaceWith(range.from, range.to, link));
 }
 
 export const wikiLinkInputRule = new InputRule({
-  find: /\[\[([^\[\]\r\n]+)\]\]$/,
+  find: /\[\[((?:\\[^\[\r\n]|[^\[\]\\\r\n])+)\]\]$/,
   handler: ({ state, range, match }) => {
     if (!replaceWikiText(state, range, match[1])) return null;
   },
