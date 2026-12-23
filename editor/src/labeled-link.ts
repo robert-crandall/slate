@@ -1,31 +1,35 @@
-import { getMarkRange, InputRule, type Range } from "@tiptap/core";
+import { getMarkRange, getMarksBetween, InputRule, type Range } from "@tiptap/core";
 import Link, { isAllowedUri } from "@tiptap/extension-link";
 import { closeHistory } from "@tiptap/pm/history";
 import { Mark } from "@tiptap/pm/model";
 import { TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state";
-import { literalLinkPrefix } from "./wiki-link";
+import { canStoreLink, literalLinkPrefix } from "./wiki-link";
 
-function destination(value: string) {
+const domain = /^(?:[\w-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#]|$)/i;
+
+function destination(value: string, original?: string) {
   const url = value.trim();
-  if (!url || /[\s\p{Cc}<>\\|]/u.test(url) || url.startsWith("//")) return null;
+  if (!url || /[\p{Cc}<>\\|]/u.test(url) || url.startsWith("//")) return null;
+  // A saved relative path may contain spaces or look exactly like a domain.
+  if (value === original && !/^[^/?#]*:/.test(url)) return isAllowedUri(value) ? value : null;
+  if (value !== original && /\s/.test(url)) return null;
   if (/^#[^#]/.test(url)) return url;
   // A note name like Guide.md looks like a domain, but belongs to the vault.
   if (/^[^:/?#]+\.md(?:[?#]|$)/i.test(url)) return url;
-  const domain = /^(?:[\w-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#]|$)/i;
   const href = domain.test(url) ? "https://" + url : url;
   if (!/^[^/?#]*:/.test(href) && /^[^?#]+\.md(?:[?#]|$)/i.test(href)) return href;
   if (!/^(?:https?:\/\/|mailto:|tel:).+/i.test(href) || !isAllowedUri(href)) return null;
   return URL.canParse(href) ? href : null;
 }
 
-function textNodes(state: EditorState, { from, to }: Range) {
+function textNodes(state: EditorState, { from, to }: Range, editing = false) {
   const start = state.doc.resolve(from);
   if (!start.sameParent(state.doc.resolve(to)) || !start.parent.isTextblock ||
-      !start.parent.type.allowsMarkType(state.schema.marks.link)) return null;
+      !start.parent.type.allowsMarkType(state.schema.marks.link) || !canStoreLink(start)) return null;
   const nodes = state.doc.slice(from, to).content.content;
   // A single-line input cannot represent soft breaks or inline atoms.
   return nodes.every(node => node.isText && !node.text!.includes("\n") &&
-    !state.schema.marks.code.isInSet(node.marks)) ? nodes : null;
+    (editing || !state.schema.marks.code.isInSet(node.marks))) ? nodes : null;
 }
 
 function finish(tr: Transaction, end: number) {
@@ -46,10 +50,23 @@ export const LabeledLink = Link.extend({
         const { doc, tr, schema } = state;
         const start = doc.resolve(from);
         const href = destination(match[2]);
-        if (!href || !match[1].trim() || !textNodes(state, range) ||
-            doc.rangeHasMark(from, to, schema.marks.link) ||
-            literalLinkPrefix(start.parent.textBetween(0, start.parentOffset, "", "\ufffc"))) return null;
+        if (!href || !match[1].trim() || !textNodes(state, range)) return null;
+        const prefix = start.parent.content.cut(0, start.parentOffset).content
+          .map(node => node.isText && !schema.marks.code.isInSet(node.marks) ? node.text : "\ufffc").join("");
+        if (literalLinkPrefix(prefix)) return null;
         const end = from + match[1].length;
+        // A pasted URL's inclusive mark can also cover the closing parenthesis.
+        const urlStart = end + 3; // after "]("
+        for (const span of getMarksBetween(from, to, doc)) {
+          if (span.mark.type !== schema.marks.link) continue;
+          const inLabel = span.from > from && span.to <= end + 1;
+          const pasted = span.from === urlStart && (span.to === to || span.to === to - 1);
+          if (!inLabel && !pasted) return null;
+          const text = pasted ? match[2] : doc.textBetween(span.from, span.to);
+          const autoHref = domain.test(text) ? this.options.defaultProtocol + "://" + text : text;
+          const { href: linked, title } = span.mark.attrs;
+          if (title != null || !/^https?:\/\//i.test(linked) || linked !== autoHref) return null;
+        }
         tr.delete(end + 1, to).delete(from, from + 1);
         finish(tr.addMark(from, end, schema.marks.link.create({ href })), end);
       },
@@ -72,19 +89,20 @@ export function linkTarget(state: EditorState, slash?: Range): LinkTarget | null
   if (!(selection instanceof TextSelection)) return null;
   const link = schema.marks.link;
   const existing = !slash && getMarkRange(selection.$from, link);
-  const editing = existing && selection.to <= existing.to;
+  const editing = !!existing && selection.to <= existing.to;
   const range = editing ? existing : slash ?? selection;
   const { from, to } = range;
-  const nodes = textNodes(state, range);
+  const nodes = textNodes(state, range, editing);
   if (!nodes || (!editing && doc.rangeHasMark(from, to, link))) return null;
   const text = doc.textBetween(from, to);
   if (slash && (to !== selection.from || !/^\/[a-z0-9-]*$/i.test(text))) return null;
   const marks = nodes[0]?.marks ?? state.storedMarks ?? selection.$from.marks();
-  if (schema.marks.code.isInSet(marks)) return null;
+  const code = schema.marks.code.isInSet(marks);
+  if (code && !editing) return null;
   return {
     from, to, text: slash ? "" : text,
     link: link.isInSet(marks),
-    marks: nodes.every(node => Mark.sameSet(node.marks, marks)) ? marks : null,
+    marks: !code && nodes.every(node => Mark.sameSet(node.marks, marks)) ? marks : null,
   };
 }
 
@@ -92,7 +110,7 @@ export function changeLink(state: EditorState, target: LinkTarget, change: { tex
   const { from, to, marks } = target;
   const { tr, schema } = state;
   if (!change) return target.link ? finish(tr.removeMark(from, to, target.link), to) : null;
-  const href = destination(change.url);
+  const href = destination(change.url, target.link?.attrs.href);
   if (!href || !change.text.trim()) return null;
   const end = from + change.text.length;
   if (target.text !== change.text) {

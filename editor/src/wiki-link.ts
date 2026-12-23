@@ -1,6 +1,6 @@
 import { findParentNodeClosestToPos, InputRule, type Range } from "@tiptap/core";
 import { closeHistory } from "@tiptap/pm/history";
-import type { Node } from "@tiptap/pm/model";
+import type { Node, ResolvedPos } from "@tiptap/pm/model";
 import type { EditorState, Transaction } from "@tiptap/pm/state";
 import { parseWikiTarget } from "../vendor/lydie-markdown/src/parse";
 
@@ -28,6 +28,13 @@ export function literalLinkPrefix(prefix: string) {
   return openTicks > 0;
 }
 
+// Tables flatten nested blocks to text and escape only the wiki alias separator.
+export function canStoreLink(start: ResolvedPos, alias?: string | null) {
+  const { tableCell, tableHeader } = start.doc.type.schema.nodes;
+  const cell = findParentNodeClosestToPos(start, node => node.type === tableCell || node.type === tableHeader);
+  return !cell || (cell.depth === start.depth - 1 && !alias?.includes("|"));
+}
+
 function wikiText(doc: Node, range: Range, alias?: string | null) {
   const start = doc.resolve(range.from);
   const text = start.nodeAfter;
@@ -35,11 +42,7 @@ function wikiText(doc: Node, range: Range, alias?: string | null) {
   if (!text?.isText || text.nodeSize < range.to - range.from ||
       start.parent.type.spec.code || literalLinkPrefix(start.nodeBefore?.text ?? "") ||
       text.marks.some(mark => mark.type.spec.code || mark.type.name === "link")) return null;
-  // Tables flatten nested blocks to text and escape only the alias separator.
-  const cell = findParentNodeClosestToPos(start, node =>
-    node.type === doc.type.schema.nodes.tableCell || node.type === doc.type.schema.nodes.tableHeader);
-  if (cell && (cell.depth !== start.depth - 1 || alias?.includes("|"))) return null;
-  return text;
+  return canStoreLink(start, alias) ? text : null;
 }
 
 export function preventWikiAutolink(tr: Transaction) {

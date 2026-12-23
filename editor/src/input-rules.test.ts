@@ -353,6 +353,53 @@ test.each([
   expect(editor.getJSON()).toEqual(createEditor(result.source).editor.getJSON());
 });
 
+test.each(["site", "visit example.com now"])("closing a typed link for %s after pasting a URL", label => {
+  const { editor, original } = createEditor();
+  for (const plugin of editor.extensionManager.plugins) {
+    if (plugin.spec.appendTransaction && !plugin.props.nodeViews?.codeBlock) editor.registerPlugin(plugin);
+  }
+  type(editor, `[${label}](`);
+  const url = "https://example.org/docs";
+  if (!paste(editor, url)) {
+    // ProseMirror's default paste dispatch runs TipTap's paste rules.
+    editor.view.dispatch(editor.state.tr.replaceSelectionWith(editor.schema.text(url))
+      .setMeta("paste", true).setMeta("uiEvent", "paste"));
+  }
+  expect(editor.state.selection.$from.nodeBefore?.marks.find(mark => mark.type.name === "link")?.attrs.href).toBe(url);
+  type(editor, ")!");
+  const saved = save({ original, doc: editor.getJSON() });
+  expect(saved.source.trimEnd()).toBe(`[${label}](https://example.org/docs)!`);
+  expect(createEditor(saved.source).editor.getJSON()).toEqual(editor.getJSON());
+});
+
+test.each(["[", "[site]("])("closing a typed link after %s never replaces a different link", prefix => {
+  const { editor } = createEditor();
+  type(editor, prefix);
+  expect(paste(editor, "[https://example.org](https://other.com)")).toBe(true);
+  type(editor, prefix === "[" ? "](example.com)" : ")");
+  expect(editor.state.doc.textContent).toStartWith(prefix);
+  expect(editor.state.doc.firstChild?.child(1).marks[0].attrs.href).toBe("https://other.com");
+});
+
+test("a list inside a table cell keeps labeled syntax literal and refuses the link command", () => {
+  const { editor, original } = createEditor("| Header |\n| --- |\n| Row |\n");
+  editor.state.doc.descendants((node, pos) => {
+    if (node.text === "Row") editor.commands.setTextSelection(pos);
+  });
+  expect(linkTarget(editor.state)).not.toBeNull();
+  type(editor, "- [site](Guide.md) ");
+  expect(editor.isActive("bulletList")).toBe(true);
+  expect(linkTarget(editor.state)).toBeNull();
+  expect(parse(save({ original, doc: editor.getJSON() }).source).doc.textContent).toContain("[site](Guide.md) Row");
+});
+
+test("a literal backtick in earlier inline code does not block a later link", () => {
+  const { editor, original } = createEditor("See ``a`b`` then");
+  editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+  type(editor, " [site](example.com)");
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe("See ``a`b`` then [site](https://example.com)");
+});
+
 test("undo separates the typed link conversion from typing on both sides", () => {
   const { editor } = createEditor();
   editor.registerPlugin(history());
@@ -414,6 +461,38 @@ test("creating, editing and removing a link preserve formatting and undo indepen
     expect(editor.commands.undo()).toBe(true);
     expect(markdown()).toBe(expected);
   }
+});
+
+test.each(["spec.pdf", "example.com/Guide.md", "<My Note.md>", "<https://example.com/My Note.md>"])("renaming a link preserves %s", destination => {
+  const { editor, original } = createEditor(`[old](${destination})`);
+  editor.commands.setTextSelection(2);
+  const target = linkTarget(editor.state)!;
+  editor.view.dispatch(changeLink(editor.state, target, { text: "new", url: target.link!.attrs.href })!);
+  const saved = save({ original, doc: editor.getJSON() });
+  expect(saved.source.trimEnd()).toBe(`[new](${destination})`);
+  expect(createEditor(saved.source).editor.getJSON()).toEqual(editor.getJSON());
+});
+
+test("renaming a link still rejects an unchanged unsafe URL", () => {
+  const { editor } = createEditor("[old](javascript:alert(1))");
+  const target = linkTarget(editor.state)!;
+  expect(changeLink(editor.state, target, { text: "new", url: "javascript:alert(1)" })).toBeNull();
+});
+
+test.each(["`code`", "see `code` now"])("editing and removing a link keeps %s intact", label => {
+  const { editor, original } = createEditor(`[${label}](Guide.md)`);
+  const position = label.indexOf("code") + 1;
+  editor.commands.setTextSelection(position);
+  const target = linkTarget(editor.state)!;
+  expect(target.marks).toBeNull();
+  expect(changeLink(editor.state, target, { text: "other", url: "#setup" })).toBeNull();
+  editor.view.dispatch(changeLink(editor.state, target, { text: target.text, url: "#setup" })!);
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe(`[${label}](#setup)`);
+  editor.commands.setTextSelection(position);
+  editor.view.dispatch(changeLink(editor.state, linkTarget(editor.state)!, null)!);
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe(label);
+  editor.commands.setTextSelection(position);
+  expect(linkTarget(editor.state)).toBeNull();
 });
 
 test("editing from inside mixed formatting keeps the full label and title", () => {
