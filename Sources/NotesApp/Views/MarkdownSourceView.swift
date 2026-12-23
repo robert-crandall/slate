@@ -165,7 +165,7 @@ private final class SourceHistory: UndoManager {
         action()
         do {
             for i in active {
-                let edits = try WikiLinkEdits.match(patches[i].before, in: view.string)
+                let edits = try WikiLinkEdits.match(patches[i].before, in: view.string, replayingHistory: true)
                 // Undoing a paste can remove the entire link. Redo must only
                 // reverse splices we actually applied in this state.
                 patches[i].after = WikiLinkEdits.apply(edits, to: view.string)

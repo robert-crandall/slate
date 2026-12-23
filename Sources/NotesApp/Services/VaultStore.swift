@@ -352,13 +352,14 @@ final class VaultStore {
 
     private func reindexVault(
         autoSelectFallback: Bool = true, checkEditor: Bool = false,
-        updateLinks: ((inout [NoteItem], WikiLinkIndex) -> Void)? = nil
+        updateLinks: ((inout [NoteItem], WikiLinkIndex, [String]) -> Void)? = nil
     ) {
         let rootURL = vaultURL.standardizedFileURL.resolvingSymlinksInPath()
         let rootPrefix = rootURL.path.hasSuffix("/") ? rootURL.path : rootURL.path + "/"
         let fm = FileManager.default
 
         var loaded: [NoteItem] = []
+        var unreadable: [String] = []
         let volume = try? rootURL.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
         var images = VaultImageIndex(caseSensitive: volume?.volumeSupportsCaseSensitiveNames != false)
         var selectedReadFailed = false
@@ -433,6 +434,8 @@ final class VaultStore {
                     if rel == selectedNoteID { selectedReadFailed = true }
                     if let previous = allNotes.first(where: { $0.id == rel }) {
                         loaded.append(previous)
+                    } else {
+                        unreadable.append(rel)
                     }
                     errorBanner = ErrorBanner(summary: "Could not read \(rel)", details: error.localizedDescription, retryAction: nil)
                     continue
@@ -473,7 +476,7 @@ final class VaultStore {
         indexedWrites.removeAll()
         loaded.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
         let index = WikiLinkIndex(loaded)
-        updateLinks?(&loaded, index)
+        updateLinks?(&loaded, index, unreadable)
         allNotes = loaded
         wikiLinks = index
         if self.images != images {
@@ -1301,15 +1304,15 @@ final class VaultStore {
     ) -> WikiLinkEdits {
         let origins = Dictionary(uniqueKeysWithValues: paths.map { ($1, $0) })
         var changes = WikiLinkEdits()
-        reindexVault { [self] notes, after in
+        reindexVault { [self] notes, index, unreadable in
             // Expand moved files and whole subtrees from the scan, not the
             // watcher cache. A sync may have added descendants before the move.
             var previousPaths = [String: String]()
-            for note in notes {
-                var path = note.id
+            for id in notes.map(\.id) + unreadable {
+                var path = id
                 while !path.isEmpty {
                     if let origin = origins[path] {
-                        previousPaths[note.id] = Self.remapPath(note.id, from: path, to: origin)
+                        previousPaths[id] = Self.remapPath(id, from: path, to: origin)
                         break
                     }
                     path = (path as NSString).deletingLastPathComponent
@@ -1317,6 +1320,7 @@ final class VaultStore {
             }
             let moves = Dictionary(uniqueKeysWithValues: previousPaths.map { ($1, $0) })
             changes.moves = moves
+            let after = unreadable.isEmpty ? index : WikiLinkIndex(notes, unreadable: unreadable)
             if followingSelection, let id = selectedNoteID, let moved = moves[id] {
                 selectedNoteID = moved
                 if failedSaveDrafts[moved] == nil {
@@ -1333,26 +1337,40 @@ final class VaultStore {
                 }
             }
             let title = moves.count == 1 ? moves.keys.first.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent } : nil
-            let before = undo == nil ? WikiLinkIndex(notes, previousPaths: previousPaths) : wikiLinks
+            let before = undo == nil ? WikiLinkIndex(notes, previousPaths: previousPaths, unreadable: unreadable) : wikiLinks
             var pending = undo?.files ?? [:]
+            var liveIdentities: Set<FileIdentity>?
             for i in notes.indices {
                 let note = notes[i]
                 let id = note.id
-                let receipt = pending.removeValue(forKey: previousPaths[id] ?? id)
+                let priorID = previousPaths[id] ?? id
+                let receipt = pending.removeValue(forKey: priorID)
                 if undo != nil && receipt == nil { continue }
                 guard note.content.contains("[[") || receipt != nil else { continue }
                 if receipt == nil, let title, !title.isEmpty,
                    note.content.range(of: title, options: .caseInsensitive) == nil { continue }
                 var count = receipt?.inverse.count ?? 0
                 do {
-                    let edits = try changes.plan(note.content, before: before, after: after, moves: moves, undo: receipt)
+                    let edits = try changes.plan(note.content, before: before, after: after, undo: receipt)
                     guard !edits.isEmpty else { continue }
                     count = edits.count
                     guard failedSaveDrafts[id] == nil else {
                         changes.skipped += count
                         continue
                     }
-                    let url = try FolderMover.validateNotePath(id, in: vaultURL)
+                    guard let url = try indexedNoteURL(vaultURL.appendingPathComponent(id)),
+                          FolderMover.isRegularFile(at: url) else { throw FolderMoveError.sourceNotRegularFile(id) }
+                    // Atomic saves replace inodes. A previous inode still in
+                    // the vault, however, belongs to a different document.
+                    if let original = undo?.identities[priorID], FileIdentity.capture(at: url) != original {
+                        if liveIdentities == nil {
+                            liveIdentities = Set(notes.compactMap { FileIdentity.capture(at: vaultURL.appendingPathComponent($0.id)) })
+                        }
+                        if liveIdentities?.contains(original) == true {
+                            changes.skipped += count
+                            continue
+                        }
+                    }
                     let bytes = Data(note.content.utf8)
                     guard try NoteFile.readBytes(url) == bytes else {
                         changes.skipped += count
@@ -1373,6 +1391,7 @@ final class VaultStore {
                         continue
                     }
                     changes.files[id] = update
+                    changes.identities[id] = FileIdentity.capture(at: url)
                     notes[i] = note.replacingContent(update.written)
                     if id == selectedNoteID {
                         // An external revision needs the normal reindex reload,
@@ -2606,13 +2625,13 @@ final class VaultStore {
         changeArchiveState(note)
     }
 
-    func unarchiveNote(_ note: NoteItem, announceUndo: Bool = true) {
+    func unarchiveNote(_ note: NoteItem) {
         guard note.isArchived, note.relativePath.hasPrefix("_archive/") else { return }
-        changeArchiveState(note, announceUndo: announceUndo)
+        changeArchiveState(note)
     }
 
     private func changeArchiveState(
-        _ note: NoteItem, announceUndo: Bool = true, undo: (NoteMoveResult, WikiLinkEdits)? = nil
+        _ note: NoteItem, undo: (NoteMoveResult, WikiLinkEdits)? = nil
     ) {
         let vaultRoot = vaultURL
         let restoring = note.isArchived
@@ -2650,11 +2669,15 @@ final class VaultStore {
                     if let next = self.recentNotes.first { self.openNote(next) }
                     else { self.clearSelectedNote() }
                 }
-                if announceUndo, let move, let moved {
+                if let move {
                     let action = restoring ? "Restored" : "Archived"
+                    guard let moved else {
+                        self.showToast("\(action) \"\(note.title)\" but couldn't reopen it" + links.suffix)
+                        return
+                    }
                     self.showToast("\(action) \"\(note.title)\"" + links.suffix, undoLabel: "Undo") { [weak self] in
                         guard let self, self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
-                        self.changeArchiveState(moved, announceUndo: false, undo: (move, links))
+                        self.changeArchiveState(moved, undo: (move, links))
                     }
                 } else {
                     let action = restoring ? "archive" : "restore"
@@ -2666,7 +2689,7 @@ final class VaultStore {
                     details: error.localizedDescription,
                     retryAction: { [weak self] in
                         guard let self, self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
-                        self.changeArchiveState(note, announceUndo: announceUndo, undo: undo)
+                        self.changeArchiveState(note, undo: undo)
                     }
                 )
             }

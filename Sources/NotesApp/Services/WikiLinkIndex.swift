@@ -17,9 +17,9 @@ final class WikiLinkIndex {
     private var targets: [String: String] = [:]
     private(set) var suggestions: [Suggestion] = []
 
-    init(_ notes: [NoteItem] = [], previousPaths: [String: String] = [:]) {
-        for note in notes {
-            let id = previousPaths[note.id] ?? note.id
+    init(_ notes: [NoteItem] = [], previousPaths: [String: String] = [:], unreadable: [String] = []) {
+        for current in notes.map(\.id) + unreadable {
+            let id = previousPaths[current] ?? current
             let path = id.lowercased()
             if paths.updateValue(id, forKey: path) != nil { ambiguousPaths.insert(path) }
             let suffixes = Self.suffixes(of: id)
@@ -76,7 +76,7 @@ final class WikiLinkIndex {
     func replacement(for id: String, embed: Bool) -> String? {
         var target = targets[id] ?? id
         if embed && Self.isImage(target) { target = id }
-        guard Self.canWrite(target), resolve(target, strict: true) == id, resolve(target) == id else { return nil }
+        guard Self.canWrite(target), resolve(target, strict: true) == id else { return nil }
         return target
     }
 

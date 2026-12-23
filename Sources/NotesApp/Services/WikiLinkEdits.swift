@@ -14,6 +14,7 @@ struct WikiLinkEdits {
     }
 
     var files: [String: Receipt] = [:]
+    var identities: [String: FileIdentity] = [:]
     var moves: [String: String] = [:]
     var unchanged: [String: [String: Int]] = [:]
     var skipped = 0
@@ -64,7 +65,7 @@ struct WikiLinkEdits {
     @MainActor
     mutating func plan(
         _ source: String, before: WikiLinkIndex, after: WikiLinkIndex,
-        moves: [String: String], undo: Receipt?
+        undo: Receipt?
     ) throws -> [Edit] {
         if let undo {
             let edits: [Edit] = try Self.match(undo, in: source).compactMap { edit in
@@ -108,33 +109,37 @@ struct WikiLinkEdits {
 
     // Alias, heading and Unicode normalization edits don't change the sequence
     // of destinations. A retargeted link can keep the same per-target count.
-    @MainActor static func match(_ receipt: Receipt, in source: String) throws -> [Edit] {
+    @MainActor static func match(_ receipt: Receipt, in source: String, replayingHistory: Bool = false) throws -> [Edit] {
         if source.utf8.elementsEqual(receipt.written.utf8) { return receipt.inverse }
         let original = try links(in: receipt.written)
         let live = try links(in: source)
         let old = receipt.written as NSString
         let current = source as NSString
         let edits = Dictionary(uniqueKeysWithValues: receipt.inverse.map { ($0.range.location, $0) })
-        if original.count == live.count {
-            let sameTargets = original.elementsEqual(live, by: { $0.key == $1.key })
-            return zip(original, live).compactMap { link, match in
-                guard link.key == match.key, let edit = edits[link.range.location],
-                      sameTargets || link.context(in: old) == match.context(in: current) else { return nil }
-                return Edit(range: match.range, text: edit.text, destination: edit.destination)
-            }
-        }
-        // With inserted or deleted links, require unique context on both sides.
-        let candidates = Dictionary(grouping: live, by: \.key)
+        let sameTargets = original.elementsEqual(live, by: { $0.key == $1.key })
+        let candidates = Dictionary(grouping: live.indices, by: { live[$0].key })
         var result: [Edit] = []
-        for (key, prior) in Dictionary(grouping: original, by: \.key) {
+        for (key, prior) in Dictionary(grouping: original.indices, by: { original[$0].key }) {
             guard let possible = candidates[key] else { continue }
-            for link in prior {
-                guard let edit = edits[link.range.location] else { continue }
-                let context = link.context(in: old)
-                let matches = possible.filter { $0.context(in: current) == context }
-                guard matches.count == 1, prior.filter({ $0.context(in: old) == context }).count == 1 else { continue }
-                let match = matches[0]
-                result.append(Edit(range: match.range, text: edit.text, destination: edit.destination))
+            // When only some occurrences changed, order alone can't tell
+            // them apart after the user rearranges paragraphs.
+            let changes = prior.compactMap { edits[original[$0].range.location] }
+            guard !changes.isEmpty else { continue }
+            let aligned = (sameTargets || replayingHistory) && changes.count == prior.count && possible.count == prior.count
+            let contexts = aligned ? [:] : Dictionary(grouping: possible, by: { live[$0].context(in: current) })
+            let anchors = aligned ? [:] : Dictionary(grouping: prior, by: { original[$0].context(in: old) })
+            for (offset, i) in prior.enumerated() {
+                guard let edit = edits[original[i].range.location] else { continue }
+                let j: Int
+                if aligned {
+                    j = possible[offset]
+                } else {
+                    let context = original[i].context(in: old)
+                    guard anchors[context]?.count == 1, let matches = contexts[context], matches.count == 1,
+                          sameTargets || original.count != live.count || matches[0] == i else { continue }
+                    j = matches[0]
+                }
+                result.append(Edit(range: live[j].range, text: edit.text, destination: edit.destination))
             }
         }
         return result.sorted { $0.range.location < $1.range.location }

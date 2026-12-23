@@ -2206,6 +2206,25 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(store.editorText, view.string)
     }
 
+    func testMovedLinksNativeUndoWithDifferentLinkCounts() async throws {
+        _ = NSApplication.shared
+        try writeNote("A.md")
+        try writeNote("Ref.md", content: "Read [[A]]")
+        let store = makeStore()
+        let host = sourceEditor(for: store)
+        defer { withExtendedLifetime(host) {} }
+        let view = try XCTUnwrap(store.editorController.sourceView)
+        view.insertText("See [[A]] [[Other]]", replacementRange: NSRange(location: 0, length: view.string.utf16.count))
+        view.breakUndoCoalescing()
+        try await Task.sleep(for: .milliseconds(60))
+        store.renameNote(try XCTUnwrap(store.allNotes.first { $0.id == "A.md" }), to: "Longer")
+        let history = try XCTUnwrap(view.undoManager)
+        history.undo()
+        XCTAssertEqual(store.editorText, "Read [[Longer]]")
+        history.redo()
+        XCTAssertEqual(store.editorText, "See [[Longer]] [[Other]]")
+    }
+
     func testMovedLinksNativeUndoAndRedoUseRebasedTypingRanges() async throws {
         _ = NSApplication.shared
         try writeNote("A.md")
@@ -2270,6 +2289,34 @@ final class VaultStoreFileActionsTests: XCTestCase {
         try Data("Please see [[New]] or jump to [[New#Part|details]]".utf8).write(to: ref)
         try XCTUnwrap(store.toast?.undoAction)()
         XCTAssertEqual(try NoteFile.read(ref), "Please see [[Old]] or jump to [[Old#Part|details]]")
+    }
+
+    func testMovedLinksKeepAmbiguousTargetsWhenAnotherNoteIsUnreadable() throws {
+        try writeNote("A/Old.md")
+        let ref = try writeNote("Ref.md", content: "[[Old]] [[A/Old]]")
+        let store = makeStore()
+        store.openWikiLink("A/Old")
+        let other = try writeNote("B/Old.md")
+        try Data([0xff]).write(to: other)
+        store.renameSelectedNote(to: "New")
+        XCTAssertEqual(try NoteFile.read(ref), "[[Old]] [[New]]")
+        XCTAssertEqual(try Data(contentsOf: other), Data([0xff]))
+    }
+
+    func testMovedLinksUndoProtectsReorderedLinksAndReplacementFiles() throws {
+        try writeNote("Old.md")
+        let ref = try writeNote("Ref.md", content: "[[Old|task]]\n[[New|future]]")
+        let other = try writeNote("Other.md", content: "[[Old]]")
+        let store = makeStore()
+        store.openWikiLink("Old")
+        store.renameSelectedNote(to: "New")
+        try Data("[[New|future]]\n[[New|task]]".utf8).write(to: ref)
+        try FileManager.default.moveItem(at: other, to: vaultRoot.appendingPathComponent("Elsewhere.md"))
+        try Data("unrelated [[New]]".utf8).write(to: other)
+        try XCTUnwrap(store.toast?.undoAction)()
+        XCTAssertEqual(try NoteFile.read(ref), "[[New|future]]\n[[Old|task]]")
+        XCTAssertEqual(try NoteFile.read(other), "unrelated [[New]]")
+        XCTAssertTrue(store.toast?.text.contains("1 link skipped") == true)
     }
 
     func testMovedLinksUndoDoesNotFollowSwappedTargets() throws {

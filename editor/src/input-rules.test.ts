@@ -68,6 +68,31 @@ test("undoing a paragraph replacement keeps its renamed link", () => {
   expect(save({ original: moved, doc: editor.getJSON() }).source).toBe("See [[New]]");
 });
 
+test("history keeps renamed targets across a pending redo and a later rename", () => {
+  const { editor, original } = createEditor("Read [[Old|before]]");
+  editor.registerPlugin(history());
+  editor.commands.selectAll();
+  expect(paste(editor, "See [[Old|after]] [[Other]]")).toBe(true);
+  expect(editor.commands.undo()).toBe(true);
+  const moved = parse("Read [[Mid|before]]");
+  applyLinkEdits(editor, original, moved);
+  expect(editor.commands.redo()).toBe(true);
+  const saved = save({ original: moved, doc: editor.getJSON() });
+  expect(saved.source).toBe("See [[Mid|after]] [[Other]]");
+  const renamed = parse("See [[New|after]] [[Other]]");
+  applyLinkEdits(editor, saved.parse, renamed);
+  expect(editor.commands.undo()).toBe(true);
+  expect(save({ original: renamed, doc: editor.getJSON() }).source).toBe("Read [[New|before]]");
+});
+
+test("a link inside a raw directive survives the next rich edit", () => {
+  const { editor, original } = createEditor(":::note[label]\nSee [[Old]]\n:::\n\nBody");
+  const moved = parse(original.source.replace("Old", "New"));
+  applyLinkEdits(editor, original, moved);
+  editor.view.dispatch(editor.state.tr.insertText("!", editor.state.doc.content.size - 1));
+  expect(save({ original: moved, doc: editor.getJSON() }).source).toBe(moved.source + "!");
+});
+
 test("link updates survive table hard breaks, undo and the next save", () => {
   const { editor, original } = createEditor(
     "| Header |\n| --- |\n| Row |\n\n[[Keep]] [[Old|name]] ![[Old]] <i>\n\n![[Old]]\n\n> [!note] [[Old]]\n> Body",
