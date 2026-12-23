@@ -72,6 +72,25 @@ test("replacing the entire link label keeps its destination", () => {
   expect(saved()).toBe("[hare](Guide.md)\n");
 });
 
+test("Replace advances to the adjacent match even when the inserted suffix overlaps it", () => {
+  const { editor, find, saved } = fixture("00[00](Guide.md)\n");
+  find("00");
+  replaceMatches(editor, "X0", false);
+  replaceMatches(editor, "X0", false);
+  expect(saved()).toBe("X0[X0](Guide.md)\n");
+});
+
+test("replacing identical text advances without clearing redo", () => {
+  const { editor, find } = fixture("fox fox");
+  editor.view.dispatch(editor.state.tr.insertText("!", 8));
+  editor.commands.undo();
+  find("fox");
+  replaceMatches(editor, "fox", false);
+  expect(findPluginKey.getState(editor.state)?.activeIndex).toBe(1);
+  expect(editor.commands.redo()).toBe(true);
+  expect(editor.getText()).toBe("fox fox!");
+});
+
 test("Markdown and substitution syntax round-trip as literal replacement text", () => {
   const { editor, find, saved } = fixture("before X after\n");
   find("x");

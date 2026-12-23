@@ -606,11 +606,23 @@ body {
 }
 
 /* In-Editor Find Bar (⌘F) */
+body:has(.find-bar:not([hidden])) #app {
+  padding-top: 72px;
+}
+
+body:has(.find-bar:not([hidden]) #replace-row:not([hidden])) #app {
+  padding-top: 110px;
+}
+
+body:has(.find-bar:not([hidden]) [role="status"]:not(:empty)) #app {
+  padding-top: 138px;
+}
+
 .find-bar {
   position: fixed;
   top: 12px;
   right: 8px;
-  width: min(440px, 100vw - 16px);
+  width: min(440px, 100% - 16px);
   z-index: 9998;
   padding: 6px 8px;
   border-radius: var(--radius-card);

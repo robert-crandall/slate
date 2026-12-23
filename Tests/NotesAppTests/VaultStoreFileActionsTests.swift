@@ -1152,13 +1152,13 @@ final class VaultStoreFileActionsTests: XCTestCase {
             const key = (target, key, options = {}) => target.dispatchEvent(
               new KeyboardEvent('keydown', {key, bubbles: true, cancelable: true, ...options}));
             editor.focus();
-            const text = editor.querySelector('strong').firstChild;
+            const text = editor.lastElementChild.firstChild;
             const changed = new Promise(resolve => document.addEventListener('selectionchange', resolve, {once: true}));
-            getSelection().setBaseAndExtent(text, 0, text, text.length);
+            getSelection().setBaseAndExtent(text, 0, text, 5);
             await changed;
             key(editor, 'f', {metaKey: true});
             if (bar.hidden || replacement.offsetWidth) return 'not collapsed';
-            if (find.value !== 'quick') return 'selection';
+            if (find.value !== 'quick' || count.textContent !== '2 / 2') return 'selection';
             find.value = 'quick fox';
             find.dispatchEvent(new Event('input'));
             const active = () => [...editor.querySelectorAll('.find-match-active')].map(n => n.textContent).join('');
@@ -1184,7 +1184,7 @@ final class VaultStoreFileActionsTests: XCTestCase {
             bar.querySelector('[name=replace-all]').click();
             if (bar.querySelector('[role=status]').textContent !== 'Replaced 2 matches' ||
                 editor.querySelector('strong').textContent !== 'quick fox! quick fox!') return bar.innerText;
-            editor.focus();
+            if (document.activeElement !== editor) return 'undo focus';
             key(editor, 'z', {metaKey: true});
             if (editor.querySelector('strong').textContent !== 'quick fox quick fox') return 'undo all';
             key(editor, 'z', {metaKey: true});

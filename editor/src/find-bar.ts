@@ -33,22 +33,30 @@ function originalOffsets(text: string) {
   return offsets;
 }
 
-function computeMatches(doc: PMNode, query: string): MatchRange[] {
+function computeMatches(doc: PMNode, query: string, advanceFrom = 0): MatchRange[] {
   const needle = query.trim().toLowerCase();
   if (!needle || /^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/.test(needle)) return [];
   const matches: MatchRange[] = [];
   let text = "";
+  let haystack = "";
   let start = 0;
   function flush() {
-    const haystack = text.toLowerCase();
     const offsets = haystack.length === text.length ? null : originalOffsets(text);
     let i = haystack.indexOf(needle);
     while (i !== -1) {
       const end = i + needle.length;
-      matches.push({
-        from: start + (offsets ? offsets[i].from : i),
-        to: start + (offsets ? offsets[end - 1].to : end),
-      });
+      const from = start + (offsets ? offsets[i].from : i);
+      const to = start + (offsets ? offsets[end - 1].to : end);
+      // Prefer the next untouched match over one overlapping the inserted suffix.
+      if (from < advanceFrom && to > advanceFrom) {
+        const resume = offsets ? offsets.findIndex(o => o.from >= advanceFrom - start) : advanceFrom - start;
+        const next = haystack.indexOf(needle, resume);
+        if (next >= 0 && next < end) {
+          i = next;
+          continue;
+        }
+      }
+      matches.push({ from, to });
       // Never reuse part of an expanded character in the next match.
       i = end;
       while (offsets && offsets[i]?.from === offsets[end - 1].from) i++;
@@ -56,14 +64,16 @@ function computeMatches(doc: PMNode, query: string): MatchRange[] {
     }
   }
   doc.descendants((node, pos) => {
-    if (!node.isText) return !node.isAtom;
+    if (!node.text) return !node.isAtom;
     // Marks take no space in the document. Atoms and block boundaries do.
     if (pos !== start + text.length) {
       flush();
       start = pos;
       text = "";
+      haystack = "";
     }
     text += node.text;
+    haystack += node.text.toLowerCase();
   });
   flush();
   return matches;
@@ -79,9 +89,14 @@ export function replaceMatches(editor: Editor, replacement: string, all: boolean
     if (replacement) tr.replaceWith(from, to, schema.text(replacement, doc.nodeAt(from)!.marks));
     else tr.delete(from, to);
   }
-  tr.setMeta(findPluginKey, { advanceFrom: all ? 0 : matches[0].from + replacement.length });
-  editor.view.dispatch(closeHistory(tr).setMeta("preventAutolink", true));
-  editor.view.dispatch(closeHistory(editor.state.tr));
+  const advanceFrom = all ? 0 : matches[0].from + replacement.length;
+  if (tr.doc.eq(doc)) {
+    editor.view.dispatch(editor.state.tr.setMeta(findPluginKey, { advanceFrom }));
+  } else {
+    tr.setMeta(findPluginKey, { advanceFrom });
+    editor.view.dispatch(closeHistory(tr).setMeta("preventAutolink", true));
+    editor.view.dispatch(closeHistory(editor.state.tr));
+  }
   return matches.length;
 }
 
@@ -116,8 +131,9 @@ export const FindHighlightExtension = Extension.create({
             if (!meta && !tr.docChanged) return prev;
 
             const query = meta?.query ?? prev.query;
-            const matches = tr.docChanged || query !== prev.query ? computeMatches(tr.doc, query) : prev.matches;
             const advanceFrom = meta?.advanceFrom;
+            const matches = tr.docChanged || query !== prev.query || advanceFrom !== undefined
+              ? computeMatches(tr.doc, query, advanceFrom) : prev.matches;
             const index = advanceFrom === undefined
               ? meta?.activeIndex ?? prev.activeIndex
               : matches.findIndex(match => match.from >= advanceFrom);
@@ -164,7 +180,7 @@ export class FindBarController {
     this.inputEl.oninput = () => this.setQuery(this.inputEl.value, 0, true);
     this.replacement.oninput = () => { this.status.textContent = ""; };
     this.rootEl.addEventListener("keydown", (e) => {
-      if (e.isComposing) return;
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") {
         e.preventDefault();
         this.close();
@@ -195,13 +211,13 @@ export class FindBarController {
     this.rootEl.hidden = false;
     this.expand(withReplace && this.editor.isEditable);
     const { from, to } = this.editor.state.selection;
-    if (seedFromSelection && to > from && to - from < 80) {
-      const selected = this.editor.state.doc.textBetween(from, to, " ", () => "").trim();
-      if (selected && !selected.includes("\n")) {
-        this.inputEl.value = selected;
-      }
+    if (seedFromSelection) {
+      const selected = to > from && to - from < 80
+        ? this.editor.state.doc.textBetween(from, to, "\n", "\n").trim() : "";
+      const useSelection = selected && !selected.includes("\n");
+      if (useSelection) this.inputEl.value = selected;
+      this.setQuery(this.inputEl.value, 0, true, useSelection ? from : 0);
     }
-    if (seedFromSelection) this.reset();
     this.inputEl.focus();
     this.inputEl.select();
   }
@@ -223,8 +239,10 @@ export class FindBarController {
     const count = replaceMatches(this.editor, this.replacement.value, all);
     if (!count) return;
     this.refresh();
-    if (all) this.status.textContent = `Replaced ${count} ${count === 1 ? "match" : "matches"}`;
-    else this.scrollToActive();
+    if (all) {
+      this.status.textContent = `Replaced ${count} ${count === 1 ? "match" : "matches"}`;
+      this.editor.view.focus();
+    } else this.scrollToActive();
   }
 
   step(delta: number) {
@@ -234,8 +252,8 @@ export class FindBarController {
     this.setQuery(state.query, nextIndex, true);
   }
 
-  private setQuery(query: string, activeIndex: number, scroll: boolean) {
-    const tr = this.editor.state.tr.setMeta(findPluginKey, { query, activeIndex });
+  private setQuery(query: string, activeIndex: number, scroll: boolean, advanceFrom?: number) {
+    const tr = this.editor.state.tr.setMeta(findPluginKey, { query, activeIndex, advanceFrom });
     this.editor.view.dispatch(tr);
     this.refresh();
     if (scroll) this.scrollToActive();
