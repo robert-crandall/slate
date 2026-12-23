@@ -599,11 +599,12 @@ function table(ctx: Ctx, node: M.Table): Out {
   try {
     const rows = node.children.map((row, r) =>
       schema.nodes.tableRow.create(
-        null,
-        row.children.map((cell, c) =>
+        { markdownRow: ctx.source.slice(start(ctx, row), end(ctx, row)) },
+        // Match the rectangular editor grid without rewriting short source lines.
+        Array.from({ length: Math.max(align.length, row.children.length) }, (_, c) =>
           (r === 0 ? schema.nodes.tableHeader : schema.nodes.tableCell).create(
             { align: align[c] ?? null },
-            schema.nodes.paragraph.create(null, inlines(ctx, cell.children)),
+            schema.nodes.paragraph.create(null, inlines(ctx, row.children[c]?.children ?? [])),
           ),
         ),
       ),

@@ -8,6 +8,7 @@ import { parseFragment, type ParseResult } from "../vendor/lydie-markdown/src/pa
 import { serializeInline } from "../vendor/lydie-markdown/src/serialize";
 import { wikiSyntax } from "../vendor/lydie-markdown/src/wiki";
 import { linkDestination } from "./labeled-link";
+import { normalizePastedTables } from "./table-controls";
 
 function htmlKind(html: string) {
   if (!html) return null;
@@ -137,7 +138,8 @@ export const MarkdownPaste = Extension.create({
     return [new Plugin({
       props: {
         // ProseMirror only exposes the Match Style flag during clipboard parsing.
-        transformPasted(slice, _view, plain) {
+        transformPasted(slice, view, plain) {
+          slice = normalizePastedTables(slice, view.state);
           if (plain) literal.add(slice);
           return slice;
         },

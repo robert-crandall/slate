@@ -5,7 +5,7 @@ import type { Node } from "prosemirror-model";
 import { align } from "./align";
 import { deepEqual, editYaml, serializeFrontmatter, splitFrontmatter } from "./frontmatter";
 import type { Properties } from "./frontmatter";
-import { fingerprint, importDoc, normalizeForMarkdown } from "./normalize";
+import { fingerprint, importDoc, normalizeForMarkdown, rowSpellings } from "./normalize";
 import type { DocInput } from "./normalize";
 import { detectEol, parse, parseFragment, rememberParse } from "./parse";
 import type { Fallback, ParseResult, Span } from "./parse";
@@ -397,6 +397,18 @@ function spliceTable(edited: Node, orig: Node, fresh: string, source: string, pr
     JSON.stringify(row.children.map(cell => cell.content.toJSON())),
   );
   const a = keys(orig), b = keys(edited);
+  // Use spelling only to break ties. Always copy from the current source, never the editor hint.
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const key of a) {
+    if (seen.has(key)) duplicates.add(key);
+    seen.add(key);
+  }
+  for (const [table, rows] of [[orig, a], [edited, b]] as const) {
+    table.forEach((row, _, i) => {
+      if (duplicates.has(rows[i]!)) rows[i] += rowSpellings.get(row) ?? "";
+    });
+  }
   // The split keeps line endings, and the delimiter follows row zero.
   const line = (row: number) => row === 0 ? 0 : 2 * (row + 1);
   for (const op of align(a, b, a.map(() => "row"), b.map(() => "row"))) {

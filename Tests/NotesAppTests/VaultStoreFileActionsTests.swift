@@ -489,6 +489,27 @@ final class VaultStoreFileActionsTests: XCTestCase {
                                              "**literal**", "## **literal**", "  first|second  ", "  first", "https://example.org"])
     }
 
+    func testPastedTableSpansSaveAsEditableMarkdownColumns() async throws {
+        let note = try writeNote("Draft.md", content: "replace\n")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let bridge = store.editorController
+        let web = try await bundledEditor(for: store)
+        defer { bridge.detach(webView: web) }
+        _ = try await web.callAsyncJavaScript("""
+            \(Self.pasteScript)
+            await replace('p', 'A\\tB\\tC\\nD\\nE\\tF',
+              '<table><tr><td rowspan="0" align="right">A</td><td>B</td><td style="text-align:center">C</td></tr>' +
+              '<tr><td colspan="2">D</td></tr><tr><td>E</td><td>F</td></tr></table>');
+            await replace('tr:first-child p', 'Header');
+            """, arguments: [:], in: nil, contentWorld: .page)
+        await flush(bridge)
+        XCTAssertEqual(try NoteFile.read(note), "| Header | B | C |\n| ---: | --- | :---: |\n|  | D |  |\n|  | E | F |\n")
+        bridge.runTableCommand("deleteColumn", selection: try XCTUnwrap(store.activeTable))
+        await flush(bridge)
+        XCTAssertEqual(try NoteFile.read(note), "| B | C |\n| --- | :---: |\n| D |  |\n| E | F |\n")
+    }
+
     func testTableCommandsFollowEditableSelectionInPastedHTML() async throws {
         let note = try writeNote("Draft.md", content: "replace\n")
         let store = makeStore()

@@ -1,11 +1,79 @@
 import type { Editor } from "@tiptap/core";
 import { Table } from "@tiptap/extension-table";
 import { closeHistory } from "@tiptap/pm/history";
-import { Selection, type Transaction } from "@tiptap/pm/state";
+import { Fragment, Slice, type Node } from "@tiptap/pm/model";
+import { Selection, type EditorState, type Transaction } from "@tiptap/pm/state";
 import {
   addColumnAfter, addColumnBefore, addRowAfter, addRowBefore, cellAround, CellSelection,
-  deleteColumn, deleteRow, deleteTable, selectedRect, TableMap,
+  deleteColumn, deleteRow, deleteTable, isInTable, selectedRect, TableMap,
 } from "@tiptap/pm/tables";
+
+// Flatten spans before prosemirror-tables builds a map or fits a paste into a selection.
+export function normalizePastedTables(slice: Slice, state: EditorState): Slice {
+  const { tableRow, tableHeader, tableCell } = state.schema.nodes;
+  function rectangular(rows: readonly Node[]): Fragment {
+    const target = isInTable(state) ? selectedRect(state) : null;
+    // Limit extra cells across the whole grid, not just each individual span.
+    const physicalWidth = rows.reduce((max, row) => Math.max(max, row.childCount), 1);
+    const limit = physicalWidth + Math.floor(10_000 / Math.max(rows.length, target?.map.height ?? 0));
+    const occupiedUntil: number[] = [];
+    const grid: (readonly Node[])[] = [];
+    let width = physicalWidth;
+    for (const [r, row] of rows.entries()) {
+      const cells: Node[] = [];
+      let c = 0;
+      for (const cell of row.children) {
+        while (occupiedUntil[c] > r) c++;
+        cells[c] = cell;
+        const { colspan, rowspan } = cell.attrs;
+        const across = Number.isSafeInteger(colspan) && colspan > 0 && colspan <= 1000 ? colspan : 1;
+        // HTML rowspan=0 means through the last row, not a zero-height cell.
+        const down = Number.isSafeInteger(rowspan) && rowspan > 0 ? rowspan : 1;
+        for (let i = 0; i < across; i++) occupiedUntil[c + i] = rowspan === 0 ? rows.length : r + down;
+        c += across;
+        if (c > limit) break;
+      }
+      grid.push(cells);
+      width = Math.max(width, c);
+      if (width > limit) {
+        // Ignore pathological spans rather than dropping any of the original cells.
+        width = physicalWidth;
+        grid.length = 0;
+        break;
+      }
+    }
+    const lines = grid.length ? grid : rows.map(row => row.children);
+    return Fragment.fromArray(lines.map((line, r) => {
+      const type = (target?.top ?? 0) + r === 0 ? tableHeader : tableCell;
+      return tableRow.create(null, Array.from({ length: width }, (_, c) => {
+        const header = target ? target.table.firstChild!.maybeChild(target.left + c) : lines[0][c];
+        const attrs = { align: header?.attrs.align ?? null };
+        return line[c] ? type.create(attrs, line[c].content) : type.createAndFill(attrs)!;
+      }));
+    }));
+  }
+
+  function visit(content: Fragment): Fragment {
+    let result = content;
+    content.forEach((node, _, i) => {
+      if (!node.isLeaf) {
+        const inner = visit(node.content);
+        if (inner !== node.content) result = result.replaceChild(i, node.copy(inner));
+      }
+    });
+    const first = result.firstChild?.type;
+    const spans = (cell: Node) => cell.attrs.colspan !== 1 || cell.attrs.rowspan !== 1;
+    if (first === tableRow && result.content.some(row => row.children.some(spans))) {
+      return rectangular(result.content);
+    }
+    if (content === slice.content && (first === tableCell || first === tableHeader) && result.content.some(spans)) {
+      return rectangular([tableRow.create(null, result)]).firstChild!.content;
+    }
+    return result;
+  }
+  const content = visit(slice.content);
+  return content === slice.content ? slice : new Slice(content, slice.openStart, slice.openEnd);
+}
 
 export function tableTarget(editor: Editor) {
   if (!editor.isEditable) return null;

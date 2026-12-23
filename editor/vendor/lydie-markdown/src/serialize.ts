@@ -358,20 +358,12 @@ function inlineItems(node: Node): Item[] {
 // Serialises the inline content of a textblock. Soft line breaks stay "\n"; the caller prefixes lines.
 export function serializeInline(node: Node, ctx: SerializeCtx): string {
   const items = inlineItems(node);
-  const stack: Mark[] = [];
+  const stack: { mark: Mark; close: string }[] = [];
   let out = "";
   const hints = ctx.hints;
 
   const closeFrom = (index: number) => {
-    while (stack.length > index) {
-      const mark = stack.pop()!;
-      out += closeMark(mark);
-    }
-  };
-  const closeMark = (mark: Mark): string => {
-    if (mark.type === schema.marks.link) return linkClose(mark);
-    const d = delim(mark);
-    return d;
+    while (stack.length > index) out += stack.pop()!.close;
   };
   const delim = (mark: Mark): string => {
     const name = mark.type.name;
@@ -385,23 +377,27 @@ export function serializeInline(node: Node, ctx: SerializeCtx): string {
     return `](${destination(href)}${title ? ` "${title.replace(/(["\\])/g, "\\$1")}"` : ""})`;
   };
 
+  function open(mark: Mark, i: number) {
+    const link = mark.type === schema.marks.link;
+    const marker = link ? "[" : delimFor(mark, out, items, i);
+    out += marker;
+    stack.push({ mark, close: link ? linkClose(mark) : marker });
+  }
+
   for (let i = 0; i < items.length; i++) {
     const { node: child, marks } = items[i]!;
     let keep = 0;
-    while (keep < stack.length && marks.some((m) => m.eq(stack[keep]!))) keep++;
+    while (keep < stack.length && marks.some((m) => m.eq(stack[keep]!.mark))) keep++;
     closeFrom(keep);
 
     // Autolinks: a link whose only content is its own URL is written without brackets.
     const linkMark = marks.find((m) => m.type === schema.marks.link);
-    if (linkMark && !stack.includes(linkMark)) {
+    if (linkMark && !stack.some(({ mark }) => mark.eq(linkMark))) {
       const auto = autolink(items, i, linkMark, out);
-      if (auto && !(ctx.inTable && auto.text.includes("|"))) {
+      if (auto && (!ctx.inTable || escapeTablePipes(auto.text) === auto.text)) {
         // Marks other than the link still open around it.
         for (const m of marks) {
-          if (m !== linkMark && !stack.some((s) => s.eq(m))) {
-            out += delim(m);
-            stack.push(m);
-          }
+          if (m !== linkMark && !stack.some(({ mark }) => mark.eq(m))) open(m, i);
         }
         out += auto.text;
         i = auto.end - 1;
@@ -410,17 +406,14 @@ export function serializeInline(node: Node, ctx: SerializeCtx): string {
     }
     // Marks that last longer open first (outside), so they need not close and reopen.
     const opening = marks
-      .filter((m) => !stack.some((s) => s.eq(m)))
+      .filter((m) => !stack.some(({ mark }) => mark.eq(m)))
       .sort(
         (a, b) =>
           runLength(items, i, b) - runLength(items, i, a) ||
           (a.type === schema.marks.link ? -1 : b.type === schema.marks.link ? 1 : 0),
       );
-    for (const m of opening) {
-      out += m.type === schema.marks.link ? "[" : delimFor(m, out, items, i);
-      stack.push(m);
-    }
-    const insideLink = stack.some((m) => m.type === schema.marks.link);
+    for (const m of opening) open(m, i);
+    const insideLink = stack.some(({ mark }) => mark.type === schema.marks.link);
     const after = nextChar(items, i);
     out += inlineAtom(child, ctx, lastChar(out), after, insideLink);
   }
@@ -433,7 +426,8 @@ export function serializeInline(node: Node, ctx: SerializeCtx): string {
     if (d[0] !== "_") return d;
     const prev = lastChar(before);
     const first = list[i]?.node.isText ? ((list[i]!.node.text ?? "")[0] ?? "") : "";
-    if (isAlnum(prev) || !first) return m.type.name === "italic" ? "*" : "**";
+    const next = nextChar(list, i + runLength(list, i, m) - 1);
+    if (isAlnum(prev) || isAlnum(next) || !first) return m.type.name === "italic" ? "*" : "**";
     return d;
   }
 }

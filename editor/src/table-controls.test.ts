@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { Editor } from "@tiptap/core";
 import { history } from "@tiptap/pm/history";
-import { CellSelection } from "@tiptap/pm/tables";
+import { Fragment, Slice } from "@tiptap/pm/model";
+import { CellSelection, tableEditing } from "@tiptap/pm/tables";
 import { parse, save } from "../vendor/lydie-markdown/src/index";
 import { buildExtensions } from "./extensions";
 import { runTableCommand, tableTarget } from "./table-controls";
@@ -14,6 +15,7 @@ function fixture(source: string) {
     content: original.doc.toJSON(),
   });
   editor.registerPlugin(history());
+  editor.registerPlugin(tableEditing());
   const cells: number[] = [];
   editor.state.doc.descendants((node, pos) => {
     if (node.type.name === "tableHeader" || node.type.name === "tableCell") cells.push(pos);
@@ -31,6 +33,62 @@ function fixture(source: string) {
   }
   return { editor, select, markdown };
 }
+
+function pasteTable(editor: Editor, rows: [string, { colspan?: number; rowspan?: number }?][][]) {
+  const { table, tableRow, tableHeader, tableCell, paragraph } = editor.schema.nodes;
+  const pasted = table.create(null, rows.map((row, r) => tableRow.create(null, row.map(([text, attrs]) => {
+    const type = r === 0 ? tableHeader : tableCell;
+    return type.create(attrs, paragraph.create(null, editor.schema.text(text)));
+  }))));
+  let slice = new Slice(Fragment.from(pasted), 0, 0);
+  const plugins = editor.extensionManager.plugins;
+  for (const plugin of plugins) {
+    if (plugin.props.transformPasted) slice = plugin.props.transformPasted.call(plugin, slice, editor.view, false);
+  }
+  if (!plugins.some(plugin => plugin.props.handlePaste?.call(plugin, editor.view, {} as ClipboardEvent, slice))) {
+    editor.view.dispatch(editor.state.tr.replaceSelection(slice));
+  }
+}
+
+test("paste into a table keeps cells after a span in their logical columns", () => {
+  const { editor, select, markdown } = fixture("H|I|J\n---|---|---:\nx|y|z\n");
+  select(3);
+  pasteTable(editor, [[["A", { colspan: 2 }], ["C"]]]);
+  expect(markdown()).toBe("H|I|J\n---|---|---:\n| A |  | C |\n");
+  editor.commands.setTextSelection(editor.state.doc.content.size - 4);
+  expect(tableTarget(editor)?.rect.left).toBe(2);
+  runTableCommand(editor, "center");
+  expect(markdown()).toBe("H|I|J\n| --- | --- | :---: |\n| A |  | C |\n");
+});
+
+test("oversized paste spans cannot allocate unbounded rows or columns", () => {
+  const { editor, markdown } = fixture("");
+  pasteTable(editor, [[["A", { colspan: 999999999, rowspan: 999999999 }], ["B"]]]);
+  expect(markdown()).toBe("| A | B |\n| --- | --- |\n");
+});
+
+test("column edits pair intraword emphasis and keep escaped angle links", () => {
+  const link = "<https://x.test/?a\\|b>";
+  const { editor, markdown } = fixture("| __H__ _I_ | J |\n| --- | --- |\n| a**b**c *d*e | " + link + " |\n");
+  runTableCommand(editor, "addColumnRight");
+  expect(markdown()).toBe("| __H__ _I_ |  | J |\n| --- | --- | --- |\n| a**b**c *d*e |  | " + link + " |\n");
+});
+
+test("alignment and row insertion preserve short rows including missing aligned cells", () => {
+  const { editor, select, markdown } = fixture("A|B\n---|---:\n| x |\n");
+  select(2);
+  runTableCommand(editor, "center");
+  expect(markdown()).toBe("A|B\n| :---: | ---: |\n| x |\n");
+  runTableCommand(editor, "addRowBelow");
+  expect(markdown()).toBe("A|B\n| :---: | ---: |\n| x |\n|  |  |\n");
+});
+
+test.each([[2, "| x | y |"], [4, "x|y"]] as const)("deleting duplicate at cell %i keeps the other spelling", (cell, line) => {
+  const { editor, select, markdown } = fixture("A|B\n---|---\nx|y\n| x | y |\n");
+  select(cell);
+  runTableCommand(editor, "deleteRow");
+  expect(markdown()).toBe("A|B\n---|---\n" + line + "\n");
+});
 
 test("column edits preserve escaped rich cell contents and untouched blocks", () => {
   const start = "*  Before  \r\n\r\n";

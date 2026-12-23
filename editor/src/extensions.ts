@@ -1,4 +1,4 @@
-import { Extension, InputRule, Node, findParentNodeClosestToPos, mergeAttributes } from "@tiptap/core";
+import { Extension, InputRule, Node, findParentNodeClosestToPos, mergeAttributes, type Attribute } from "@tiptap/core";
 import { DOMSerializer, NodeRange } from "@tiptap/pm/model";
 import type { NodeViewConstructor } from "@tiptap/pm/view";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
@@ -67,6 +67,16 @@ const ChecklistTaskItem = TaskItem.extend({
     ];
   },
 });
+
+// TipTap versions before 3.22 don't supply a cell alignment attribute.
+const align: Attribute = {
+  default: null,
+  parseHTML: el => {
+    const value = (el.style.textAlign || el.getAttribute("align") || "").trim().toLowerCase();
+    return ["left", "center", "right"].includes(value) ? value : null;
+  },
+  renderHTML: attrs => attrs.align ? { style: `text-align: ${attrs.align}` } : {},
+};
 
 const CalloutNode = Node.create({
   name: "callout",
@@ -515,9 +525,13 @@ export function buildExtensions(callbacks: EditorCallbacks) {
     TaskList,
     ChecklistTaskItem.configure({ nested: true }),
     MarkdownTable.configure({ resizable: false }),
-    TableRow,
-    TableHeader,
-    TableCell,
+    TableRow.extend({
+      addAttributes() {
+        return { ...this.parent?.(), markdownRow: { default: null, rendered: false, parseHTML: () => null } };
+      },
+    }),
+    TableHeader.extend({ addAttributes() { return { align, ...this.parent?.() }; } }),
+    TableCell.extend({ addAttributes() { return { align, ...this.parent?.() }; } }),
     // Markdown images live inside paragraphs, including in pasted documents.
     createVaultImageExtension(callbacks).configure({ inline: true }),
     CalloutNode,
