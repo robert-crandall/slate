@@ -28,6 +28,8 @@ Object.assign(globalThis, {
   wikiRanges(source: string) {
     const offset = splitFrontmatter(source)?.to ?? (source.startsWith("\uFEFF") ? 1 : 0);
     const links: Link[] = [];
+    const imageReferences = new Set<string>();
+    const definitions = new Map<Link, string>();
     // Only keep destinations whose owner survives parsing (not links inside image alt text).
     const destinations = new WeakMap<object, Link>();
     const destination: Handle = function (token) {
@@ -35,40 +37,51 @@ Object.assign(globalThis, {
       this.buffer(); // Keep mdast's default exit handler, which resumes this buffer.
       const start = offset + token.start.offset;
       const raw = pathOnly(source.slice(start, offset + token.end.offset));
-      const decoded = decodeString(raw);
-      const target = owner.type === "image" ? escapeImagePercents(decoded) : decoded;
+      const target = decodeString(raw);
       if (!target || target.startsWith("//") || /^[a-z][a-z\d+.-]*:/i.test(target)) return;
       destinations.set(owner, { start, raw, target, kind: "markdown", angle: source[start - 1] === "<" });
     };
     const tree = parseMdast(source.slice(offset), undefined, {
       enter: { resourceDestinationString: destination, definitionDestinationString: destination },
     });
+    function imagePath(link: Link) {
+      // The image loader chooses the base folder before it decodes URL escapes.
+      link.target = escapeImagePercents(link.target).replace(/^(?=%2f)/i, "./");
+    }
     function visit(node: Root | RootContent) {
+      if (node.type === "imageReference") imageReferences.add(node.identifier);
       const link = destinations.get(node);
-      if (link) links.push(link);
+      if (link) {
+        if (node.type === "image") imagePath(link);
+        if (node.type === "definition") definitions.set(link, node.identifier);
+        links.push(link);
+      }
       if (node.type === "lydieWikiLink") {
         const { target, heading, blockId } = parseWikiTarget(node.value);
-        const raw = target.trim();
+        const image = node.embed && /\.(png|jpe?g|gif|webp|svg)$/i.test(target.trim());
+        const raw = image ? target : target.trim();
         if (!raw) return;
-        if (node.embed && /\.(png|jpe?g|gif|webp|svg)$/i.test(raw) &&
-            (heading !== null || blockId !== null || target !== raw)) return;
+        if (image && (heading !== null || blockId !== null || target !== target.trimEnd())) return;
         const start = offset + node.position!.start.offset! + (node.embed ? 3 : 2) + target.indexOf(raw);
         if (!source.startsWith(raw, start)) throw new Error("Unexpected wiki target range");
         links.push({ start, raw, target: raw, kind: node.embed ? "embed" : "wiki" });
       } else if ("children" in node) {
-        let codeDepth = 0;
+        // Only paired inline tags delimit examples. A block is already one opaque node.
+        const codeStarts: number[] = [];
         for (const child of node.children) {
-          if (child.type === "html" && (node.type === "paragraph" || node.type === "heading" || node.type === "tableCell")) {
-            // Block HTML is already opaque. Inline tags are separate siblings.
-            if (/^<code(?:\s|>)/i.test(child.value)) codeDepth++;
-            if (/^<\/code\s*>/i.test(child.value)) codeDepth = Math.max(0, codeDepth - 1);
-          } else if (!codeDepth) {
+          if (child.type === "html") {
+            if (/^<code(?:\s[^>]*)?>$/i.test(child.value)) codeStarts.push(links.length);
+            if (/^<\/code\s*>$/i.test(child.value) && codeStarts.length) links.length = codeStarts.pop()!;
+          } else {
             visit(child);
           }
         }
       }
     }
     visit(tree);
+    for (const [link, id] of definitions) {
+      if (imageReferences.has(id)) imagePath(link);
+    }
     return JSON.stringify(links);
   },
 });

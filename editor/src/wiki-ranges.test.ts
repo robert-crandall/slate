@@ -32,11 +32,15 @@ test("only returns editable destinations, not code, alt text, or unsupported ima
 test("ends HTML code at the matching closing tag and decodes image URLs like the editor", () => {
   expect(paths([
     "<code>\nexample\n</code>", "", "[after](Old.md) [[Old]]",
-    "before <code><code>x</code>[example](Old.md)</code>",
+    "before <code><code>x</code>[example](Old.md)</code> **<code>[demo](Old.md)</code>**",
     "![x](My%20Folder/100%.svg) [note](My%20Folder/100%.md)",
+    "![x][ref] ![[ photo.png]] ![](%2Fpic.png)", "", "[ref]: My%20Folder/100%.svg",
+    "", "Use the <code> tag. See [[Next]]",
   ].join("\n"))).toEqual([
     ["Old.md", "Old.md"], ["Old", "Old"],
     ["My%20Folder/100%.svg", "My%20Folder/100%25.svg"],
     ["My%20Folder/100%.md", "My%20Folder/100%.md"],
+    [" photo.png", " photo.png"], ["%2Fpic.png", "./%2Fpic.png"],
+    ["My%20Folder/100%.svg", "My%20Folder/100%25.svg"], ["Next", "Next"],
   ]);
 });

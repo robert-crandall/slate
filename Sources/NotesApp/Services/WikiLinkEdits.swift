@@ -44,7 +44,7 @@ struct WikiLinkEdits {
         if roots.contains(where: { folded.contains($0) }) { return true }
         guard source.contains("%") || source.contains("&") || source.contains("\\") else { return false }
         // Prose percentages and web query strings aren't escaped local destinations.
-        return folded.contains(#/\][(:]\h*+(?:\R|<?+(?![a-z][a-z0-9+.\-]*:|//)[^\r\n]*?(?:%[0-9a-f]{2}|&[#a-z]|\\))/#)
+        return folded.contains(#/\][(:]\h*+(?:\R|<?+(?![a-z][a-z0-9+.\-]*:|//).*?(?:%[0-9a-f]{2}|&[#a-z]|\\))/#)
     }
 
     fileprivate struct Link: Decodable {
