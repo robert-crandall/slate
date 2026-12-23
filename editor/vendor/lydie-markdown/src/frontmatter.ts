@@ -38,10 +38,15 @@ export function splitFrontmatter(source: string): Frontmatter | null {
   return null;
 }
 
+// The YAML parser needs LF. Replacing only lone CR keeps ranges aligned with the source.
+export function yamlForParsing(yaml: string): string {
+  return yaml.replace(/\r(?!\n)/g, "\n");
+}
+
 function readYaml(yaml: string): { properties: Properties | null; error: string | null } {
   if (yaml.trim() === "") return { properties: {}, error: null };
   try {
-    const doc = parseDocument(yaml, { uniqueKeys: false });
+    const doc = parseDocument(yamlForParsing(yaml), { uniqueKeys: false });
     if (doc.errors.length) return { properties: null, error: doc.errors[0]!.message };
     const value: unknown = doc.toJS();
     if (value === null || value === undefined) return { properties: {}, error: null };
@@ -84,7 +89,8 @@ export function serializeFrontmatter(properties: Properties, eol = "\n"): string
 // Rewrites only the top-level keys whose values changed (or were added or removed). Untouched
 // keys, comments and spacing keep their bytes. `yaml` is the text between the fences.
 export function editYaml(yaml: string, before: Properties, after: Properties, eol: string): string {
-  const doc = parseDocument(yaml, { uniqueKeys: false });
+  const input = yamlForParsing(yaml);
+  const doc = parseDocument(input, { uniqueKeys: false });
   const contents = doc.contents;
   if (yaml.trim() !== "" && !isMap(contents)) throw new Error("frontmatter is not a mapping");
   type Item = { key: string; start: number; end: number };
@@ -97,8 +103,8 @@ export function editYaml(yaml: string, before: Properties, after: Properties, eo
       const valueNode = pair.value as { range?: [number, number, number] } | null;
       const valueEnd = valueNode?.range ? valueNode.range[1] : keyRange[1];
       // Whole lines: from the key's line start to the end of the value's last line.
-      const start = yaml.lastIndexOf("\n", keyRange[0] - 1) + 1;
-      let end = yaml.indexOf("\n", Math.max(valueEnd - 1, keyRange[1]));
+      const start = input.lastIndexOf("\n", keyRange[0] - 1) + 1;
+      let end = input.indexOf("\n", Math.max(valueEnd - 1, keyRange[1]));
       end = end === -1 ? yaml.length : end + 1;
       items.push({ key, start, end });
     }
@@ -120,13 +126,13 @@ export function editYaml(yaml: string, before: Properties, after: Properties, eo
       out += original;
       continue;
     }
-    const lineEnd = /\r?\n$/.exec(original)?.[0] ?? "";
+    const lineEnd = /(?:\r\n|\n|\r)$/.exec(original)?.[0] ?? "";
     out += stringifyPair(item.key, after[item.key], eol) + lineEnd;
   }
   out += yaml.slice(cursor);
   const added = Object.keys(after).filter((k) => !seen.has(k));
   if (added.length) {
-    if (out !== "" && !/\n$/.test(out)) out += eol;
+    if (out !== "" && !/[\r\n]$/.test(out)) out += eol;
     for (const k of added) out += stringifyPair(k, after[k], eol) + eol;
   }
   return out;

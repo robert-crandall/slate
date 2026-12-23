@@ -6,6 +6,7 @@ import { parse, save, extract, plainText } from "../vendor/lydie-markdown/src/in
 import type { ParseResult } from "../vendor/lydie-markdown/src/index";
 import { buildExtensions, imageEmbedView } from "./extensions";
 import { loadNoteContent } from "./load-note";
+import { renderProperties } from "./properties";
 import { SlashMenuController } from "./slash-menu";
 import { runTableCommand, tableTarget } from "./table-controls";
 import type { WikiSuggestion } from "./wiki-link";
@@ -38,7 +39,7 @@ interface HeadingPayload {
 
 interface NotesBridgeAPI {
   dropImages: (drop: DropPoint & { token: string; path: string; generation: number }) => Promise<void>;
-  loadDocument: (payload: { markdown: string; path: string; readOnly: boolean; generation: number }) => void;
+  loadDocument: (payload: { markdown: string; path: string; readOnly: boolean; generation: number; propertiesExpanded: boolean }) => void;
   applyLinkEdits: (payload: { markdown: string; path: string; generation: number }) => void;
   setTheme: (payload: { theme: string; mode: string }) => void;
   setZoom: (zoom: number) => void;
@@ -99,6 +100,14 @@ function saveImages(input: File[] | string, point?: DropPoint) {
 }
 
 const surface = document.getElementById("editor-surface")!;
+const properties = document.querySelector<HTMLDetailsElement>(".note-properties")!;
+const editProperties = properties.querySelector("button")!;
+properties.addEventListener("toggle", () => {
+  postToSwift({ type: "propertiesExpanded", expanded: properties.open, path: currentPath, generation: currentGeneration });
+});
+editProperties.addEventListener("click", () => {
+  postToSwift({ type: "editProperties", path: currentPath, generation: currentGeneration });
+});
 
 function handleLink(event: MouseEvent) {
   if (!(event.target instanceof Element)) return false;
@@ -292,6 +301,7 @@ window.notesBridge = {
       closeLinkEditor();
       slashMenu.reset();
       loadNoteContent(editor, parsed, true);
+      renderProperties(properties, parsed);
       findBar.reset();
       lastParse = parsed;
     } finally {
@@ -301,8 +311,10 @@ window.notesBridge = {
     refreshImageEmbeds();
     postToSwift({ type: "documentLoaded", path, generation, headings: extractHeadings(parsed), ...countStats(markdown) });
   },
-  loadDocument({ markdown, path, readOnly, generation }) {
+  loadDocument({ markdown, path, readOnly, generation, propertiesExpanded }) {
     imageSession++;
+    editProperties.disabled = readOnly;
+    if (currentGeneration === -1) properties.open = propertiesExpanded;
     closeLinkEditor();
     closeLanguagePicker();
     // A conflict copy changes the save destination, not the document or its undo stack.
@@ -326,6 +338,7 @@ window.notesBridge = {
     lastParse = parsed;
     editor.setEditable(!readOnly);
     loadNoteContent(editor, parsed);
+    renderProperties(properties, parsed);
     // ProseMirror may reuse identical nodes across notes with different image paths.
     refreshImageEmbeds();
     window.scrollTo({ top: 0 });
@@ -354,6 +367,7 @@ window.notesBridge = {
   },
 
   setReadOnly(readOnly, finishingEdits) {
+    editProperties.disabled = readOnly;
     if (readOnly && !finishingEdits) imageSession++;
     editor.setEditable(!readOnly, false);
     findBar.refresh();

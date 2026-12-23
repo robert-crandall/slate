@@ -1209,6 +1209,98 @@ final class VaultStoreFileActionsTests: XCTestCase {
         try await check([11, 11])
     }
 
+    func testPropertiesStayOutsideRichEditingAndRefreshWithLinkEdits() async throws {
+        let head = "---\r\ntitle: fox # keep\r\n<img>: <b>literal</b>\r\nlong: \(String(repeating: "x", count: 120))\r\n---\r\n"
+        let note = try writeNote("Draft.md", content: head + "fox\r\n")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let bridge = store.editorController
+        let web = try await bundledEditor(for: store)
+        defer { bridge.detach(webView: web) }
+        web.setFrameSize(NSSize(width: 360, height: 500))
+        let result = try await web.callAsyncJavaScript("""
+            const panel = document.querySelector('details[data-code-controls]');
+            const summary = panel.querySelector('summary');
+            const editor = document.querySelector('.ProseMirror');
+            if (panel.hidden || panel.open || summary.textContent !== 'Properties (3)') return 'not collapsed';
+            summary.focus();
+            if (document.activeElement !== summary) return 'not focusable';
+            summary.click();
+            if (!panel.open || panel.isContentEditable || editor.contains(panel) ||
+                getComputedStyle(panel).webkitUserSelect !== 'none') return 'not isolated';
+            if (panel.querySelector('img,b') || panel.querySelector('dt:nth-of-type(2)').textContent !== '<img>' ||
+                panel.querySelector('dd:nth-of-type(2)').textContent !== '<b>literal</b>') return 'not literal';
+            if (panel.scrollWidth > panel.clientWidth || panel.getBoundingClientRect().right > innerWidth) return 'overflow';
+            window.notesBridge.openFind(true);
+            const find = document.querySelector('.find-input');
+            find.value = 'fox';
+            find.dispatchEvent(new Event('input'));
+            if (document.querySelector('.find-count').textContent !== '1 / 1') return 'matched properties';
+            document.querySelector('.replace-input').value = 'hare';
+            document.querySelector('[name=replace-all]').click();
+            if (editor.textContent !== 'hare' || panel.querySelector('dd').textContent !== 'fox') return 'replace';
+            summary.click();
+            editor.dispatchEvent(new KeyboardEvent('keydown', {key: 'z', metaKey: true, bubbles: true, cancelable: true}));
+            if (panel.open || editor.textContent !== 'fox') return 'undo';
+            summary.click();
+            return 'ok';
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(result as? String, "ok")
+        await flush(bridge)
+        XCTAssertEqual(try Data(contentsOf: note), Data((head + "fox\r\n").utf8))
+        let path = try XCTUnwrap(store.selectedNoteID)
+        bridge.applyLinkEdits(markdown: "---\r# keep\rbad: [<img>\r---\rbody", path: path, generation: store.editorLoadGeneration)
+        let raw = try await web.evaluateJavaScript("document.querySelector('details[open] pre:not([hidden])').textContent")
+        XCTAssertEqual(raw as? String, "# keep\nbad: [<img>\n")
+        bridge.applyLinkEdits(markdown: "body", path: path, generation: store.editorLoadGeneration)
+        let hidden = try await web.evaluateJavaScript("document.querySelector('details').hidden")
+        XCTAssertEqual(hidden as? Bool, true)
+    }
+
+    func testEditPropertiesFlushesBeforeMarkdownAndRestoresDisclosureAcrossNotes() async throws {
+        let head = "---\ntitle: first\n---"
+        let note = try writeNote("Draft.md", content: head)
+        try writeNote("Other.md", content: "---\ntitle: second\n---\nBody\n")
+        let store = makeStore(flushEditor: { $0(true) })
+        store.openWikiLink("Draft")
+        let bridge = store.editorController
+        let web = try await bundledEditor(for: store)
+        let pasted = try await web.callAsyncJavaScript("""
+            const panel = document.querySelector('details');
+            const expanded = new Promise(resolve => panel.addEventListener('toggle', resolve, {once: true}));
+            panel.querySelector('summary').click();
+            await expanded;
+            \(Self.pasteScript)
+            paste('Hello');
+            panel.querySelector('button').click();
+            return editor.textContent;
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(pasted as? String, "Hello")
+        for _ in 0..<100 where store.editorSurfaceMode != .source { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(store.editorSurfaceMode, .source)
+        XCTAssertEqual(try NoteFile.read(note), head + "\nHello\n")
+        bridge.detach(webView: web)
+        store.updateEditorText("---\ntitle: changed\n---\nHello\n")
+        store.toggleEditorSurfaceMode()
+        let newWeb = try await bundledEditor(for: store)
+        defer { bridge.detach(webView: newWeb) }
+        let title = "document.querySelector('details[open]:not([hidden]) dd').textContent"
+        let changed = try await newWeb.evaluateJavaScript(title)
+        XCTAssertEqual(changed as? String, "changed")
+        store.openWikiLink("Other")
+        bridge.loadDocument(markdown: store.editorText, path: try XCTUnwrap(store.selectedNoteID),
+                            readOnly: false, generation: store.editorLoadGeneration)
+        let other = try await newWeb.evaluateJavaScript(title)
+        XCTAssertEqual(other as? String, "second")
+        _ = try await newWeb.evaluateJavaScript("""
+            window.webkit.messageHandlers.notesBridge.postMessage({
+              type: 'editProperties', path: 'Other.md', generation: \(store.editorLoadGeneration - 1)
+            }); true
+            """)
+        await flush(bridge)
+        XCTAssertEqual(store.editorSurfaceMode, .wysiwyg)
+    }
+
     func testFindAndReplaceInBundledEditor() async throws {
         let note = try writeNote("Draft.md", content: "the **quick** fox\n\nquick fox\n")
         let store = makeStore()
