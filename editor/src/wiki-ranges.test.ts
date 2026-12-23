@@ -36,11 +36,13 @@ test("ends HTML code at the matching closing tag and decodes image URLs like the
     "![x](My%20Folder/100%.svg) [note](My%20Folder/100%.md)",
     "![x][ref] ![[ photo.png]] ![](%2Fpic.png)", "", "[ref]: My%20Folder/100%.svg",
     "", "Use the <code> tag. See [[Next]]",
+    "", "<code>![demo][unused]</code>", "", "[unused]: My%20Folder/100%.md",
   ].join("\n"))).toEqual([
     ["Old.md", "Old.md"], ["Old", "Old"],
     ["My%20Folder/100%.svg", "My%20Folder/100%25.svg"],
     ["My%20Folder/100%.md", "My%20Folder/100%.md"],
     [" photo.png", " photo.png"], ["%2Fpic.png", "./%2Fpic.png"],
     ["My%20Folder/100%.svg", "My%20Folder/100%25.svg"], ["Next", "Next"],
+    ["My%20Folder/100%.md", "My%20Folder/100%.md"],
   ]);
 });

@@ -67,14 +67,17 @@ Object.assign(globalThis, {
         links.push({ start, raw, target: raw, kind: node.embed ? "embed" : "wiki" });
       } else if ("children" in node) {
         // Only paired inline tags delimit examples. A block is already one opaque node.
-        const codeStarts: number[] = [];
-        for (const child of node.children) {
-          if (child.type === "html") {
-            if (/^<code(?:\s[^>]*)?>$/i.test(child.value)) codeStarts.push(links.length);
-            if (/^<\/code\s*>$/i.test(child.value) && codeStarts.length) links.length = codeStarts.pop()!;
-          } else {
-            visit(child);
-          }
+        const starts: number[] = [];
+        const ends = new Map<number, number>();
+        node.children.forEach((child, i) => {
+          if (child.type !== "html") return;
+          if (/^<code(?:\s[^>]*)?>$/i.test(child.value)) starts.push(i);
+          if (/^<\/code\s*>$/i.test(child.value) && starts.length) ends.set(starts.pop()!, i);
+        });
+        for (let i = 0; i < node.children.length; i++) {
+          const end = ends.get(i);
+          if (end !== undefined) i = end;
+          else visit(node.children[i]);
         }
       }
     }
