@@ -2655,6 +2655,19 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(try NoteFile.read(ref), original)
     }
 
+    func testMovedLinksSharedReferenceUsesTheNormalLinkTarget() throws {
+        try writeNote("Plan.md")
+        try writeNote("Work/Plan.md")
+        let prefix = "[read][r] ![preview][r]\n\n[r]: "
+        let ref = try writeNote("Work/Ref.md", content: prefix + "%2FPlan.md")
+        let store = makeStore()
+        store.openMarkdownLink("/Plan.md") { _ in XCTFail("Expected a vault note") }
+        store.renameSelectedNote(to: "New")
+        XCTAssertEqual(try NoteFile.read(ref), prefix + "/New.md")
+        try XCTUnwrap(store.toast?.undoAction)()
+        XCTAssertEqual(try NoteFile.read(ref), prefix + "%2FPlan.md")
+    }
+
     func testMovedLinksUseFreshBodyRangesAndUnambiguousTargets() throws {
         try writeNote("Team/Plan.md")
         try writeNote("Other/Plan.md")

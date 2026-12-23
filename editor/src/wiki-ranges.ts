@@ -29,6 +29,7 @@ Object.assign(globalThis, {
     const offset = splitFrontmatter(source)?.to ?? (source.startsWith("\uFEFF") ? 1 : 0);
     const links: Link[] = [];
     const imageReferences = new Set<string>();
+    const linkReferences = new Set<string>();
     const definitions = new Map<Link, string>();
     // Only keep destinations whose owner survives parsing (not links inside image alt text).
     const destinations = new WeakMap<object, Link>();
@@ -50,6 +51,7 @@ Object.assign(globalThis, {
     }
     function visit(node: Root | RootContent) {
       if (node.type === "imageReference") imageReferences.add(node.identifier);
+      if (node.type === "linkReference") linkReferences.add(node.identifier);
       const link = destinations.get(node);
       if (link) {
         if (node.type === "image") imagePath(link);
@@ -83,7 +85,8 @@ Object.assign(globalThis, {
     }
     visit(tree);
     for (const [link, id] of definitions) {
-      if (imageReferences.has(id)) imagePath(link);
+      // Shared definitions keep the normal link's navigation semantics.
+      if (imageReferences.has(id) && !linkReferences.has(id)) imagePath(link);
     }
     return JSON.stringify(links);
   },
