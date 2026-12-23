@@ -1082,19 +1082,18 @@ final class VaultStore {
             }
             let destination = session.recoveryID == nil ? try indexedNoteURL(fileURL) : nil
             let preWriteIdentity = destination.flatMap(FileIdentity.capture(at:))
-            let isRecovery = preWriteIdentity.map { recoveryCopies.contains($0) } ?? false
-            var savedIdentity = preWriteIdentity
+            var recoveryIdentity = preWriteIdentity.flatMap { recoveryCopies.contains($0) ? $0 : nil }
             let result = try destination.map { url in
                 try NoteFile.save(
-                    data, to: url, in: vaultURL, expected: session.baseline, identity: &savedIdentity,
-                    isRecovery: isRecovery, exchange: exchangeNote, hook: saveHook
+                    data, to: url, in: vaultURL, expected: session.baseline, recoveryIdentity: &recoveryIdentity,
+                    exchange: exchangeNote, hook: saveHook
                 )
             } ?? .conflict
             switch result {
             case .saved:
                 break
             case .displaced(let copy):
-                reportRecovery("While saving \(noteID), Slate kept the previous version at \(copy.path).")
+                reportRecovery("While saving \(noteID), Slate kept the previous version beside it as \(copy.lastPathComponent).")
             case .failedRecovery(let backup, let error):
                 reportRecovery("Slate couldn't restore the previous version of \(noteID). It is at \(backup.path).")
                 throw error
@@ -1114,12 +1113,12 @@ final class VaultStore {
                 }
                 return true
             }
-            if isRecovery, let preWriteIdentity, let savedIdentity {
+            if let preWriteIdentity, let recoveryIdentity {
                 recoveryCopies.remove(preWriteIdentity)
-                recoveryCopies.insert(savedIdentity)
+                recoveryCopies.insert(recoveryIdentity)
             }
             sessions[noteID]?.baseline = data
-            refreshActiveUndoRenameIdentityIfMatching(fileURL, preWriteIdentity: preWriteIdentity, savedIdentity: savedIdentity)
+            refreshActiveUndoRenameIdentityIfMatching(fileURL, preWriteIdentity: preWriteIdentity)
             failedSaveDrafts.removeValue(forKey: noteID)
             if let idx = allNotes.firstIndex(where: { $0.id == noteID }) {
                 allNotes[idx] = allNotes[idx].replacingContent(text)
@@ -1138,7 +1137,7 @@ final class VaultStore {
         } catch {
             failedSaveDrafts[noteID] = text
             errorBanner = ErrorBanner(
-                summary: "Failed to save note",
+                summary: error is NoteFile.DirectoryChanged ? "The folder changed. Slate kept your draft." : "Failed to save note",
                 details: "WRITE \(fileURL.path)\n\(error.localizedDescription)",
                 retryAction: { [weak self, vaultURL] in
                     guard let self, self.vaultURL == vaultURL,
@@ -1166,13 +1165,16 @@ final class VaultStore {
                 guard path.deletingLastPathComponent.caseInsensitiveCompare(folder) == .orderedSame else { return nil }
                 return path.lastPathComponent.lowercased()
             }
-            let fd = try NoteFile.openDirectory(directory, in: vaultURL, hook: saveHook)
+            let (fd, parent) = try NoteFile.openDirectory(directory, in: vaultURL)
             defer { close(fd) }
+            try saveHook?(.beforeStaging)
+            try NoteFile.checkDirectory(fd, at: parent)
             let copy = try NoteFile.create(
-                data, at: directory.appendingPathComponent(name), reservedNames: Set(names), directory: fd
+                data, at: parent.appendingPathComponent(name), reservedNames: Set(names), directory: fd
             ) {
                 self.recoveryCopies.insert($0)
             }
+            try NoteFile.checkDirectory(fd, at: parent)
             return folder.isEmpty ? copy.lastPathComponent : "\(folder)/\(copy.lastPathComponent)"
         }
 
@@ -1447,9 +1449,9 @@ final class VaultStore {
                     }
                     let update = WikiLinkEdits.apply(edits, to: note.content)
                     let data = Data(update.utf8)
-                    var identity: FileIdentity?
+                    var recovery: FileIdentity?
                     switch try NoteFile.save(
-                        data, to: url, in: vaultURL, expected: bytes, identity: &identity, exchange: exchangeNote
+                        data, to: url, in: vaultURL, expected: bytes, recoveryIdentity: &recovery, exchange: exchangeNote
                     ) {
                     case .saved: break
                     case .displaced(let copy):
@@ -1677,17 +1679,17 @@ final class VaultStore {
 
     private var activeUndoRenameTarget: (url: URL, identity: FileIdentity)?
 
-    private func refreshActiveUndoRenameIdentityIfMatching(
-        _ fileURL: URL, preWriteIdentity: FileIdentity?, savedIdentity: FileIdentity?
-    ) {
+    private func refreshActiveUndoRenameIdentityIfMatching(_ fileURL: URL, preWriteIdentity: FileIdentity?) {
         guard let target = activeUndoRenameTarget else { return }
         let resolvedFile = fileURL.standardizedFileURL.resolvingSymlinksInPath()
         guard target.url.standardizedFileURL.resolvingSymlinksInPath() == resolvedFile else { return }
-        guard preWriteIdentity == target.identity, let savedIdentity else {
+        guard preWriteIdentity == target.identity else {
             activeUndoRenameTarget = nil
             return
         }
-        activeUndoRenameTarget = (url: target.url, identity: savedIdentity)
+        if let refreshed = FileIdentity.capture(at: resolvedFile) {
+            activeUndoRenameTarget = (url: target.url, identity: refreshed)
+        }
     }
 
     private func undoSiblingRename(

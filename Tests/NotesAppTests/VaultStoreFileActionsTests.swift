@@ -2333,7 +2333,7 @@ final class VaultStoreFileActionsTests: XCTestCase {
         let b = try writeNote("B.md")
         try writeNote("C.md")
         let store = VaultStore(initialVaultURL: vaultRoot, defaults: testDefaults, startWatching: false,
-                               exchangeNote: { _, _, _, _ in throw POSIXError(.EACCES) })
+                               exchangeNote: { _, _, _ in throw POSIXError(.EACCES) })
         for id in ["A.md", "B.md", "C.md"] {
             store.selectNote(try XCTUnwrap(store.allNotes.first { $0.id == id }))
             if id != "C.md" { store.updateEditorText("draft for \(id)") }
@@ -2514,7 +2514,7 @@ final class VaultStoreFileActionsTests: XCTestCase {
     func testUnsupportedSwapLeavesOriginalAndUpdatesOneExplainedCopy() throws {
         let original = try writeNote("A.md", content: "original")
         let store = VaultStore(initialVaultURL: vaultRoot, defaults: testDefaults, startWatching: false,
-                               exchangeNote: { _, _, _, _ in throw POSIXError(.ENOTSUP) })
+                               exchangeNote: { _, _, _ in throw POSIXError(.ENOTSUP) })
         store.updateEditorText("first")
         XCTAssertTrue(store.flushPendingSave())
         let copy = try XCTUnwrap(store.selectedNoteID)
@@ -2549,7 +2549,7 @@ final class VaultStoreFileActionsTests: XCTestCase {
         let previous = "\u{feff}first\r\n"
         let draft = "latest\r\n\n"
         let store = VaultStore(initialVaultURL: vaultRoot, defaults: testDefaults, startWatching: false,
-                               exchangeNote: { _, _, _, _ in throw POSIXError(.ENOTSUP) })
+                               exchangeNote: { _, _, _ in throw POSIXError(.ENOTSUP) })
         store.updateEditorText(previous)
         XCTAssertTrue(store.flushPendingSave())
         let copyID = try XCTUnwrap(store.selectedNoteID)
@@ -2612,7 +2612,15 @@ final class VaultStoreFileActionsTests: XCTestCase {
         try checkRedirectBeforeStaging("Nested/A.md", conflict: true)
     }
 
-    private func checkRedirectBeforeStaging(_ relative: String, conflict: Bool = false) throws {
+    func testSaveRefusesRealFolderReplacementBeforeStaging() throws {
+        try checkRedirectBeforeStaging("Nested/A.md", replaceFolder: true)
+    }
+
+    func testConflictCopyRefusesRealFolderReplacementBeforeStaging() throws {
+        try checkRedirectBeforeStaging("Nested/A.md", conflict: true, replaceFolder: true)
+    }
+
+    private func checkRedirectBeforeStaging(_ relative: String, conflict: Bool = false, replaceFolder: Bool = false) throws {
         let fm = FileManager.default
         let original = try writeNote("Work/\(relative)", content: "baseline")
         let parent = vaultRoot.appendingPathComponent("Work")
@@ -2630,21 +2638,31 @@ final class VaultStoreFileActionsTests: XCTestCase {
         store.saveHook = { step in
             guard case .beforeStaging = step else { return }
             try fm.moveItem(at: parent, to: moved)
-            try fm.createSymbolicLink(at: parent, withDestinationURL: redirect)
+            if replaceFolder {
+                try fm.moveItem(at: redirect, to: parent)
+            } else {
+                try fm.createSymbolicLink(at: parent, withDestinationURL: redirect)
+            }
         }
         store.updateEditorText("draft\r\n")
         XCTAssertFalse(store.flushPendingSave())
-        XCTAssertTrue(FolderMover.isSymbolicLink(at: parent))
-        XCTAssertEqual(try Data(contentsOf: decoy), Data("baseline".utf8))
-        XCTAssertEqual(try fm.contentsOfDirectory(atPath: outside.path), ["A.md"])
-        XCTAssertEqual(try fm.attributesOfItem(atPath: outside.path)[.modificationDate] as? Date, stamp)
+        XCTAssertEqual(FolderMover.isSymbolicLink(at: parent), !replaceFolder)
+        XCTAssertTrue(store.errorBanner?.summary.localizedCaseInsensitiveContains("folder") == true)
+        XCTAssertEqual(store.editorText, "draft\r\n")
         let untouched = moved.appendingPathComponent(relative)
         XCTAssertEqual(try NoteFile.read(untouched), conflict ? "external" : "baseline")
         XCTAssertEqual(try fm.contentsOfDirectory(atPath: untouched.deletingLastPathComponent().path), ["A.md"])
         XCTAssertEqual(try fm.contentsOfDirectory(atPath: vaultRoot.path), ["Work"])
         let retry = try XCTUnwrap(store.errorBanner?.retryAction)
         store.saveHook = nil
-        try fm.removeItem(at: parent)
+        if replaceFolder {
+            try fm.moveItem(at: parent, to: redirect)
+        } else {
+            try fm.removeItem(at: parent)
+        }
+        XCTAssertEqual(try Data(contentsOf: decoy), Data("baseline".utf8))
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: outside.path), ["A.md"])
+        XCTAssertEqual(try fm.attributesOfItem(atPath: outside.path)[.modificationDate] as? Date, stamp)
         try fm.moveItem(at: moved, to: parent)
         retry()
         let saved = try XCTUnwrap(store.selectedNoteID)
@@ -2658,97 +2676,10 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: decoy), Data("baseline".utf8))
     }
 
-    func testSaveAfterParentMovesKeepsDraftAndUndoRefusesReplacement() throws {
-        try writeNote("Work/A.md", content: "baseline")
-        let parent = vaultRoot.appendingPathComponent("Work")
-        let moved = tempRoot.appendingPathComponent("moved")
-        let replacement = parent.appendingPathComponent("New.md")
-        let store = VaultStore(initialVaultURL: vaultRoot, defaults: testDefaults, startWatching: false,
-                               exchangeNote: { staged, url, expected, directory in
-            try FileManager.default.moveItem(at: parent, to: moved)
-            try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false)
-            try Data("replacement".utf8).write(to: replacement, options: .withoutOverwriting)
-            return try NoteFile.exchange(staged, with: url, expected: expected, directory: directory)
-        })
-        store.renameSelectedNote(to: "New")
-        let undo = try XCTUnwrap(store.toast?.undoAction)
-        store.updateEditorText("draft")
-        XCTAssertFalse(store.flushPendingSave())
-        XCTAssertEqual(store.editorText, "draft")
-        XCTAssertEqual(store.selectedNoteID, "Work/New.md")
-        XCTAssertEqual(try NoteFile.read(replacement), "replacement")
-        XCTAssertEqual(try NoteFile.read(moved.appendingPathComponent("New.md")), "draft")
-        try XCTUnwrap(store.errorBanner?.retryAction)()
-        undo()
-        XCTAssertEqual(try NoteFile.read(replacement), "replacement")
-        XCTAssertEqual(try NoteFile.read(parent.appendingPathComponent("New (Slate conflict).md")), "draft")
-    }
-
-    func testMovedFolderReportsDisplacedVersionAtItsActualPath() throws {
-        let original = try writeNote("Work/A.md", content: "baseline")
-        let parent = original.deletingLastPathComponent()
-        let moved = tempRoot.appendingPathComponent("moved")
-        let store = VaultStore(initialVaultURL: vaultRoot, defaults: testDefaults, startWatching: false,
-                               exchangeNote: { staged, url, expected, directory in
-            try Data("intervening".utf8).write(to: url)
-            try FileManager.default.moveItem(at: parent, to: moved)
-            return try NoteFile.exchange(staged, with: url, expected: expected, directory: directory)
-        })
-        store.updateEditorText("draft")
-        XCTAssertFalse(store.flushPendingSave())
-        XCTAssertNotNil(store.errorBanner?.retryAction)
-        let notice = try XCTUnwrap(store.externalChangeNotice)
-        let path = try XCTUnwrap(notice.firstMatch(of: #/ (/[^\n]+\.md)/#)?.1, notice)
-        XCTAssertEqual(try NoteFile.read(URL(fileURLWithPath: String(path))), "intervening")
-    }
-
-    func testMovedRecoveryFolderDoesNotAcknowledgeSaveAtReplacement() throws {
-        try checkMovedRecoveryFolder(interrupt: false)
-    }
-
-    func testInterruptedRecoveryReportsBackupInMovedFolder() throws {
-        try checkMovedRecoveryFolder(interrupt: true)
-    }
-
-    private func checkMovedRecoveryFolder(interrupt: Bool) throws {
-        try writeNote("Work/A.md", content: "original")
-        let parent = vaultRoot.appendingPathComponent("Work")
-        let moved = tempRoot.appendingPathComponent("moved")
-        let store = VaultStore(initialVaultURL: vaultRoot, defaults: testDefaults, startWatching: false,
-                               exchangeNote: { _, _, _, _ in throw POSIXError(.ENOTSUP) })
-        store.updateEditorText("previous")
-        XCTAssertTrue(store.flushPendingSave())
-        let id = try XCTUnwrap(store.selectedNoteID)
-        let copy = vaultRoot.appendingPathComponent(id)
-        let movedCopy = moved.appendingPathComponent(copy.lastPathComponent)
-        store.saveHook = { step in
-            guard case .recoveryMoved = step else { return }
-            try FileManager.default.moveItem(at: parent, to: moved)
-            try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false)
-            try Data("replacement".utf8).write(to: copy, options: .withoutOverwriting)
-            if interrupt { try Data("occupant".utf8).write(to: movedCopy, options: .withoutOverwriting) }
-        }
-        store.updateEditorText("draft")
-        XCTAssertFalse(store.flushPendingSave())
-        XCTAssertEqual(store.editorText, "draft")
-        XCTAssertEqual(try NoteFile.read(copy), "replacement")
-        XCTAssertEqual(try NoteFile.read(movedCopy), interrupt ? "occupant" : "draft")
-        if interrupt {
-            let notice = try XCTUnwrap(store.externalChangeNotice)
-            let path = try XCTUnwrap(notice.firstMatch(of: #/ (/[^\n]+\.bak)/#)?.1, notice)
-            XCTAssertEqual(try NoteFile.read(URL(fileURLWithPath: String(path))), "previous")
-        }
-        store.saveHook = nil
-        try XCTUnwrap(store.errorBanner?.retryAction)()
-        XCTAssertEqual(try NoteFile.read(copy), "replacement")
-        let saved = try XCTUnwrap(store.selectedNoteID)
-        XCTAssertEqual(try NoteFile.read(vaultRoot.appendingPathComponent(saved)), "draft")
-    }
-
     func testUnsupportedSwapContinuesSavingInRenamedRecoveryCopy() throws {
         let original = try writeNote("A.md", content: "original")
         let store = VaultStore(initialVaultURL: vaultRoot, defaults: testDefaults, startWatching: false,
-                               exchangeNote: { _, _, _, _ in throw POSIXError(.ENOTSUP) })
+                               exchangeNote: { _, _, _ in throw POSIXError(.ENOTSUP) })
         store.updateEditorText("first")
         XCTAssertTrue(store.flushPendingSave())
         XCTAssertNotEqual(store.selectedNoteID, "A.md")
@@ -3367,13 +3298,13 @@ final class VaultStoreFileActionsTests: XCTestCase {
         let other = try writeNote("Other.md", content: "[link](Old.md) [[Old]]")
         var writes: [String: Int] = [:]
         let store = VaultStore(initialVaultURL: vaultRoot, defaults: testDefaults, startWatching: false,
-                               exchangeNote: { staged, url, expected, directory in
+                               exchangeNote: { staged, url, expected in
             writes[url.lastPathComponent, default: 0] += 1
             if url.lastPathComponent == "Conflict.md" {
                 try "external [[New]]".write(to: url, atomically: true, encoding: .utf8)
                 throw POSIXError(.ENOENT)
             }
-            return try NoteFile.exchange(staged, with: url, expected: expected, directory: directory)
+            return try NoteFile.exchange(staged, with: url, expected: expected)
         })
         store.openWikiLink("Old")
         store.renameSelectedNote(to: "New")
