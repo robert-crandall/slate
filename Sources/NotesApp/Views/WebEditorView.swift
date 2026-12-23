@@ -194,11 +194,11 @@ final class EditorBridgeController {
 
     func setReadOnly(_ readOnly: Bool, finishingEdits: Bool = false) {
         // A flush locks new input but must let already accepted image saves finish.
-        self.finishingEdits = finishingEdits && !isReadOnly
+        self.finishingEdits = readOnly && finishingEdits && (!isReadOnly || self.finishingEdits)
         isReadOnly = readOnly
         pendingLoad?.readOnly = readOnly
         guard isReady, let webView else { return }
-        webView.evaluateJavaScript("window.notesBridge?.setReadOnly(\(readOnly), \(finishingEdits))", completionHandler: nil)
+        webView.evaluateJavaScript("window.notesBridge?.setReadOnly(\(readOnly), \(self.finishingEdits))", completionHandler: nil)
     }
 
     func refreshImageEmbeds() {

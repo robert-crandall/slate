@@ -610,7 +610,7 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: vaultRoot.path).filter { $0.hasSuffix(".png") }.count, 1)
     }
 
-    func testFlushWaitsForScreenshotInIndexedArchive() async throws {
+    func testRepeatedFlushLocksWaitForScreenshotInIndexedArchive() async throws {
         let note = try writeNote("_Archive/Draft.md", content: "")
         let store = makeStore()
         store.selectNote(try XCTUnwrap(store.allNotes.first { $0.id == "_Archive/Draft.md" }))
@@ -620,6 +620,7 @@ final class VaultStoreFileActionsTests: XCTestCase {
             \(Self.imageScript)
             pasteImage();
             """, arguments: [:], in: nil, contentWorld: .page)
+        store.editorController.setReadOnly(true, finishingEdits: true)
         store.editorController.setReadOnly(true, finishingEdits: true)
         let coordinator = try XCTUnwrap((web as? ImageDropWebView)?.coordinator)
         XCTAssertFalse(coordinator.dropImages([vaultRoot.appendingPathComponent("new.png")], at: .zero))
