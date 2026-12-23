@@ -7,11 +7,10 @@ type Property = { key: string; value: string };
 export function noteProperties({ source, frontmatter }: ParseResult): Property[] | string {
   if (!frontmatter) return [];
   const raw = source.slice(frontmatter.yamlFrom, frontmatter.yamlTo);
-  if (frontmatter.error) return raw;
+  if (frontmatter.properties === null) return raw;
   const yaml = yamlForParsing(raw);
   const { contents } = parseDocument(yaml, { uniqueKeys: false });
-  if (!contents) return [];
-  if (!isMap(contents)) return raw;
+  if (!isMap(contents)) return [];
 
   // Use source ranges, not JS values: numeric keys can reorder and scalars can lose precision.
   function spelling(node: Node | null) {

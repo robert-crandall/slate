@@ -30,10 +30,10 @@ test("shows mappings after comments and across multiple bare CR lines", () => {
 });
 
 test("hides absent and empty mappings and falls back to the original YAML for invalid data", () => {
-  for (const source of ["body", "---\n---", "---\n# comment\n---", "---\n{}\n---", "---\nunclosed"]) {
+  for (const source of ["body", "---\n---", "---\n# comment\n---", "---\n{}\n---", "---\nnull\n---", "---\nunclosed"]) {
     expect(noteProperties(parse(source))).toEqual([]);
   }
-  for (const yaml of ["bad: [\n", "- item\n", "unknown: *missing\n"]) {
+  for (const yaml of ["bad: [\n", "- item\n", "scalar\n", "unknown: *missing\n"]) {
     expect(noteProperties(parse("---\n" + yaml + "---\nBody"))).toBe(yaml);
   }
 });
