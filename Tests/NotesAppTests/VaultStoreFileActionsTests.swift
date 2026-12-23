@@ -323,6 +323,25 @@ final class VaultStoreFileActionsTests: XCTestCase {
         }
     }
 
+    func testLinkedNoteTopJumpPreservesLeadingRuleOnPaste() async throws {
+        try writeNote("Start.md")
+        try writeNote("Plan.md", content: "***\n\n# Plan\n")
+        for link in ["Plan#missing", "Plan"] {
+            let store = makeStore()
+            store.openWikiLink("Start")
+            store.openWikiLink(link)
+            let web = try await bundledEditor(for: store)
+            defer { store.editorController.detach(webView: web) }
+            for _ in 0..<100 where store.headings.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+            let title = try await web.callAsyncJavaScript("""
+                \(Self.pasteScript)
+                paste('New ');
+                return editor.querySelector('hr:first-child + h1')?.textContent;
+                """, arguments: [:], in: nil, contentWorld: .page)
+            XCTAssertEqual(title as? String, "New Plan", link)
+        }
+    }
+
     func testRenderedSameNoteLinksUseLiveHeadingsAndPreserveUndo() async throws {
         let filler = String(repeating: "Paragraph\n\n", count: 40)
         try writeNote("Plan.md", content: """

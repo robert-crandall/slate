@@ -259,8 +259,10 @@ window.notesBridge = {
     if (linked) {
       const { doc, tr } = editor.state;
       const pos = target ? editor.view.posAtDOM(target, 0) : 0;
+      const cursor = Selection.findFrom(doc.resolve(pos), 1, true);
+      if (cursor) tr.setSelection(cursor);
       // Keep typing after the jump separate from recent edits to the same heading.
-      editor.view.dispatch(closeHistory(tr.setSelection(Selection.near(doc.resolve(pos)))));
+      editor.view.dispatch(closeHistory(tr));
     }
     if (target) {
       target.scrollIntoView({ behavior: linked ? "instant" : "smooth", block: "start" });

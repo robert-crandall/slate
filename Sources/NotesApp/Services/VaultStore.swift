@@ -654,8 +654,8 @@ final class VaultStore {
             guard let self, !reselect || self.selectedNoteID == note.id else { return }
             self.openNote(note, expandAncestors: shouldExpandAncestors, syncThreePaneFolder: syncThreePaneFolder,
                           linkTarget: link?.target)
-            guard let link, let heading = link.heading, self.selectedNoteID == note.id else { return }
-            self.pendingHeading = (note.id, self.editorLoadGeneration, heading, link.preferSlug)
+            guard let link, !reselect || link.heading != nil, self.selectedNoteID == note.id else { return }
+            self.pendingHeading = (note.id, self.editorLoadGeneration, link.heading ?? "", link.preferSlug)
             if reselect { self.scrollToPendingHeading() }
         }
         if navigationFlush?.completed == false || (!reselect && editorController.canFlush) {
