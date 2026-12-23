@@ -21,7 +21,6 @@ import { asParagraph, importDoc } from "../vendor/lydie-markdown/src/normalize";
 import { serializeInline } from "../vendor/lydie-markdown/src/serialize";
 
 export interface EditorCallbacks {
-  onOpenWikiLink: (target: string, heading: string | null) => void;
   onCopyText: (text: string) => void;
   resolveImageSrc: (src: string) => string;
 }
@@ -123,7 +122,7 @@ const CalloutNode = Node.create({
   },
 });
 
-function createWikiLinkNode(callbacks: EditorCallbacks) {
+function createWikiLinkNode() {
   return Node.create({
     name: "wikiLink",
     group: "inline",
@@ -168,26 +167,6 @@ function createWikiLinkNode(callbacks: EditorCallbacks) {
         }),
         display,
       ];
-    },
-    addNodeView() {
-      return ({ node }) => {
-        const span = document.createElement("span");
-        span.className = "wiki-link";
-        span.dataset.wikiLink = String(node.attrs.target || "");
-        const display =
-          node.attrs.alias ||
-          (node.attrs.heading ? `${node.attrs.target}#${node.attrs.heading}` : node.attrs.target);
-        span.textContent = String(display || "");
-        span.addEventListener("click", (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          callbacks.onOpenWikiLink(
-            String(node.attrs.target || ""),
-            node.attrs.heading ? String(node.attrs.heading) : null,
-          );
-        });
-        return { dom: span };
-      };
     },
   });
 }
@@ -561,7 +540,7 @@ export function buildExtensions(callbacks: EditorCallbacks) {
     // Markdown images live inside paragraphs, including in pasted documents.
     createVaultImageExtension(callbacks).configure({ inline: true }),
     CalloutNode,
-    createWikiLinkNode(callbacks),
+    createWikiLinkNode(),
     EmbedNode,
     MathInlineNode,
     MathBlockNode,

@@ -113,6 +113,21 @@ final class VaultStoreFileActionsTests: XCTestCase {
         };
         """
 
+    private static let mouseScript = """
+        const clickLink = (link, detail = 1, drag = false) => {
+          const {left, width, top, height} = link.getBoundingClientRect();
+          const send = (type, offset, buttons) => link.dispatchEvent(new MouseEvent(type, {
+            bubbles: true, cancelable: true, view: window, detail, buttons,
+            clientX: left + offset, clientY: top + height / 2
+          }));
+          send('mousedown', width / 4, 1);
+          const end = drag ? width * 3 / 4 : width / 4;
+          if (drag) send('mousemove', end, 1);
+          send('mouseup', end, 0);
+          return !send('click', end, 0);
+        };
+        """
+
     private func assertEditorScroll(_ web: WKWebView, at selector: String?, line: UInt = #line) async throws {
         let condition = selector.map {
             "scrollY > 0 && Math.abs(document.querySelector('\($0)')?.getBoundingClientRect().top) < 2"
@@ -247,6 +262,33 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(text as? String, "Press <kbd>Enter</kbd>")
     }
 
+    func testRenderedLinksIgnoreDragsAndSecondClicks() async throws {
+        try writeNote("Plan.md", content: "[Select some text](#one) [[#Two|Wiki label]] [![Badge](badge.png)](#three)")
+        let store = makeStore()
+        store.openWikiLink("Plan")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        let result = try await web.callAsyncJavaScript("""
+            \(Self.mouseScript)
+            const opened = [];
+            window.webkit.messageHandlers.notesBridge.postMessage = msg => {
+              if (msg.type === 'openMarkdownLink') opened.push(msg.target);
+              if (msg.type === 'openWikiLink') opened.push(msg.heading);
+            };
+            const label = document.querySelector('a.md-link');
+            const wiki = document.querySelector('.wiki-link');
+            if (!clickLink(label, 1, true)) return ['uncanceled drag click'];
+            if (!getSelection().toString()) return ['no drag selection'];
+            for (const link of [label, wiki]) {
+              if (!clickLink(link) || !clickLink(link, 2)) return ['uncanceled click'];
+            }
+            if (!clickLink(document.querySelector('a.md-link img'))) return ['uncanceled image click'];
+            label.click();
+            return opened;
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(result as? [String], ["#one", "Two", "#three", "#one"])
+    }
+
     func testRenderedNoteLinksFlushAndJumpAfterLoad() async throws {
         let filler = String(repeating: "Paragraph\n\n", count: 40)
         try writeNote("Folder/Other Note.md", content: "# Other\n\n\(filler)## Next **Steps!**\n\n\(filler)")
@@ -264,12 +306,9 @@ final class VaultStoreFileActionsTests: XCTestCase {
             defer { bridge.detach(webView: web) }
             _ = try await web.callAsyncJavaScript("""
                 \(Self.pasteScript)
+                \(Self.mouseScript)
                 await replace('p:last-child', 'saved');
-                const link = editor.querySelector('.wiki-link, a.md-link');
-                const {x, y} = link.getBoundingClientRect();
-                for (const type of ['mousedown', 'mouseup', 'click']) {
-                  link.dispatchEvent(new MouseEvent(type, {bubbles:true, cancelable:true, view:window, clientX:x+3, clientY:y+3}));
-                }
+                clickLink(editor.querySelector('.wiki-link, a.md-link'));
                 """, arguments: [:], in: nil, contentWorld: .page)
             for _ in 0..<100 where store.selectedNoteID == "Start.md" { try await Task.sleep(for: .milliseconds(20)) }
             XCTAssertEqual(store.selectedNoteID, destination, link)
@@ -306,16 +345,26 @@ final class VaultStoreFileActionsTests: XCTestCase {
         try await assertEditorScroll(web, at: "h2")
         _ = try await web.evaluateJavaScript("document.querySelector('.wiki-link').click()")
         try await assertEditorScroll(web, at: nil)
-        _ = try await web.evaluateJavaScript("document.querySelectorAll('.wiki-link')[1].click()")
+        _ = try await web.callAsyncJavaScript("""
+            \(Self.mouseScript)
+            clickLink(document.querySelectorAll('.wiki-link')[1]);
+            """, arguments: [:], in: nil, contentWorld: .page)
         try await assertEditorScroll(web, at: "h2")
         XCTAssertNil(store.toast)
         XCTAssertEqual(store.editorLoadGeneration, generation)
-        let undone = try await web.evaluateJavaScript("""
-            document.querySelector('.ProseMirror').dispatchEvent(new KeyboardEvent('keydown',
+        let edits = try await web.callAsyncJavaScript("""
+            \(Self.pasteScript)
+            paste('Here ');
+            const result = [editor.querySelector('h2').textContent, editor.querySelectorAll('.wiki-link').length.toString()];
+            const undo = () => editor.dispatchEvent(new KeyboardEvent('keydown',
               {key:'z', metaKey:true, bubbles:true, cancelable:true}));
-            document.querySelector('h2').textContent
-            """)
-        XCTAssertEqual(undone as? String, "Old")
+            undo();
+            result.push(editor.querySelector('h2').textContent);
+            undo();
+            result.push(editor.querySelector('h2').textContent);
+            return result;
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(edits as? [String], ["Here New Étape", "2", "New Étape", "Old"])
     }
 
     func testMarkdownPasteInBundledEditor() async throws {

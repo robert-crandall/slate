@@ -1,5 +1,7 @@
 import "./theme.css";
 import { Editor } from "@tiptap/core";
+import { closeHistory } from "@tiptap/pm/history";
+import { Selection } from "@tiptap/pm/state";
 import { parse, save, extract, plainText } from "../vendor/lydie-markdown/src/index";
 import type { ParseResult } from "../vendor/lydie-markdown/src/index";
 import { buildExtensions, imageEmbedView } from "./extensions";
@@ -67,27 +69,41 @@ let saveTimer: number | null = null;
 
 const surface = document.getElementById("editor-surface")!;
 
+function handleLink(event: MouseEvent) {
+  if (!(event.target instanceof Element)) return false;
+  const link = event.target.closest("a.md-link, span.wiki-link");
+  if (!link) return false;
+  event.preventDefault();
+  // ProseMirror handles single mouse clicks on mouseup. Only keyboard/assistive clicks need dispatch here.
+  if (event.type === "click" && event.detail !== 0) return true;
+
+  const source = { path: currentPath, generation: currentGeneration };
+  const wiki = link.getAttribute("data-wiki-link");
+  if (wiki !== null) {
+    postToSwift({ type: "openWikiLink", target: wiki, heading: link.getAttribute("heading"), ...source });
+  } else {
+    const target = link.getAttribute("href");
+    if (target) postToSwift({ type: "openMarkdownLink", target, ...source });
+  }
+  return true;
+}
+
 const editor = new Editor({
   element: surface,
   editable: false,
   extensions: buildExtensions({
-    onOpenWikiLink: (target, heading) => {
-      postToSwift({ type: "openWikiLink", target, heading, path: currentPath, generation: currentGeneration });
-    },
     onCopyText: (text) => {
       postToSwift({ type: "copyText", text });
     },
     resolveImageSrc: (src) => resolveVaultImageSrc(src, currentPath),
   }),
   editorProps: {
+    handleClick(_view, _pos, event) {
+      return handleLink(event);
+    },
     handleDOMEvents: {
       click(_view, event) {
-        if (!(event.target instanceof Element)) return false;
-        const target = event.target.closest("a.md-link")?.getAttribute("href");
-        if (!target) return false;
-        event.preventDefault();
-        postToSwift({ type: "openMarkdownLink", target, path: currentPath, generation: currentGeneration });
-        return true;
+        return handleLink(event);
       },
     },
   },
@@ -240,6 +256,12 @@ window.notesBridge = {
     if (linked && (request.path !== currentPath || request.generation !== currentGeneration)) return;
     const headings = Array.from(surface.querySelectorAll("h1, h2, h3, h4, h5, h6"));
     const target = headings[linked ? linkedHeadingIndex(request.heading, request.preferSlug) : request];
+    if (linked) {
+      const { doc, tr } = editor.state;
+      const pos = target ? editor.view.posAtDOM(target, 0) : 0;
+      // Keep typing after the jump separate from recent edits to the same heading.
+      editor.view.dispatch(closeHistory(tr.setSelection(Selection.near(doc.resolve(pos)))));
+    }
     if (target) {
       target.scrollIntoView({ behavior: linked ? "instant" : "smooth", block: "start" });
     } else if (linked) {

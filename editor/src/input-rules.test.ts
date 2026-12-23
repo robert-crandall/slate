@@ -13,7 +13,6 @@ function createEditor(source = "") {
   const editor = new Editor({
     element: null,
     extensions: buildExtensions({
-      onOpenWikiLink() {},
       onCopyText() {},
       resolveImageSrc: (src) => src,
     }),
