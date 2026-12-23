@@ -13,37 +13,55 @@ type Link = {
   angle?: boolean;
 };
 
+function pathOnly(value: string): string {
+  // Split before percent decoding. A Markdown escape or entity can itself be the separator.
+  for (const match of value.matchAll(/\\.|&(?:#\d+|#x[\da-f]+|[a-z\d]+);|[?#]/gi)) {
+    const char = decodeString(match[0]);
+    if (char === "?" || char === "#") return value.slice(0, match.index);
+  }
+  return value;
+}
+
 // Standalone JavaScriptCore entry point. String offsets match NSString's UTF-16 ranges.
 Object.assign(globalThis, {
   wikiRanges(source: string) {
     const offset = splitFrontmatter(source)?.to ?? (source.startsWith("\uFEFF") ? 1 : 0);
     const links: Link[] = [];
+    // Only keep destinations whose owner survives parsing (not links inside image alt text).
+    const destinations = new WeakMap<object, Link>();
     const destination: Handle = function (token) {
+      const owner = this.stack[this.stack.length - 1];
       this.buffer(); // Keep mdast's default exit handler, which resumes this buffer.
       const start = offset + token.start.offset;
-      const value = source.slice(start, offset + token.end.offset);
-      const decoded = decodeString(value);
-      const target = decoded.split(/[?#]/, 1)[0];
+      const raw = pathOnly(source.slice(start, offset + token.end.offset));
+      const target = decodeString(raw);
       if (!target || target.startsWith("//") || /^[a-z][a-z\d+.-]*:/i.test(target)) return;
-      // A literal # inside a numeric entity is not a fragment delimiter.
-      const end = target.length === decoded.length ? value.length : value.indexOf(decoded[target.length], target.length);
-      const raw = value.slice(0, end);
-      if (end < 0 || decodeString(raw) !== target) return;
-      links.push({ start, raw, target, kind: "markdown", angle: source[start - 1] === "<" });
+      destinations.set(owner, { start, raw, target, kind: "markdown", angle: source[start - 1] === "<" });
     };
     const tree = parseMdast(source.slice(offset), undefined, {
       enter: { resourceDestinationString: destination, definitionDestinationString: destination },
     });
     function visit(node: Root | RootContent) {
+      const link = destinations.get(node);
+      if (link) links.push(link);
       if (node.type === "lydieWikiLink") {
-        const { target } = parseWikiTarget(node.value);
+        const { target, heading, blockId } = parseWikiTarget(node.value);
         const raw = target.trim();
         if (!raw) return;
+        if (node.embed && /\.(png|jpe?g|gif|webp|svg)$/i.test(raw) &&
+            (heading !== null || blockId !== null || target !== raw)) return;
         const start = offset + node.position!.start.offset! + (node.embed ? 3 : 2) + target.indexOf(raw);
         if (!source.startsWith(raw, start)) throw new Error("Unexpected wiki target range");
         links.push({ start, raw, target: raw, kind: node.embed ? "embed" : "wiki" });
       } else if ("children" in node) {
-        node.children.forEach(visit);
+        let inCode = false;
+        for (const child of node.children) {
+          if (child.type === "html" && /^<\/?code\b/i.test(child.value)) {
+            inCode = !child.value.startsWith("</");
+          } else if (!inCode) {
+            visit(child);
+          }
+        }
       }
     }
     visit(tree);
