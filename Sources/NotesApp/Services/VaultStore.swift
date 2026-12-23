@@ -150,6 +150,7 @@ final class VaultStore {
     private let flushEditorHandler: ((@escaping @MainActor (Bool) -> Void) -> Void)?
     private let flushTimeoutDuration: Duration
     private let exchangeNote: NoteFile.Exchange
+    @ObservationIgnored var saveHook: NoteFile.SaveHook?
     private let gitService = GitService()
     private var vaultWatcher: VaultWatcher?
     private var indexedWrites: [String: Data] = [:]
@@ -1084,7 +1085,8 @@ final class VaultStore {
             var recoveryIdentity = preWriteIdentity.flatMap { recoveryCopies.contains($0) ? $0 : nil }
             let result = try destination.map { url in
                 try NoteFile.save(
-                    data, to: url, expected: session.baseline, recoveryIdentity: &recoveryIdentity, exchange: exchangeNote
+                    data, to: url, expected: session.baseline, recoveryIdentity: &recoveryIdentity,
+                    exchange: exchangeNote, hook: saveHook
                 )
             } ?? .conflict
             switch result {
