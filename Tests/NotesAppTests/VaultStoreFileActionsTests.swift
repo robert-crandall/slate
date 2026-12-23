@@ -1,4 +1,5 @@
 import WebKit
+import SwiftUI
 import XCTest
 @testable import NotesApp
 
@@ -2110,6 +2111,175 @@ final class VaultStoreFileActionsTests: XCTestCase {
     }
 
     // MARK: - Note Rename
+
+    func testMovedLinksUseFreshBodyRangesAndUnambiguousTargets() throws {
+        try writeNote("Team/Plan.md")
+        try writeNote("Other/Plan.md")
+        try writeNote("Elsewhere/New.md")
+        let url = try writeNote("Refs.md", content: "stale")
+        let store = makeStore()
+        store.openWikiLink("Team/Plan")
+        let prefix = "\u{feff}---\r\nkey: '[[Team/Plan]]'\r\n---\r\n📝 [[Plan]] "
+        let suffix = "\r\n\\[[Team/Plan]] `[[Team/Plan]]` [plan](Team/Plan.md)\r\n~~~\r\n[[Team/Plan]]\r\n~~~\r\n"
+        let original = prefix + "[[Team/Plan.md#Next\\|a\\]b]] ![[Team/Plan#^id]]" + suffix
+        try original.write(to: url, atomically: true, encoding: .utf8)
+        store.renameSelectedNote(to: "New")
+        let expected = prefix + "[[Team/New#Next\\|a\\]b]] ![[Team/New#^id]]" + suffix
+        XCTAssertEqual(try Data(contentsOf: url), Data(expected.utf8))
+        XCTAssertEqual(store.backlinksForSelectedNote.map(\.id), ["Refs.md"])
+        try XCTUnwrap(store.toast?.undoAction)()
+        XCTAssertEqual(try Data(contentsOf: url), Data(original.utf8))
+    }
+
+    func testMovedLinksRespectNewAmbiguityAndUndoRepeatedNormalizedTargets() throws {
+        try writeNote("A/Old.md")
+        let refs = try writeNote("Refs.md", content: "[[Old]] [[A/Old|first]]\n[[A/Old]]\n[[A/Old]]")
+        let store = makeStore()
+        store.openWikiLink("A/Old")
+        try writeNote("B/Old.md")
+        store.renameSelectedNote(to: "Cafe\u{301}")
+        XCTAssertEqual(try NoteFile.read(refs), "[[Old]] [[Café|first]]\n[[Café]]\n[[Café]]")
+        try Data("[[Old]] [[ Café #Heading|edited]]\n[[Café]]\n[[Cafe\u{301}]]\nappended".utf8).write(to: refs)
+        try XCTUnwrap(store.toast?.undoAction)()
+        XCTAssertEqual(try NoteFile.read(refs), "[[Old]] [[ A/Old #Heading|edited]]\n[[A/Old]]\n[[A/Old]]\nappended")
+    }
+
+    func testMovedLinksReloadExternallyEditedCleanSelection() throws {
+        try writeNote("Old.md")
+        let ref = try writeNote("Ref.md", content: "[[Old]]")
+        let store = makeStore()
+        store.openWikiLink("Ref")
+        let generation = store.editorLoadGeneration
+        try Data("external [[Old]] outside".utf8).write(to: ref)
+        store.renameNote(try XCTUnwrap(store.allNotes.first { $0.id == "Old.md" }), to: "New")
+        XCTAssertEqual(try NoteFile.read(ref), "external [[New]] outside")
+        XCTAssertEqual(store.editorText, "external [[New]] outside")
+        XCTAssertGreaterThan(store.editorLoadGeneration, generation)
+        try XCTUnwrap(store.toast?.undoAction)()
+        XCTAssertEqual(store.editorText, "external [[Old]] outside")
+    }
+
+    func testMovedLinksNativeUndoAndRedoUseRebasedTypingRanges() async throws {
+        _ = NSApplication.shared
+        try writeNote("A.md")
+        let ref = try writeNote("Ref.md", content: "[[A]] abcdef")
+        let store = makeStore()
+        store.openWikiLink("Ref")
+        store.editorSurfaceMode = .source
+        let host = NSHostingView(rootView: MarkdownEditorView(
+            controller: store.editorController,
+            text: Binding(get: { store.editorText }, set: { store.updateEditorText($0) }),
+            palette: .quietStudioLight, isEditable: true
+        ))
+        host.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        host.layoutSubtreeIfNeeded()
+        defer { withExtendedLifetime(host) {} }
+        let view = try XCTUnwrap(store.editorController.sourceView)
+        let history = try XCTUnwrap(view.undoManager)
+        view.insertText("X", replacementRange: NSRange(location: 7, length: 0))
+        view.breakUndoCoalescing()
+        try await Task.sleep(for: .milliseconds(60))
+        view.setSelectedRange(NSRange(location: 8, length: 2))
+        store.renameNote(try XCTUnwrap(store.allNotes.first { $0.id == "A.md" }), to: "Longer")
+        XCTAssertEqual(view.selectedRange(), NSRange(location: 13, length: 2))
+        try await Task.sleep(for: .milliseconds(60))
+        history.undo()
+        XCTAssertEqual(view.string, "[[Longer]] abcdef")
+        XCTAssertEqual(store.editorText, view.string)
+        history.redo()
+        XCTAssertEqual(view.string, "[[Longer]] aXbcdef")
+        XCTAssertTrue(store.flushPendingSave())
+        XCTAssertEqual(try NoteFile.read(ref), view.string)
+    }
+
+    func testMovedLinksPreserveSourceEditsAndOnlyUndoCommittedOccurrences() throws {
+        try writeNote("Old.md")
+        let refs = try writeNote("Refs.md", content: "original [[New]]\n")
+        let store = makeStore()
+        store.openWikiLink("Refs")
+        store.editorSurfaceMode = .source
+        let generation = store.editorLoadGeneration
+        store.updateEditorText("original [[New]]\nchanged [[Old]]\nother [[Old|Label]]")
+        store.renameNote(try XCTUnwrap(store.allNotes.first { $0.id == "Old.md" }), to: "New")
+        XCTAssertEqual(store.editorText, "original [[New]]\nchanged [[New]]\nother [[New|Label]]")
+        XCTAssertEqual(store.editorLoadGeneration, generation)
+        store.updateEditorText("prefix\noriginal [[New]]\nchanged [[New]]\nother [[Edited|Label]]\nadded [[New]]")
+        try XCTUnwrap(store.toast?.undoAction)()
+        XCTAssertEqual(store.editorText, "prefix\noriginal [[New]]\nchanged [[Old]]\nother [[Edited|Label]]\nadded [[New]]")
+        XCTAssertEqual(try NoteFile.read(refs), store.editorText)
+        XCTAssertEqual(store.selectedNoteID, "Refs.md")
+        XCTAssertEqual(store.editorLoadGeneration, generation)
+    }
+
+    func testMovedLinksFollowArchiveAndFolderCollisions() throws {
+        let original = try writeNote("Work/A.md", content: "[[Work/A]]")
+        let existing = try writeNote("_archive/Work/A.md", content: "unchanged")
+        let refs = try writeNote("Refs.md", content: "![[Work/A]]")
+        let store = makeStore()
+        store.openWikiLink("Work/A")
+        store.archiveNote(try XCTUnwrap(store.selectedNote))
+        XCTAssertEqual(try NoteFile.read(refs), "![[_archive/Work/A 2.md]]")
+        try XCTUnwrap(store.toast?.undoAction)()
+        XCTAssertEqual(try NoteFile.read(original), "[[Work/A]]")
+        XCTAssertEqual(try NoteFile.read(refs), "![[Work/A]]")
+        store.archiveFolder("Work")
+        XCTAssertEqual(try NoteFile.read(refs), "![[_archive/Work/A 2.md]]")
+        try XCTUnwrap(store.toast?.undoAction)()
+        XCTAssertEqual(try NoteFile.read(original), "[[Work/A]]")
+        XCTAssertEqual(try NoteFile.read(existing), "unchanged")
+        store.renameFolder("Work", to: "Projects")
+        XCTAssertEqual(try NoteFile.read(refs), "![[A]]")
+        try XCTUnwrap(store.toast?.undoAction)()
+        XCTAssertEqual(try NoteFile.read(refs), "![[Work/A]]")
+    }
+
+    func testMovedLinksSkipConflictContinueAndExcludeFailedWritesFromUndo() throws {
+        try writeNote("Old.md")
+        let conflict = try writeNote("Conflict.md", content: "[[Old]] [[Old]]")
+        let other = try writeNote("Other.md", content: "[[Old]]")
+        let store = VaultStore(initialVaultURL: vaultRoot, defaults: testDefaults, startWatching: false,
+                               exchangeNote: { staged, url, expected in
+            if url.lastPathComponent == "Conflict.md" {
+                try "external [[New]]".write(to: url, atomically: true, encoding: .utf8)
+                throw POSIXError(.ENOENT)
+            }
+            return try NoteFile.exchange(staged, with: url, expected: expected)
+        })
+        store.openWikiLink("Old")
+        store.renameSelectedNote(to: "New")
+        XCTAssertEqual(try NoteFile.read(conflict), "external [[New]]")
+        XCTAssertEqual(try NoteFile.read(other), "[[New]]")
+        XCTAssertTrue(store.toast?.text.contains("2 links skipped") == true)
+        try XCTUnwrap(store.toast?.undoAction)()
+        XCTAssertEqual(try NoteFile.read(conflict), "external [[New]]")
+        XCTAssertEqual(try NoteFile.read(other), "[[Old]]")
+    }
+
+    func testMovedLinksKeepBundledHistoryAndNextSaveOnMovedSelfLink() async throws {
+        try writeNote("Old.md", content: "Text [[Old]] ![[Old]]\n\n![[Old]]")
+        let store = makeStore()
+        let generation = store.editorLoadGeneration
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        _ = try await web.callAsyncJavaScript(Self.pasteScript + """
+            getSelection().collapse(editor.querySelector('p').firstChild, 2);
+            document.execCommand('insertText', false, 'X');
+            """, arguments: [:], in: nil, contentWorld: .page)
+        store.renameSelectedNote(to: "New")
+        for _ in 0..<100 where store.selectedNoteID != "New.md" { try await Task.sleep(for: .milliseconds(30)) }
+        XCTAssertEqual(store.editorLoadGeneration, generation)
+        XCTAssertEqual(store.editorText, "TeXxt [[New]] ![[New]]\n\n![[New]]")
+        let target = try await web.callAsyncJavaScript("""
+            const editor = document.querySelector('.ProseMirror');
+            const target = editor.querySelector('[data-wiki-link]').dataset.wikiLink;
+            editor.dispatchEvent(new KeyboardEvent('keydown', {key:'z', metaKey:true, bubbles:true, cancelable:true}));
+            window.notesBridge.flushSave('test');
+            return target;
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(target as? String, "New")
+        for _ in 0..<50 where store.editorText.contains("TeXxt") { try await Task.sleep(for: .milliseconds(30)) }
+        XCTAssertEqual(try NoteFile.read(vaultRoot.appendingPathComponent("New.md")), "Text [[New]] ![[New]]\n\n![[New]]")
+    }
 
     func testRenameUnselectedNoteFlushesAndUndoTargetsRenamedPathAfterSelectionChange() throws {
         try writeNote("Projects/First.md", content: "# First\n")

@@ -142,6 +142,7 @@ extension VaultStore {
 @MainActor
 @Observable
 final class EditorBridgeController {
+    weak var sourceView: NSTextView?
     fileprivate(set) var tableSelection: TableSelection?
     weak var webView: WKWebView?
     var isReady = false
@@ -194,6 +195,17 @@ final class EditorBridgeController {
             "readOnly": readOnly
         ]
         callJS("window.notesBridge?.loadDocument", jsonObject: payload, in: webView)
+    }
+
+    func applyLinkEdits(markdown: String, path: String, generation: Int) {
+        if pendingLoad?.generation == generation {
+            pendingLoad?.path = path
+            pendingLoad?.markdown = markdown
+        }
+        guard isReady, let webView else { return }
+        callJS("window.notesBridge.applyLinkEdits", jsonObject: [
+            "markdown": markdown, "path": path, "generation": generation
+        ], in: webView)
     }
 
     func setTheme(style: AppThemeStyle, scheme: ColorScheme) {

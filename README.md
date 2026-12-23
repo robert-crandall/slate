@@ -28,6 +28,8 @@ Type `[[` in the editor to search active notes by name or path. Click a suggesti
 
 Slate inserts the note name when possible. For duplicate names, it includes just enough folders to distinguish the note. An exact vault-relative path wins over a longer path with the same ending. Backlinks use the same rule.
 
+When you rename, move, archive, or restore notes or folders in Slate, Slate updates broken wiki links and note embeds that clearly pointed to the moved notes. It keeps headings, aliases, and links that still work. It leaves ambiguous links, code, frontmatter, image embeds, and relative Markdown links alone. The move notification reports skipped updates. **Undo** reverses the move and restores only the link edits Slate can still identify, keeping later edits.
+
 Markdown links like `[Other](Folder/Other%20Note.md)` use the current note's folder. Start the path with `/` for the vault root. Slate opens only the exact indexed path. Missing notes and paths outside the vault show “Note not found.” Web links and other files still open through macOS.
 
 Use `[[Roadmap#Next Steps|Plan]]` or `[Plan](Roadmap.md#next-steps)` to jump to a heading. Both accept heading text or a GitHub-style slug. If they match different headings, Markdown links prefer the slug and wiki links prefer the text. Use `[[#Next Steps]]` or `[Plan](#Next%20Steps)` within the current note. If the heading is missing, Slate shows the top of the note.

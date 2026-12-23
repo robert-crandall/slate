@@ -5,7 +5,7 @@ import { Selection } from "@tiptap/pm/state";
 import { parse, save, extract, plainText } from "../vendor/lydie-markdown/src/index";
 import type { ParseResult } from "../vendor/lydie-markdown/src/index";
 import { buildExtensions, imageEmbedView } from "./extensions";
-import { loadNoteContent } from "./load-note";
+import { applyLinkEdits, loadNoteContent } from "./load-note";
 import { SlashMenuController } from "./slash-menu";
 import { runTableCommand, tableTarget } from "./table-controls";
 import type { WikiSuggestion } from "./wiki-link";
@@ -38,6 +38,7 @@ interface HeadingPayload {
 interface NotesBridgeAPI {
   dropImages: (drop: DropPoint & { token: string; path: string; generation: number }) => Promise<void>;
   loadDocument: (payload: { markdown: string; path: string; readOnly: boolean; generation: number }) => void;
+  applyLinkEdits: (payload: { markdown: string; path: string; generation: number }) => void;
   setTheme: (payload: { theme: string; mode: string }) => void;
   setZoom: (zoom: number) => void;
   setReadOnly: (readOnly: boolean, finishingEdits?: boolean) => void;
@@ -280,6 +281,21 @@ window.notesBridge = {
   refreshImageEmbeds() {
     imageRevision++;
     refreshImageEmbeds();
+  },
+  applyLinkEdits({ markdown, path, generation }) {
+    if (generation !== currentGeneration) return;
+    const parsed = parse(markdown);
+    isLoading = true;
+    try {
+      currentPath = path;
+      applyLinkEdits(editor, parsed);
+      lastParse = parsed;
+    } finally {
+      isLoading = false;
+    }
+    reportTableSelection(true);
+    refreshImageEmbeds();
+    postToSwift({ type: "documentLoaded", path, generation, headings: extractHeadings(parsed), ...countStats(markdown) });
   },
   loadDocument({ markdown, path, readOnly, generation }) {
     imageSession++;

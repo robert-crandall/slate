@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && bun build src/wiki-ranges.ts --target=browser --conditions=worker --format=iife --minify --outfile=../Sources/NotesApp/Resources/EditorBundle/wiki-ranges.js",
     "test": "bun test ./src",
     "typecheck": "tsc --noEmit"
   },
