@@ -91,6 +91,22 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertGreaterThan(store.editorLoadGeneration, generation)
     }
 
+    func testReopeningFromSidebarUsesLastSavedTextAsUndoBaseline() throws {
+        let url = try writeNote("First.md")
+        try writeNote("Second.md")
+        let store = makeStore()
+        let first = try XCTUnwrap(store.rootLooseNotes.first { $0.id == "First.md" })
+        let second = try XCTUnwrap(store.rootLooseNotes.first { $0.id == "Second.md" })
+        store.selectNote(first)
+        store.updateEditorText("Edited")
+        store.selectNote(second)
+
+        store.selectNote(first)
+        XCTAssertEqual(store.editorText, "Edited")
+        store.selectNote(try XCTUnwrap(store.recentNotes.first { $0.id == first.id }))
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "Edited")
+    }
+
     // MARK: - Note Rename
 
     func testRenameUnselectedNoteFlushesAndUndoTargetsRenamedPathAfterSelectionChange() throws {

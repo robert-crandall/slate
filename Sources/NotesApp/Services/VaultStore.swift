@@ -550,13 +550,13 @@ final class VaultStore {
         // Reselecting the active row should not reload the editor and clear undo history.
         if selectedNoteID != note.id {
             selectedNoteID = note.id
-            let activeText = failedSaveDrafts[note.id] ?? note.content
-            editorText = activeText
-            liveWordCount = activeText.split(whereSeparator: \.isWhitespace).count
-            liveLineCount = activeText.isEmpty ? 0 : activeText.components(separatedBy: .newlines).count
-            externalChangeDetected = false
+            // Sidebar rows can predate the last save to allNotes.
+            editorText = failedSaveDrafts[note.id] ?? selectedNote?.content ?? note.content
             editorLoadGeneration += 1
         }
+        liveWordCount = editorText.split(whereSeparator: \.isWhitespace).count
+        liveLineCount = editorText.isEmpty ? 0 : editorText.components(separatedBy: .newlines).count
+        externalChangeDetected = false
         if shouldExpandAncestors {
             expandAncestors(of: note)
         }
