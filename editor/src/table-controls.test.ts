@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { Editor } from "@tiptap/core";
-import { history } from "@tiptap/pm/history";
+import { history, redo, undo } from "@tiptap/pm/history";
 import { Fragment, Slice } from "@tiptap/pm/model";
 import { CellSelection, tableEditing } from "@tiptap/pm/tables";
 import { parse, save } from "../vendor/lydie-markdown/src/index";
@@ -108,6 +108,9 @@ test.each([
   ["deleteRow", 2, "A|B\n---|---\n**Status:**_open_|y\n"],
   ["deleteTable", 0, "A|B\n---|---\n**Status:**_open_|y\n"],
   ["deleteColumn", 0, "| A |\n| --- |\n| **Status:**_open_ |\n"],
+  ["deleteColumn", 2, "A|B\n---|---\n**Status:**_open_<https://example.com>|y\n"],
+  ["deleteTable", 0, "A|B\n---|---\n**Status:**_open_<https://example.com>|y\n"],
+  ["deleteTable", 0, "Before\n\nA|B\n---|---\n**Status:**_open_<https://example.com>|y\n\nAfter\n"],
 ] as const)("undoing %s after autosave restores adjacent emphasis (case %#)", (command, cell, original) => {
   const { editor, select } = fixture(original);
   select(cell);
@@ -118,8 +121,58 @@ test.each([
   expect(editor.commands.undo()).toBe(true);
   const restored = save({ original: autosave.parse, doc: editor.getJSON() });
   expect(restored.verified).toBe(true);
-  expect(restored.source).toContain("**Status:**_open_");
+  expect(restored.source).toBe(original);
 });
+
+test("history restores plain filenames without disabling autolink when typing", () => {
+  const original = "A|B\n---|---\nguide.md|open\nx|y\n";
+  const { editor, select } = fixture(original);
+  // Unmounted editors skip both the plugin set and the extension dispatch chain.
+  editor.view.updateState(editor.state.reconfigure({ plugins: editor.extensionManager.plugins }));
+  const dispatch = editor.extensionManager.dispatchTransaction(tr => editor.view.dispatch(tr));
+  select(2);
+  runTableCommand(editor, "deleteRow");
+  const deleted = save({ original, doc: editor.getJSON() });
+  expect(deleted.source).toBe("A|B\n---|---\nx|y\n");
+  expect(undo(editor.state, dispatch)).toBe(true);
+  const restored = save({ original: deleted.parse, doc: editor.getJSON() });
+  expect(restored.source).toBe(original);
+  expect(redo(editor.state, dispatch)).toBe(true);
+  const again = save({ original: restored.parse, doc: editor.getJSON() });
+  expect(again.source).toBe(deleted.source);
+  undo(editor.state, dispatch);
+  select(3);
+  dispatch(editor.state.tr.insertText("now "));
+  expect(save({ original: again.parse, doc: editor.getJSON() }).source)
+    .toBe("A|B\n---|---\n| guide.md | now open |\nx|y\n");
+  const typed = "example.com ";
+  dispatch(editor.state.tr.insertText(typed));
+  const { from } = editor.state.selection;
+  expect(editor.state.doc.rangeHasMark(from - typed.length, from - 1, editor.schema.marks.link)).toBe(true);
+});
+
+test.each(["**Status:**_open_<https://example.com>", "__Size:__*12*px", "**Status**_[[Plan]]_"])(
+  "undo after autosave restores the exact row containing %s without reverting later edits", cell => {
+    const original = `A|B\n---|---\n${cell}|open\nx|y\n`;
+    const { editor, select } = fixture(original);
+    select(2);
+    runTableCommand(editor, "deleteRow");
+    const deleted = save({ original, doc: editor.getJSON() });
+    expect(deleted.source).toBe("A|B\n---|---\nx|y\n");
+    expect(editor.commands.undo()).toBe(true);
+    const restored = save({ original: deleted.parse, doc: editor.getJSON() });
+    expect(restored.verified).toBe(true);
+    expect(restored.source).toBe(original);
+    editor.commands.redo();
+    const again = save({ original: restored.parse, doc: editor.getJSON() });
+    editor.commands.undo();
+    select(4);
+    editor.view.dispatch(editor.state.tr.insertText("new "));
+    const edited = save({ original: again.parse, doc: editor.getJSON() });
+    expect(edited.verified).toBe(true);
+    expect(edited.source).toBe(original.replace("x|y", "| new x | y |"));
+  },
+);
 
 test("promoting a short row fills the header without rewriting the next row", () => {
   const { editor, markdown } = fixture("A|B\n---|---\n| x |\ny|z\n");
