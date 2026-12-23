@@ -2,19 +2,25 @@ import Foundation
 import JavaScriptCore
 
 struct WikiLinkEdits {
+    struct Index {
+        let notes: WikiLinkIndex
+        let images: VaultImageIndex
+    }
+
     struct Edit {
         let range: NSRange
         let text: String
         let destination: String
+        fileprivate let link: Link
     }
 
     struct Receipt {
         let written: String
-        let inverse: [Edit]
+        let planned: [Edit]
+        let changedCount: Int
     }
 
     var files: [String: Receipt] = [:]
-    var untouched: [String: String] = [:]
     var failed = Set<String>()
     var moves: [String: String] = [:]
     var unchanged: [String: [String: Int]] = [:]
@@ -24,17 +30,67 @@ struct WikiLinkEdits {
         skipped == 0 ? "" : " · \(skipped) link\(skipped == 1 ? "" : "s") skipped"
     }
 
-    private struct Link: Decodable {
+    fileprivate struct Link: Decodable {
+        enum Kind: String, Decodable { case wiki, embed, markdown }
+
         let start: Int
+        let raw: String
         let target: String
-        let embed: Bool
+        let kind: Kind
+        let angle: Bool?
 
-        var trimmed: String { target.trimmingCharacters(in: .whitespaces) }
+        var isImage: Bool { kind == .embed && WikiLinkIndex.isImage(target) }
+        var isWikiNote: Bool { kind != .markdown && !isImage }
+        var path: String { target.removingPercentEncoding ?? target }
 
-        var range: NSRange {
-            let value = trimmed
-            let offset = (target as NSString).range(of: value, options: .literal).location
-            return NSRange(location: start + offset, length: value.utf16.count)
+        func resolve(in index: Index, from note: String, strict: Bool = false) -> String? {
+            if isWikiNote { return index.notes.resolve(target, strict: strict) }
+            if isImage { return index.images.resolve(target, from: note) }
+            let path = self.path
+            guard !path.hasSuffix("/"), !path.hasPrefix("//"), !path.contains("\\") else { return nil }
+            return VaultImageIndex.relativePath(path, from: path.hasPrefix("/") ? "" : note)
+        }
+
+        func replacement(for destination: String, in index: Index, from note: String) -> String? {
+            if isWikiNote { return index.notes.replacement(for: destination, embed: kind == .embed) }
+            let base = note.split(separator: "/").dropLast()
+            let parts = destination.split(separator: "/")
+            let common = zip(base, parts.dropLast()).prefix(while: ==).count
+            let relative = Array(repeating: "..", count: base.count - common) + parts.dropFirst(common).map(String.init)
+            if isImage {
+                let candidate = relative.joined(separator: "/")
+                guard WikiLinkIndex.canWrite(candidate),
+                      index.images.resolve(candidate, from: note) == destination else { return nil }
+                return candidate
+            }
+            let absolute = path.hasPrefix("/")
+            let components = absolute ? parts.map(String.init) : relative
+            let prefix = absolute ? "/" : (raw.hasPrefix("./") && components.first != ".." ? "./" : "")
+            return encoded(components, prefix: prefix)
+        }
+
+        private func encoded(_ components: [String], prefix: String) -> String? {
+            // Keep original escapes in unchanged path components, including
+            // backslash-escaped parentheses and the author's percent escapes.
+            let original = path.split(separator: "/")
+            let spelling = raw.split(separator: "/")
+            let literal = angle == true && !raw.contains("%20")
+            var allowed = CharacterSet.urlPathAllowed
+            allowed.remove(charactersIn: "%&:()")
+            if literal { allowed.insert(charactersIn: " ()") }
+            var result = [String]()
+            for (i, part) in components.enumerated() {
+                let suffix = original.count - (components.count - i)
+                if original.count == spelling.count,
+                   let match = [suffix, i].first(where: { original.indices.contains($0) && original[$0] == part }) {
+                    result.append(String(spelling[match]))
+                } else if let encoded = part.addingPercentEncoding(withAllowedCharacters: allowed) {
+                    result.append(encoded)
+                } else {
+                    return nil
+                }
+            }
+            return prefix + result.joined(separator: "/")
         }
     }
 
@@ -47,7 +103,7 @@ struct WikiLinkEdits {
     }()
 
     @MainActor private static func links(in source: String) throws -> [Link] {
-        guard source.contains("[[") else { return [] }
+        guard source.contains("]") else { return [] }
         guard let result = parser?.call(withArguments: [source]), result.isString,
               let json = result.toString() else { throw CocoaError(.fileReadCorruptFile) }
         return try JSONDecoder().decode([Link].self, from: Data(json.utf8))
@@ -55,48 +111,67 @@ struct WikiLinkEdits {
 
     @MainActor
     mutating func plan(
-        _ source: String, before: WikiLinkIndex, after: WikiLinkIndex,
-        undo: Receipt?
+        _ source: String, from priorID: String, to id: String,
+        before: Index, after: Index, destinations: [String: String], undo: Receipt?
     ) throws -> [Edit] {
         // Exact inverses are valid only for the bytes we wrote. For later
         // edits, resolve the current Markdown as a move in reverse.
         if let undo, source.utf8.elementsEqual(undo.written.utf8) {
-            let edits: [Edit] = undo.inverse.compactMap { edit in
-                guard let destination = moves[edit.destination] else { return nil }
-                let replacement = after.resolve(edit.text) == destination
-                    ? edit.text : after.replacement(for: destination, embed: true)
-                guard let replacement else { return nil }
-                return Edit(range: edit.range, text: replacement, destination: destination)
+            var edits: [Edit] = []
+            var delta = 0
+            for edit in undo.planned {
+                let link = edit.link
+                let range = NSRange(location: edit.range.location + delta, length: edit.text.utf16.count)
+                delta += range.length - edit.range.length
+                let destination = link.isWikiNote ? moves[edit.destination] : destinations[edit.destination]
+                guard let destination else {
+                    skipped += 1
+                    continue
+                }
+                let replacement = link.resolve(in: after, from: id) == destination
+                    ? link.raw : link.replacement(for: destination, in: after, from: id)
+                guard let replacement else {
+                    skipped += 1
+                    continue
+                }
+                edits.append(Edit(range: range, text: replacement, destination: destination, link: link))
             }
-            skipped += undo.inverse.count - edits.count
             return edits
         }
-        return try Self.links(in: source).compactMap { link in
-            let target = link.trimmed
-            guard !link.embed || !WikiLinkIndex.isImage(target),
-                  let old = before.resolve(target, strict: true), let destination = moves[old] else { return nil }
-            if after.resolve(target) == destination {
-                unchanged[destination, default: [:]][target, default: 0] += 1
+        let edits: [Edit] = try Self.links(in: source).compactMap { link in
+            guard let old = link.resolve(in: before, from: priorID, strict: true),
+                  let destination = link.isWikiNote ? moves[old] : destinations[old] else { return nil }
+            let range = NSRange(location: link.start, length: link.raw.utf16.count)
+            if link.resolve(in: after, from: id) == destination {
+                if link.isWikiNote {
+                    unchanged[destination, default: [:]][link.target, default: 0] += 1
+                } else if old != destination || (link.isImage && priorID != id) {
+                    // Adjacent files can move together, then separate on an Undo collision.
+                    return Edit(range: range, text: link.raw, destination: destination, link: link)
+                }
                 return nil
             }
-            guard let replacement = after.replacement(for: destination, embed: link.embed) else {
+            guard let replacement = link.replacement(for: destination, in: after, from: id) else {
                 skipped += 1
                 return nil
             }
-            return Edit(range: link.range, text: replacement, destination: destination)
+            return Edit(range: range, text: replacement, destination: destination, link: link)
+        }.sorted { $0.range.location < $1.range.location }
+        var end = 0
+        let input = source as NSString
+        for edit in edits {
+            guard edit.range.location >= end, NSMaxRange(edit.range) <= input.length,
+                  input.substring(with: edit.range).utf8.elementsEqual(edit.link.raw.utf8) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            end = NSMaxRange(edit.range)
         }
+        return edits
     }
 
-    static func apply(_ edits: [Edit], to source: String) -> Receipt {
+    static func apply(_ edits: [Edit], to source: String) -> String {
         let output = NSMutableString(string: source)
-        var delta = 0
-        let inverse = edits.map { edit in
-            let range = NSRange(location: edit.range.location + delta, length: edit.text.utf16.count)
-            let old = (source as NSString).substring(with: edit.range)
-            delta += range.length - edit.range.length
-            return Edit(range: range, text: old, destination: edit.destination)
-        }
         for edit in edits.reversed() { output.replaceCharacters(in: edit.range, with: edit.text) }
-        return Receipt(written: output as String, inverse: inverse)
+        return output as String
     }
 }

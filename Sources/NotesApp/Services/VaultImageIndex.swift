@@ -21,6 +21,16 @@ struct VaultImageIndex: Equatable {
         paths[key((path as NSString).lastPathComponent), default: [:]][path] = modified
     }
 
+    func remapping(_ moves: [String: String]) -> Self {
+        var result = Self(caseSensitive: caseSensitive)
+        for names in paths.values {
+            for (path, modified) in names {
+                result.add(moves[path] ?? path, modified: modified)
+            }
+        }
+        return result
+    }
+
     func resolve(_ target: String, from note: String) -> String? {
         guard !target.hasPrefix("/"), !target.contains(":"), !target.contains("\\"),
               let names = paths[key((target as NSString).lastPathComponent)] else { return nil }

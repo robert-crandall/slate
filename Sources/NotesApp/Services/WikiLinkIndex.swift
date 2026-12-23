@@ -69,7 +69,7 @@ final class WikiLinkIndex {
         return result
     }
 
-    private static func canWrite(_ target: String) -> Bool {
+    static func canWrite(_ target: String) -> Bool {
         !target.contains(where: { "[]|#\\".contains($0) || $0.isNewline })
     }
 
