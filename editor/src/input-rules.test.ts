@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { Editor } from "@tiptap/core";
 import { history } from "@tiptap/pm/history";
+import { Fragment, Slice } from "@tiptap/pm/model";
 import { parse, save } from "../vendor/lydie-markdown/src/index";
 import { buildExtensions } from "./extensions";
 import { loadNoteContent } from "./load-note";
@@ -24,6 +25,114 @@ function createEditor(source = "") {
   }
   return { editor, original };
 }
+
+function paste(editor: Editor, text: string, plain = false) {
+  const event = {
+    clipboardData: { files: { length: 0 }, getData: (type: string) => type === "text/plain" ? text : "" },
+  } as ClipboardEvent;
+  const plugins = editor.extensionManager.plugins;
+  let slice = new Slice(Fragment.from(editor.schema.nodes.paragraph.create(null, editor.schema.text(text))), 1, 1);
+  for (const plugin of plugins) {
+    if (plugin.props.transformPasted) slice = plugin.props.transformPasted.call(plugin, slice, editor.view, plain);
+  }
+  return plugins.some(plugin =>
+    plugin.props.handlePaste?.call(plugin, editor.view, event, slice),
+  );
+}
+
+for (const source of [
+  "## Head", "- one\n- two", "1. Start", "- [x] Done", "| Name |\n| --- |\n| A |",
+  "See ![[image.png|300]] here", "## Guide\n\nSee ![example](image.png) here",
+]) {
+  test("pasting a complete block behaves like loading " + source, () => {
+    const { editor, original } = createEditor();
+    expect(paste(editor, source)).toBe(true);
+    expect(editor.getJSON()).toEqual(createEditor(source).editor.getJSON());
+    const result = save({ original, doc: editor.getJSON() });
+    expect(result.verified).toBe(true);
+    expect(result.source.trimEnd()).toBe(source);
+  });
+}
+
+test("typing after pasting a standalone embed keeps the image", () => {
+  const { editor, original } = createEditor();
+  expect(paste(editor, "![[image.png|300]]")).toBe(true);
+  expect(editor.state.doc.firstChild?.type.name).toBe("embed");
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe("![[image.png|300]]");
+  type(editor, "caption");
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.verified).toBe(true);
+  expect(result.source.trimEnd()).toBe("![[image.png|300]]\n\ncaption");
+});
+
+test("typing after a replacement heading continues the heading, not the following embed", () => {
+  const { editor, original } = createEditor("replace\n\n![[old.png]]");
+  editor.commands.setTextSelection({ from: 1, to: 8 });
+  expect(paste(editor, "## Heading")).toBe(true);
+  type(editor, "!");
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.verified).toBe(true);
+  expect(result.source.trimEnd()).toBe("## Heading!\n\n![[old.png]]");
+});
+
+test.each([
+  ["- before", "- one\n- two", "- before\n- one\n- two"],
+  ["1. before", "1. one\n2. two", "1. before\n2. one\n3. two"],
+  ["- [ ] before", "- [x] one\n- [ ] two", "- [ ] before\n- [x] one\n- [ ] two"],
+  ["- before", "## Heading", "- before\n\n## Heading"],
+])("pasting into an empty item after %s inserts %s without a blank bullet", (note, source, expected) => {
+  const { editor, original } = createEditor(note);
+  editor.commands.setTextSelection(editor.state.doc.content.size - 3);
+  expect(editor.commands.splitListItem(editor.isActive("taskItem") ? "taskItem" : "listItem")).toBe(true);
+  expect(paste(editor, source)).toBe(true);
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.verified).toBe(true);
+  expect(result.source.trimEnd()).toBe(expected);
+});
+
+test("bold inline code does not discard other pasted blocks or their Markdown", () => {
+  const { editor, original } = createEditor();
+  const source = "## Heading\n\n**`code`**\n\n- after";
+  expect(paste(editor, source)).toBe(true);
+  editor.state.doc.check();
+  expect(editor.state.doc.firstChild?.type.name).toBe("heading");
+  expect(editor.state.doc.lastChild?.type.name).toBe("bulletList");
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe(source);
+});
+
+test.each([true, false])("URL paste over a selection respects literal mode: %s", plain => {
+  const { editor } = createEditor("label");
+  editor.commands.setTextSelection({ from: 1, to: 6 });
+  const url = "https://example.com";
+  expect(paste(editor, url, plain)).toBe(true);
+  expect(editor.state.doc.textContent).toBe(plain ? url : "label");
+  const link = editor.state.doc.firstChild?.firstChild?.marks.find(mark => mark.type.name === "link");
+  expect(link?.attrs.href).toBe(plain ? undefined : url);
+});
+
+test("pasted Markdown joins adjacent text but undoes separately from typing on both sides", () => {
+  const { editor, original } = createEditor("after");
+  editor.registerPlugin(history());
+  type(editor, "before ");
+  expect(paste(editor, "See **this** and [[Note]]")).toBe(true);
+  type(editor, "! ");
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe("before See **this** and [[Note]]! after");
+  expect(editor.commands.undo()).toBe(true);
+  expect(editor.state.selection.$from.nodeBefore?.type.name).toBe("wikiLink");
+  expect(editor.commands.undo()).toBe(true);
+  expect(editor.state.doc.textContent).toBe("before after");
+  expect(editor.commands.redo()).toBe(true);
+  expect(editor.state.selection.$from.nodeBefore?.type.name).toBe("wikiLink");
+});
+
+test("pasting a YAML-looking fragment at the start keeps it in the body", () => {
+  const { editor, original } = createEditor();
+  expect(paste(editor, "---\ntitle: pasted\n---\n\n## Body")).toBe(true);
+  const result = save({ original, doc: editor.getJSON() });
+  expect(parse(result.source).frontmatter).toBeNull();
+  expect(result.source).toContain("title: pasted");
+  expect(result.source).toContain("## Body");
+});
 
 function type(editor: Editor, text: string) {
   for (const char of text) {

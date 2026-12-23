@@ -12,6 +12,7 @@ import { Table, TableRow, TableHeader, TableCell } from "@tiptap/extension-table
 import TaskList from "@tiptap/extension-task-list";
 import TaskItem from "@tiptap/extension-task-item";
 import { FindHighlightExtension } from "./find-bar";
+import { MarkdownPaste } from "./markdown-paste";
 import { preventWikiAutolink, wikiLinkInputRule } from "./wiki-link";
 import { wikiSyntax } from "../vendor/lydie-markdown/src/wiki";
 import { parseWikiTarget } from "../vendor/lydie-markdown/src/parse";
@@ -532,6 +533,7 @@ export function buildExtensions(callbacks: EditorCallbacks) {
       codeBlock: false,
     }),
     createCodeBlockChromeExtension(callbacks),
+    MarkdownPaste,
     FindHighlightExtension,
     Link.configure({
       openOnClick: false,
@@ -545,7 +547,8 @@ export function buildExtensions(callbacks: EditorCallbacks) {
     TableRow,
     AlignedTableHeader,
     AlignedTableCell,
-    createVaultImageExtension(callbacks),
+    // Markdown images live inside paragraphs, including in pasted documents.
+    createVaultImageExtension(callbacks).configure({ inline: true }),
     CalloutNode,
     createWikiLinkNode(callbacks),
     EmbedNode,

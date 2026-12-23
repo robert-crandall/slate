@@ -93,6 +93,132 @@ final class VaultStoreFileActionsTests: XCTestCase {
         return web
     }
 
+    private static let pasteScript = """
+        const editor = document.querySelector('.ProseMirror');
+        editor.focus();
+        editor.dispatchEvent(new FocusEvent('focus'));
+        const paste = (text, html, mode) => {
+          const data = new DataTransfer();
+          data.setData('text/plain', text);
+          if (html) data.setData('text/html', html);
+          if (mode) data.setData('vscode-editor-data', JSON.stringify({mode}));
+          editor.dispatchEvent(new ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true}));
+        };
+        const replace = async (selector, text) => {
+          const target = editor.querySelector(selector).firstChild;
+          const changed = new Promise(resolve => document.addEventListener('selectionchange', resolve, {once: true}));
+          getSelection().setBaseAndExtent(target, 0, target, target.length);
+          await changed;
+          paste(text);
+        };
+        """
+
+    func testMarkdownPasteInBundledEditor() async throws {
+        let note = try writeNote("Draft.md", content: "*  untouched\n\nreplace\n")
+        let png = try XCTUnwrap(Data(base64Encoded:
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+        try png.write(to: vaultRoot.appendingPathComponent("image.png"))
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let bridge = store.editorController
+        let web = try await bundledEditor(for: store)
+        defer { bridge.detach(webView: web) }
+        let markdown = """
+        ## Head
+
+        - one
+        - two
+
+        | Key | Value |
+        | --- | --- |
+        | a | b |
+
+        - [x] See [[Plan|next]]
+
+        ![[image.png|300]]
+        """
+        let result = try await web.callAsyncJavaScript("""
+            \(Self.pasteScript)
+            await replace(':scope > p:last-child', markdown);
+            const image = editor.querySelector('img.image-embed');
+            await image?.decode();
+            return [editor.querySelector('h2')?.textContent, editor.querySelector('h2 + ul')?.textContent,
+                    editor.querySelector('input[type=checkbox]')?.checked, editor.querySelector('.wiki-link')?.textContent,
+                    editor.querySelector('table td:last-child')?.textContent, image?.getAttribute('width')].join(':');
+            """, arguments: ["markdown": markdown], in: nil, contentWorld: .page)
+        XCTAssertEqual(result as? String, "Head:onetwo:true:next:b:300")
+        let flushed = await withCheckedContinuation { continuation in
+            bridge.flushSave { continuation.resume(returning: $0) }
+        }
+        XCTAssertTrue(flushed)
+        XCTAssertEqual(try NoteFile.read(note), "*  untouched\n\n" + markdown + "\n")
+    }
+
+    func testMarkdownPasteFormatsInBundledEditor() async throws {
+        try writeNote("Draft.md", content: "")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        let result = try await web.callAsyncJavaScript("""
+            \(Self.pasteScript)
+            const key = (key, shiftKey = false) => editor.dispatchEvent(new KeyboardEvent('keydown',
+              {key, shiftKey, metaKey: true, bubbles: true, cancelable: true}));
+            const results = [];
+            for (const [html, mode] of [
+              ['<div><span style="color:red">## Plain</span></div>'],
+              ['<pre><code><span>## Plain</span></code></pre>', 'markdown'],
+              ['<h3>Rich</h3>'], ['<ul><li>Rich</li></ul>'], ['<table><tr><td>Rich</td></tr></table>'],
+              ['<a href="https://example.org">Rich</a>'], ['<p data-pm-slice="1 1 []">Rich</p>']
+            ]) {
+              paste('## Plain', html, mode);
+              const node = editor.querySelector('h2,h3,li,td,a') ?? editor.querySelector('p');
+              results.push(node?.tagName + ':' + node?.textContent);
+              key('z');
+            }
+            paste('## &#42;&#42;literal&#42;&#42;');
+            results.push(editor.querySelector('h2')?.textContent);
+            key('z');
+            key('v', true);
+            paste('## **literal**', '<h2>literal</h2>');
+            results.push(editor.querySelector('p')?.textContent);
+            key('z');
+            paste('  first\\nsecond  ');
+            results.push([...editor.querySelectorAll('p')].map(p => p.textContent).join('|'));
+            key('a');
+            paste('https://example.org');
+            const link = editor.querySelector('a');
+            results.push(link?.textContent, link?.getAttribute('href'));
+            return results;
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(result as? [String], ["H2:Plain", "H2:Plain", "H3:Rich", "LI:Rich", "TD:Rich", "A:Rich", "P:Rich",
+                                             "**literal**", "## **literal**", "  first|second  ", "  first", "https://example.org"])
+    }
+
+    func testMarkdownPasteInCodeAndTableInBundledEditor() async throws {
+        let note = try writeNote("Draft.md", content: "```\ncode\n```\n\n| Key | Value |\n| --- | --- |\n| a | b |\n")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let bridge = store.editorController
+        let web = try await bundledEditor(for: store)
+        defer { bridge.detach(webView: web) }
+        let result = try await web.callAsyncJavaScript("""
+            \(Self.pasteScript)
+            await replace('pre code', '## **literal**\\n- [[Plan]]');
+            await replace('td p', '- [x] task');
+            return [editor.querySelector('pre code').textContent, editor.querySelector('td').textContent,
+                    editor.querySelector('td:last-child').textContent];
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(result as? [String], ["## **literal**\n- [[Plan]]", "- [x] task", "b"])
+        let flushed = await withCheckedContinuation { continuation in
+            bridge.flushSave { continuation.resume(returning: $0) }
+        }
+        XCTAssertTrue(flushed)
+        let saved = try NoteFile.read(note)
+        XCTAssertTrue(saved.contains("```\n## **literal**\n- [[Plan]]\n```"), saved)
+        XCTAssertTrue(saved.contains(#"| - \[x] task | b |"#), saved)
+    }
+
     func testImageEmbedsInBundledEditor() async throws {
         let source = "![[photo.png|300]]\n\nBefore ![[a ?&%20 + café.png|300x200]] after\n\n*  untouched\n"
         let note = try writeNote("Work/Draft.md", content: source)
