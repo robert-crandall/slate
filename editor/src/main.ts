@@ -34,7 +34,7 @@ interface NotesBridgeAPI {
   setReadOnly: (readOnly: boolean) => void;
   setWikiLinks: (payload: { notes: WikiSuggestion[] }) => void;
   refreshImageEmbeds: () => void;
-  scrollToHeading: (target: number | { heading: string; path: string; generation: number }) => void;
+  scrollToHeading: (target: number | { heading: string; preferSlug: boolean; path: string; generation: number }) => void;
   runFormatCommand: (cmd: string) => void;
   openFind: () => void;
   flushSave: (id: string) => void;
@@ -142,22 +142,29 @@ function refreshImageEmbeds() {
   for (const refresh of mountedEmbeds) refresh();
 }
 
-function linkedHeadingIndex(headings: Element[], heading: string) {
+function headingText(node: Node): string {
+  if (node instanceof Text) return node.data;
+  if (node instanceof Element && node.hasAttribute("data-raw-inline") && node.textContent.startsWith("<")) return "";
+  return Array.from(node.childNodes, headingText).join("");
+}
+
+function linkedHeadingIndex(headings: Element[], heading: string, preferSlug: boolean) {
   const key = heading.trim().toLowerCase();
   if (!key) return -1;
-  const names = headings.map(h => h.textContent.trim().toLowerCase());
+  const names = headings.map(h => headingText(h).trim().toLowerCase());
   const exact = names.indexOf(key);
-  if (exact !== -1) return exact;
+  if (!preferSlug && exact !== -1) return exact;
 
   // GitHub drops punctuation and numbers duplicate anchors in document order.
   const used = new Set<string>();
-  return names.findIndex(name => {
+  const slugIndex = names.findIndex(name => {
     const base = name.replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu, "").replaceAll(" ", "-");
     let slug = base;
     for (let n = 1; used.has(slug); n++) slug = base + "-" + n;
     used.add(slug);
     return slug === key;
   });
+  return slugIndex === -1 ? exact : slugIndex;
 }
 
 window.notesBridge = {
@@ -223,7 +230,7 @@ window.notesBridge = {
     const linked = typeof request !== "number";
     if (linked && (request.path !== currentPath || request.generation !== currentGeneration)) return;
     const headings = Array.from(surface.querySelectorAll("h1, h2, h3, h4, h5, h6"));
-    const target = headings[linked ? linkedHeadingIndex(headings, request.heading) : request];
+    const target = headings[linked ? linkedHeadingIndex(headings, request.heading, request.preferSlug) : request];
     if (target) {
       target.scrollIntoView({ behavior: linked ? "instant" : "smooth", block: "start" });
     } else if (linked) {

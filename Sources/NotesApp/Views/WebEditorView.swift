@@ -216,10 +216,10 @@ final class EditorBridgeController {
         webView.evaluateJavaScript("window.notesBridge?.scrollToHeading(\(index))", completionHandler: nil)
     }
 
-    func scrollToHeading(_ heading: String, path: String, generation: Int) {
+    func scrollToHeading(_ heading: String, preferSlug: Bool, path: String, generation: Int) {
         guard isReady, let webView else { return }
         callJS("window.notesBridge?.scrollToHeading", jsonObject: [
-            "heading": heading, "path": path, "generation": generation
+            "heading": heading, "preferSlug": preferSlug, "path": path, "generation": generation
         ], in: webView)
     }
 

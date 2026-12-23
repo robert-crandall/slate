@@ -155,6 +155,66 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(external, urls)
     }
 
+    func testDeletedLinkTargetsShowToastButReadErrorsAndRowSelectionShowBanner() throws {
+        try writeNote("Start.md")
+        let target = try writeNote("Other Note.md")
+        let store = makeStore()
+        store.openWikiLink("Start")
+        let row = try XCTUnwrap(store.allNotes.first { $0.id == "Other Note.md" })
+        try FileManager.default.removeItem(at: target)
+
+        store.openMarkdownLink("Other%20Note.md#plan") { _ in XCTFail("Opened externally") }
+        XCTAssertEqual(store.toast?.text, "Note not found: \"Other Note.md\"")
+        XCTAssertNil(store.errorBanner)
+        store.openWikiLink("Other Note")
+        XCTAssertEqual(store.toast?.text, "Note not found: \"Other Note\"")
+        XCTAssertNil(store.errorBanner)
+        XCTAssertEqual(store.selectedNoteID, "Start.md")
+
+        store.toast = nil
+        store.selectNote(row)
+        XCTAssertNotNil(store.errorBanner)
+        XCTAssertNil(store.toast)
+        store.errorBanner = nil
+        try Data([0xff]).write(to: target)
+        store.openWikiLink("Other Note")
+        XCTAssertNotNil(store.errorBanner)
+        XCTAssertNil(store.toast)
+        XCTAssertEqual(store.selectedNoteID, "Start.md")
+    }
+
+    func testRenderedLinksPreferMarkdownSlugsAndWikiTextAndSkipRawTags() async throws {
+        let filler = String(repeating: "Paragraph\n\n", count: 40)
+        try writeNote("Plan.md", content: """
+            [Duplicate](#foo-1) [[#foo-1]] [Key](#press-enter) [[#Press Enter]]
+
+            \(filler)## Foo
+
+            ## Foo
+
+            ## Foo-1
+
+            ### Press <kbd>Enter</kbd>
+
+            \(filler)
+            """)
+        let store = makeStore()
+        store.openWikiLink("Plan")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        for (link, index, selector) in [
+            ("a.md-link", 0, "h2:nth-of-type(2)"),
+            ("a.md-link", 1, "h3"),
+            (".wiki-link", 0, "h2:nth-of-type(3)"),
+            (".wiki-link", 1, "h3")
+        ] {
+            _ = try await web.evaluateJavaScript("document.querySelectorAll('\(link)')[\(index)].click()")
+            try await assertEditorScroll(web, at: selector)
+        }
+        let text = try await web.evaluateJavaScript("document.querySelector('h3').textContent")
+        XCTAssertEqual(text as? String, "Press <kbd>Enter</kbd>")
+    }
+
     func testRenderedNoteLinksFlushAndJumpAfterLoad() async throws {
         let filler = String(repeating: "Paragraph\n\n", count: 40)
         try writeNote("Folder/Other Note.md", content: "# Other\n\n\(filler)## Next **Steps!**\n\n\(filler)")

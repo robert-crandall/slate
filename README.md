@@ -22,7 +22,7 @@ Slate inserts the note name when possible. For duplicate names, it includes just
 
 Markdown links like `[Other](Folder/Other%20Note.md)` use the current note's folder. Start the path with `/` for the vault root. Slate opens only the exact indexed path. Missing notes and paths outside the vault show “Note not found.” Web links and other files still open through macOS.
 
-Use `[[Roadmap#Next Steps|Plan]]` or `[Plan](Roadmap.md#next-steps)` to jump to a heading. Both accept heading text or a GitHub-style slug. Use `[[#Next Steps]]` or `[Plan](#Next%20Steps)` within the current note. If the heading is missing, Slate shows the top of the note.
+Use `[[Roadmap#Next Steps|Plan]]` or `[Plan](Roadmap.md#next-steps)` to jump to a heading. Both accept heading text or a GitHub-style slug. If they match different headings, Markdown links prefer the slug and wiki links prefer the text. Use `[[#Next Steps]]` or `[Plan](#Next%20Steps)` within the current note. If the heading is missing, Slate shows the top of the note.
 
 ## Image embeds
 
