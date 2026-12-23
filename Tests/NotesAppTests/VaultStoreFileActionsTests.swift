@@ -168,11 +168,14 @@ final class VaultStoreFileActionsTests: XCTestCase {
             for (const [html, mode] of [
               ['<div><span style="color:red">## Plain</span></div>'],
               ['<pre><code><span>## Plain</span></code></pre>', 'markdown'],
+              ['<div><span>## Plain</span></div>', 'plaintext'],
+              ['<div><span>## Plain</span></div>', 'python'],
+              ['<b>Bold</b>'], ['<i>Italic</i>'], ['<s>Strike</s>'], ['<strike>Struck</strike>'],
               ['<h3>Rich</h3>'], ['<ul><li>Rich</li></ul>'], ['<table><tr><td>Rich</td></tr></table>'],
               ['<a href="https://example.org">Rich</a>'], ['<p data-pm-slice="1 1 []">Rich</p>']
             ]) {
               paste('## Plain', html, mode);
-              const node = editor.querySelector('h2,h3,li,td,a') ?? editor.querySelector('p');
+              const node = editor.querySelector('h2,h3,li,td,a,pre code,strong,em,s') ?? editor.querySelector('p');
               results.push(node?.tagName + ':' + node?.textContent);
               key('z');
             }
@@ -191,7 +194,9 @@ final class VaultStoreFileActionsTests: XCTestCase {
             results.push(link?.textContent, link?.getAttribute('href'));
             return results;
             """, arguments: [:], in: nil, contentWorld: .page)
-        XCTAssertEqual(result as? [String], ["H2:Plain", "H2:Plain", "H3:Rich", "LI:Rich", "TD:Rich", "A:Rich", "P:Rich",
+        XCTAssertEqual(result as? [String], ["H2:Plain", "H2:Plain", "H2:Plain", "CODE:## Plain",
+                                             "STRONG:Bold", "EM:Italic", "S:Strike", "S:Struck",
+                                             "H3:Rich", "LI:Rich", "TD:Rich", "A:Rich", "P:Rich",
                                              "**literal**", "## **literal**", "  first|second  ", "  first", "https://example.org"])
     }
 
@@ -206,17 +211,18 @@ final class VaultStoreFileActionsTests: XCTestCase {
             \(Self.pasteScript)
             await replace('pre code', '## **literal**\\n- [[Plan]]');
             await replace('td p', '- [x] task');
+            await replace('td:last-child p', '1. keep');
             return [editor.querySelector('pre code').textContent, editor.querySelector('td').textContent,
                     editor.querySelector('td:last-child').textContent];
             """, arguments: [:], in: nil, contentWorld: .page)
-        XCTAssertEqual(result as? [String], ["## **literal**\n- [[Plan]]", "- [x] task", "b"])
+        XCTAssertEqual(result as? [String], ["## **literal**\n- [[Plan]]", "- [x] task", "1. keep"])
         let flushed = await withCheckedContinuation { continuation in
             bridge.flushSave { continuation.resume(returning: $0) }
         }
         XCTAssertTrue(flushed)
         let saved = try NoteFile.read(note)
         XCTAssertTrue(saved.contains("```\n## **literal**\n- [[Plan]]\n```"), saved)
-        XCTAssertTrue(saved.contains(#"| - \[x] task | b |"#), saved)
+        XCTAssertTrue(saved.contains(#"| - \[x] task | 1. keep |"#), saved)
     }
 
     func testImageEmbedsInBundledEditor() async throws {

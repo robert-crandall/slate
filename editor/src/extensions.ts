@@ -3,6 +3,7 @@ import { DOMSerializer, NodeRange } from "@tiptap/pm/model";
 import type { NodeViewConstructor } from "@tiptap/pm/view";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
+import Code from "@tiptap/extension-code";
 import CodeBlock from "@tiptap/extension-code-block";
 import Highlight from "@tiptap/extension-highlight";
 import Image from "@tiptap/extension-image";
@@ -530,8 +531,11 @@ export function buildExtensions(callbacks: EditorCallbacks) {
       link: false,
       underline: false,
       heading: { levels: [1, 2, 3, 4, 5, 6] },
+      code: false,
       codeBlock: false,
     }),
+    // Markdown allows inline code inside emphasis and links.
+    Code.extend({ excludes: "code" }),
     createCodeBlockChromeExtension(callbacks),
     MarkdownPaste,
     FindHighlightExtension,

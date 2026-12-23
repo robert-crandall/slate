@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { Editor } from "@tiptap/core";
 import { history } from "@tiptap/pm/history";
 import { Fragment, Slice } from "@tiptap/pm/model";
+import { CellSelection } from "@tiptap/pm/tables";
 import { parse, save } from "../vendor/lydie-markdown/src/index";
 import { buildExtensions } from "./extensions";
 import { loadNoteContent } from "./load-note";
@@ -90,6 +91,52 @@ test.each([
   expect(result.source.trimEnd()).toBe(expected);
 });
 
+test.each([
+  ["- one\n- two", "- before\n- one\n- two\n- after"],
+  ["## Heading", "- before\n\n## Heading\n\n- after"],
+])("pasting %s over the entire middle item keeps both siblings", (source, expected) => {
+  const { editor, original } = createEditor("- before\n- replace\n- after");
+  editor.state.doc.descendants((node, pos) => {
+    if (node.text === "replace") editor.commands.setTextSelection({ from: pos, to: pos + node.nodeSize });
+  });
+  expect(paste(editor, source)).toBe(true);
+  expect(editor.getJSON()).toEqual(createEditor(expected).editor.getJSON());
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe(expected);
+});
+
+test.each([" **bold** ", " **first**\n\n## Middle\n\n**last**  "])("paste keeps spaces where %s joins text", source => {
+  const { editor, original } = createEditor("leftright");
+  editor.commands.setTextSelection(5);
+  expect(paste(editor, source)).toBe(true);
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe("left" + source + "right");
+});
+
+test.each(["See `old` here", "See  here"])("paste respects selected or toggled inline code in %s", source => {
+  const { editor, original } = createEditor(source);
+  if (source.includes("old")) {
+    editor.commands.setTextSelection({ from: 5, to: 8 });
+  } else {
+    editor.commands.setTextSelection(5);
+    editor.commands.toggleCode();
+  }
+  expect(paste(editor, "**new**")).toBe(true);
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe("See `**new**` here");
+});
+
+test("pasted checklist with bold code stays editable and saves with one CRLF per line", () => {
+  const { editor, original } = createEditor("replace\r\n");
+  editor.commands.setTextSelection({ from: 1, to: 8 });
+  const source = "- [ ] **`x`**\r\n- [x] done";
+  expect(paste(editor, source)).toBe(true);
+  editor.state.doc.check();
+  expect(editor.getJSON()).toEqual(createEditor(source).editor.getJSON());
+  editor.commands.setTextSelection(3);
+  expect(editor.commands.updateAttributes("taskItem", { checked: true })).toBe(true);
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.verified).toBe(true);
+  expect(result.source).toBe("- [x] **`x`**\r\n- [x] done\r\n");
+});
+
 test("bold inline code does not discard other pasted blocks or their Markdown", () => {
   const { editor, original } = createEditor();
   const source = "## Heading\n\n**`code`**\n\n- after";
@@ -108,6 +155,30 @@ test.each([true, false])("URL paste over a selection respects literal mode: %s",
   expect(editor.state.doc.textContent).toBe(plain ? url : "label");
   const link = editor.state.doc.firstChild?.firstChild?.marks.find(mark => mark.type.name === "link");
   expect(link?.attrs.href).toBe(plain ? undefined : url);
+});
+
+test("cell text accepts literal Markdown and inline wiki links", () => {
+  const { editor, original } = createEditor("| Header | Next |\n| --- | --- |\n| Row | End |\n");
+  editor.state.doc.descendants((node, pos) => {
+    if (node.text === "Row") editor.commands.setTextSelection({ from: pos, to: pos + node.nodeSize });
+  });
+  expect(paste(editor, "**new**", true)).toBe(true);
+  expect(paste(editor, " [[Plan|next]]")).toBe(true);
+  expect(editor.state.selection.$from.nodeBefore?.type.name).toBe("wikiLink");
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.verified).toBe(true);
+  expect(result.source).toContain("| \\*\\*new\\*\\* [[Plan\\|next]] | End |");
+});
+
+test("pasting across selected cells lets the table repeat the literal text", () => {
+  const { editor } = createEditor("| H | I |\n| --- | --- |\n| A | B |");
+  const cells: number[] = [];
+  editor.state.doc.descendants((node, pos) => {
+    if (node.type.name === "tableCell") cells.push(pos);
+  });
+  editor.view.dispatch(editor.state.tr.setSelection(CellSelection.create(editor.state.doc, cells[0], cells[1])));
+  expect(paste(editor, "**text**")).toBe(true);
+  expect(editor.state.doc.firstChild?.lastChild?.textContent).toBe("**text****text**");
 });
 
 test("pasted Markdown joins adjacent text but undoes separately from typing on both sides", () => {

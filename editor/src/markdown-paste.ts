@@ -1,6 +1,6 @@
-import { Extension } from "@tiptap/core";
+import { Extension, isMarkActive } from "@tiptap/core";
 import { closeHistory } from "@tiptap/pm/history";
-import { Fragment, NodeRange, Slice, type Node, type Schema } from "@tiptap/pm/model";
+import { NodeRange, Slice, type Node, type Schema } from "@tiptap/pm/model";
 import { NodeSelection, Plugin, Selection, TextSelection, type Transaction } from "@tiptap/pm/state";
 import { isInTable } from "@tiptap/pm/tables";
 import { parseFragment } from "../vendor/lydie-markdown/src/parse";
@@ -11,8 +11,20 @@ function structuredHTML(html: string) {
   template.innerHTML = html;
   // Colorized source often comes wrapped in pre, code, div and span.
   return template.content.querySelector(
-    "[data-pm-slice], h1,h2,h3,h4,h5,h6, ul,ol,li, table, a[href], img, blockquote, hr, strong,em,del,mark",
+    "[data-pm-slice], h1,h2,h3,h4,h5,h6, ul,ol,li, table, a[href], img, blockquote, hr, strong,b,em,i,del,s,strike,mark",
   ) !== null;
+}
+
+function isVSCodeSource(metadata: string) {
+  if (!metadata) return false;
+  try {
+    const mode = JSON.parse(metadata)?.mode;
+    return typeof mode === "string" && mode !== "" && mode !== "markdown" && mode !== "plaintext";
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    console.warn("Invalid VS Code clipboard metadata", error);
+    return false;
+  }
 }
 
 function hasMarkdown(doc: Node, text: string) {
@@ -28,36 +40,38 @@ function hasMarkdown(doc: Node, text: string) {
 }
 
 function markdownSlice(text: string, schema: Schema) {
-  const parsed = parseFragment(text);
-  if (!hasMarkdown(parsed.doc, text)) return null;
-  const blocks = parsed.doc.content.content.map((block, index) => {
-    try {
-      const node = schema.nodeFromJSON(block.toJSON());
-      node.check();
-      return node;
-    } catch (error) {
-      // Markdown allows marks inside emphasis that TipTap excludes (notably inline code).
-      const span = parsed.body.children?.[index];
-      if (!(error instanceof RangeError) || !span) throw error;
-      return schema.nodes.rawBlock.create({ source: text.slice(span.from, span.to) });
-    }
-  });
-  const content = Fragment.fromArray(blocks);
-  // Join prose to the surrounding text, but never peel a heading, list or table.
-  const open = (node: Node | null) => node?.type === schema.nodes.paragraph ? 1 : 0;
-  return new Slice(content, open(content.firstChild), open(content.lastChild));
+  const { doc } = parseFragment(text);
+  if (!hasMarkdown(doc, text)) return null;
+  const parsed = schema.nodeFromJSON(doc.toJSON());
+  parsed.check();
+  let { content } = parsed;
+  // Only join paragraphs. Restore padding that Markdown trims between adjacent words.
+  const first = content.firstChild;
+  const openStart = first?.type === schema.nodes.paragraph;
+  const leading = /^[ \t]+/.exec(text)?.[0];
+  if (openStart && leading) {
+    content = content.replaceChild(0, first.copy(first.content.addToStart(schema.text(leading))));
+  }
+  const last = content.lastChild;
+  const openEnd = last?.type === schema.nodes.paragraph;
+  const trailing = /[ \t]+$/.exec(text)?.[0];
+  if (openEnd && trailing) {
+    content = content.replaceChild(content.childCount - 1, last.copy(last.content.addToEnd(schema.text(trailing))));
+  }
+  return new Slice(content, Number(openStart), Number(openEnd));
 }
 
 function insertMarkdown(tr: Transaction, slice: Slice) {
-  const { $from, empty, to } = tr.selection;
+  const { $from, $to, to } = tr.selection;
   const { nodes } = tr.doc.type.schema;
-  if (empty && $from.depth >= 3 && $from.parent.type === nodes.paragraph && !$from.parent.content.size &&
+  if ($from.sameParent($to) && !$from.parentOffset && $to.parentOffset === $from.parent.content.size &&
+      $from.depth >= 3 && $from.parent.type === nodes.paragraph &&
       $from.node(-1).childCount === 1 && [nodes.listItem, nodes.taskItem].includes($from.node(-1).type)) {
     if (slice.content.childCount === 1 && slice.content.firstChild?.type === $from.node(-2).type) {
       slice = new Slice(slice.content, 2, 2);
     } else if (!slice.openStart || slice.content.childCount > 1) {
-      // Lift the blank paragraph out of both the item and list before inserting blocks.
-      tr.lift(new NodeRange($from, $from, $from.depth - 1), $from.depth - 3);
+      // Lift the paragraph out of both the item and list before replacing it.
+      tr.lift(new NodeRange($from, $to, $from.depth - 1), $from.depth - 3);
     }
   }
   tr.replaceSelection(slice);
@@ -89,21 +103,30 @@ export const MarkdownPaste = Extension.create({
         },
         handlePaste(view, event, slice) {
           const data = event.clipboardData;
-          if (!data || data.files.length || isInTable(view.state)) return false;
+          if (!data || data.files.length) return false;
           const text = data.getData("text/plain");
           if (!text) return false;
-          const { schema, selection, storedMarks, tr } = view.state;
-          const { $from } = selection;
-          if (literal.has(slice) || $from.parent.type.spec.code) {
-            tr.replaceSelection(slice);
-          } else if ((storedMarks ?? $from.marks()).some(mark => mark.type.spec.code)) {
+          const { schema, selection, tr } = view.state;
+          const { $from, $to } = selection;
+          const inTable = isInTable(view.state);
+          if (inTable && (!(selection instanceof TextSelection) || !$from.sameParent($to))) return false;
+          if (isMarkActive(view.state, "code")) {
             tr.insertText(text.replace(/\r\n?/g, "\n"));
+          } else if (literal.has(slice) || $from.parent.type.spec.code) {
+            tr.replaceSelection(slice);
           } else {
             if (structuredHTML(data.getData("text/html"))) return false;
+            if (isVSCodeSource(data.getData("vscode-editor-data"))) return false;
             try {
               const content = markdownSlice(text, schema);
               if (!content) return false;
-              insertMarkdown(tr, content);
+              // A Markdown cell can only represent inline content in one paragraph.
+              if (inTable && (!content.openStart || content.content.childCount !== 1 ||
+                  ![schema.nodes.tableCell, schema.nodes.tableHeader].includes($from.node(-1).type))) {
+                tr.insertText(text.replace(/\r\n?|\n/g, " "));
+              } else {
+                insertMarkdown(tr, content);
+              }
             } catch (error) {
               if (!(error instanceof RangeError)) throw error;
               console.warn("Cannot insert Markdown with the current schema; using normal paste", error);
