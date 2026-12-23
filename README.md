@@ -14,6 +14,8 @@ In the rich editor, press `⌘F` to find text. Return moves to the next match, S
 
 Expand **Replace** or choose **Note > Find and Replace…** (`⌥⌘F`). Return in the replacement field replaces the current match and advances, wrapping at the end. Replacement text is literal and keeps the first matched character's formatting and link. Leave it blank to delete matches. **Replace All** changes the original matches once and undoes in one step. Read-only notes support Find only.
 
+If Markdown would lose a hard break or change the formatting on reload, Slate leaves the note alone and shows a message instead of applying a partial replacement.
+
 ## Pasting Markdown
 
 Paste Markdown into the rich editor to insert headings, lists, tasks, tables, `[[wikilinks]]`, and `![[image.png|300]]` previews. Slate prefers formatted HTML with headings, lists, tables, or links, but reads Markdown from syntax-colored text. Pasted frontmatter stays in the note body.

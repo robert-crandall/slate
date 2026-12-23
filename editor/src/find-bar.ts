@@ -4,6 +4,7 @@ import { closeHistory } from "@tiptap/pm/history";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import type { Node as PMNode } from "@tiptap/pm/model";
+import { save, type ParseResult } from "../vendor/lydie-markdown/src/index";
 
 interface MatchRange {
   from: number;
@@ -33,14 +34,19 @@ function originalOffsets(text: string) {
   return offsets;
 }
 
+function lower(text: string) {
+  // Final sigma depends on neighboring letters, which may have different marks.
+  return text.toLowerCase().replaceAll("ς", "σ");
+}
+
 function computeMatches(doc: PMNode, query: string, advanceFrom = 0): MatchRange[] {
-  const needle = query.trim().toLowerCase();
+  const needle = lower(query.trim());
   if (!needle || /^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/.test(needle)) return [];
   const matches: MatchRange[] = [];
   let text = "";
-  let haystack = "";
   let start = 0;
   function flush() {
+    const haystack = lower(text);
     const offsets = haystack.length === text.length ? null : originalOffsets(text);
     let i = haystack.indexOf(needle);
     while (i !== -1) {
@@ -70,16 +76,22 @@ function computeMatches(doc: PMNode, query: string, advanceFrom = 0): MatchRange
       flush();
       start = pos;
       text = "";
-      haystack = "";
     }
     text += node.text;
-    haystack += node.text.toLowerCase();
   });
   flush();
   return matches;
 }
 
-export function replaceMatches(editor: Editor, replacement: string, all: boolean): number {
+function hardBreaks(doc: PMNode) {
+  let count = 0;
+  doc.descendants(node => {
+    if (node.type.name === "hardBreak") count++;
+  });
+  return count;
+}
+
+export function replaceMatches(editor: Editor, replacement: string, all: boolean, original: ParseResult): number | null {
   const state = findPluginKey.getState(editor.state);
   if (!editor.isEditable || !state?.matches.length) return 0;
   const matches = all ? state.matches : [state.matches[state.activeIndex]];
@@ -93,6 +105,9 @@ export function replaceMatches(editor: Editor, replacement: string, all: boolean
   if (tr.doc.eq(doc)) {
     editor.view.dispatch(editor.state.tr.setMeta(findPluginKey, { advanceFrom }));
   } else {
+    // Markdown normalization drops exposed hard breaks even on a verified save.
+    const result = save({ original, doc: tr.doc });
+    if (!result.verified || hardBreaks(result.parse.doc) !== hardBreaks(doc)) return null;
     tr.setMeta(findPluginKey, { advanceFrom });
     editor.view.dispatch(closeHistory(tr).setMeta("preventAutolink", true));
     editor.view.dispatch(closeHistory(editor.state.tr));
@@ -167,7 +182,7 @@ export class FindBarController {
   private replaceBtn = this.row.querySelector<HTMLButtonElement>('[name="replace"]')!;
   private allBtn = this.row.querySelector<HTMLButtonElement>('[name="replace-all"]')!;
 
-  constructor(private editor: Editor) {
+  constructor(private editor: Editor, private currentNote: () => ParseResult | null) {
     this.rootEl.querySelector('[name="previous"]')!.addEventListener("click", () => this.step(-1));
     this.rootEl.querySelector('[name="next"]')!.addEventListener("click", () => this.step(1));
     this.rootEl.querySelector('[name="close"]')!.addEventListener("click", () => this.close());
@@ -192,6 +207,7 @@ export class FindBarController {
     });
 
     window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !e.isComposing && editor.view.dom.contains(e.target as Node)) this.close();
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && (e.key.toLowerCase() === "f" || (e.altKey && e.code === "KeyF"))) {
         e.preventDefault();
         this.open(e.altKey);
@@ -207,16 +223,16 @@ export class FindBarController {
   }
 
   open(withReplace = false) {
-    const seedFromSelection = this.rootEl.hidden || this.editor.view.hasFocus();
+    const opening = this.rootEl.hidden;
     this.rootEl.hidden = false;
     this.expand(withReplace && this.editor.isEditable);
     const { from, to } = this.editor.state.selection;
-    if (seedFromSelection) {
+    if (opening || this.editor.view.hasFocus()) {
       const selected = to > from && to - from < 80
         ? this.editor.state.doc.textBetween(from, to, "\n", "\n").trim() : "";
       const useSelection = selected && !selected.includes("\n");
       if (useSelection) this.inputEl.value = selected;
-      this.setQuery(this.inputEl.value, 0, true, useSelection ? from : 0);
+      if (opening || useSelection) this.setQuery(this.inputEl.value, 0, true, useSelection ? from : 0);
     }
     this.inputEl.focus();
     this.inputEl.select();
@@ -236,7 +252,13 @@ export class FindBarController {
 
   private replace(all: boolean) {
     if (this.rootEl.hidden || this.row.hidden) return;
-    const count = replaceMatches(this.editor, this.replacement.value, all);
+    const original = this.currentNote();
+    if (!original) return;
+    const count = replaceMatches(this.editor, this.replacement.value, all, original);
+    if (count === null) {
+      this.status.textContent = "No changes. Markdown can't preserve this edit.";
+      return;
+    }
     if (!count) return;
     this.refresh();
     if (all) {

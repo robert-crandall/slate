@@ -1189,7 +1189,7 @@ final class VaultStoreFileActionsTests: XCTestCase {
             if (editor.querySelector('strong').textContent !== 'quick fox quick fox') return 'undo all';
             key(editor, 'z', {metaKey: true});
             if (count.textContent !== '1 / 3') return 'stale after undo';
-            key(find, 'Escape');
+            key(document.activeElement, 'Escape');
             if (!bar.hidden || editor.querySelector('.find-match')) return 'close';
             return editor.lastElementChild.textContent;
             """, arguments: [:], in: nil, contentWorld: .page)
@@ -1243,9 +1243,13 @@ final class VaultStoreFileActionsTests: XCTestCase {
             replacement.value = '';
             replace.click();
             if (!all.disabled || count.textContent !== '0 / 0' || editor.querySelector('strong')) return 'delete';
-            return editor.querySelector('.wiki-link')?.getAttribute('data-wiki-link');
+            if (editor.querySelector('.wiki-link')?.getAttribute('data-wiki-link') !== 'fox') return 'changed wiki link';
+            notesBridge.loadDocument({...next, generation: 1000, readOnly: false, markdown: 'fox  \\nbar'});
+            all.click();
+            if (!editor.querySelector('br') || !bar.querySelector('[role=status]').textContent) return 'lost hard break';
+            return editor.textContent;
             """, arguments: [:], in: nil, contentWorld: .page)
-        XCTAssertEqual(result as? String, "fox")
+        XCTAssertEqual(result as? String, "foxbar")
     }
 
     func testLabeledLinksInBundledEditor() async throws {
