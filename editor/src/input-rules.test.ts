@@ -54,6 +54,30 @@ for (const source of [
   });
 }
 
+test("reloading renamed links preserves the cursor but drops stale undo and redo", () => {
+  const { editor, original } = createEditor("See [[Old]] here");
+  editor.registerPlugin(history());
+  editor.commands.setTextSelection(8);
+  type(editor, "!");
+  const saved = save({ original, doc: editor.getJSON() });
+  const cursor = editor.state.selection.head;
+  const moved = parse(saved.source.replace("Old", "Longer Name"));
+  loadNoteContent(editor, moved, true);
+  expect(editor.state.selection.head).toBe(cursor);
+  expect(editor.commands.undo()).toBe(false);
+  expect(editor.commands.redo()).toBe(false);
+  expect(save({ original: moved, doc: editor.getJSON() }).source).toBe(moved.source);
+});
+
+test("reloaded raw and reference links survive the next rich edit", () => {
+  const source = ":::note[label]\nSee [[Old]]\n:::\n\n[See [[Old]]][ref]\n\n[ref]: /dest\n\nBody";
+  const { editor } = createEditor(source);
+  const moved = parse(source.replaceAll("Old", "New"));
+  loadNoteContent(editor, moved, true);
+  editor.view.dispatch(editor.state.tr.insertText("!", editor.state.doc.content.size - 1));
+  expect(save({ original: moved, doc: editor.getJSON() }).source).toBe(moved.source + "!");
+});
+
 test("typing after pasting a standalone embed keeps the image", () => {
   const { editor, original } = createEditor();
   expect(paste(editor, "![[image.png|300]]")).toBe(true);

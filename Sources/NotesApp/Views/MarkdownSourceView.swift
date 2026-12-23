@@ -4,6 +4,7 @@ import AppKit
 /// Clean native NSTextView Markdown editor with smooth macOS editing, undo/redo,
 /// crisp sans-serif body typography, and read-only guard.
 struct MarkdownEditorView: NSViewRepresentable {
+    let controller: EditorBridgeController
     @Binding var text: String
     let palette: Palette
     let isEditable: Bool
@@ -54,6 +55,7 @@ struct MarkdownEditorView: NSViewRepresentable {
         textView.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
 
         textView.string = text
+        controller.sourceView = textView
         scrollView.documentView = textView
         return scrollView
     }
@@ -99,5 +101,30 @@ struct MarkdownEditorView: NSViewRepresentable {
             guard let textView = notification.object as? NSTextView else { return }
             parent.text = textView.string
         }
+    }
+}
+
+extension NSTextView {
+    func reloadMarkdown(_ markdown: String, edits: [WikiLinkEdits.Edit]) {
+        func mapped(_ position: Int) -> Int {
+            var delta = 0
+            for edit in edits {
+                if position <= edit.range.location { break }
+                if position < NSMaxRange(edit.range) {
+                    return edit.range.location + delta + min(position - edit.range.location, edit.text.utf16.count)
+                }
+                delta += edit.text.utf16.count - edit.range.length
+            }
+            return position + delta
+        }
+        let selection = selectedRanges.map { value in
+            let range = value.rangeValue
+            let start = mapped(range.location)
+            return NSValue(range: NSRange(location: start, length: mapped(NSMaxRange(range)) - start))
+        }
+        breakUndoCoalescing()
+        string = markdown
+        undoManager?.removeAllActions()
+        selectedRanges = selection
     }
 }

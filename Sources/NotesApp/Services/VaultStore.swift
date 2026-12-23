@@ -350,12 +350,16 @@ final class VaultStore {
         reindexVault(autoSelectFallback: autoSelectFallback, checkEditor: true)
     }
 
-    private func reindexVault(autoSelectFallback: Bool = true, checkEditor: Bool = false) {
+    private func reindexVault(
+        autoSelectFallback: Bool = true, checkEditor: Bool = false,
+        updateLinks: ((inout [NoteItem], WikiLinkIndex, [String]) -> Void)? = nil
+    ) {
         let rootURL = vaultURL.standardizedFileURL.resolvingSymlinksInPath()
         let rootPrefix = rootURL.path.hasSuffix("/") ? rootURL.path : rootURL.path + "/"
         let fm = FileManager.default
 
         var loaded: [NoteItem] = []
+        var unreadable: [String] = []
         let volume = try? rootURL.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
         var images = VaultImageIndex(caseSensitive: volume?.volumeSupportsCaseSensitiveNames != false)
         var selectedReadFailed = false
@@ -430,6 +434,8 @@ final class VaultStore {
                     if rel == selectedNoteID { selectedReadFailed = true }
                     if let previous = allNotes.first(where: { $0.id == rel }) {
                         loaded.append(previous)
+                    } else {
+                        unreadable.append(rel)
                     }
                     errorBanner = ErrorBanner(summary: "Could not read \(rel)", details: error.localizedDescription, retryAction: nil)
                     continue
@@ -468,8 +474,11 @@ final class VaultStore {
             loaded.append(old)
         }
         indexedWrites.removeAll()
-        allNotes = loaded.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
-        wikiLinks = WikiLinkIndex(allNotes)
+        loaded.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        let index = WikiLinkIndex(loaded)
+        updateLinks?(&loaded, index, unreadable)
+        allNotes = loaded
+        wikiLinks = index
         if self.images != images {
             self.images = images
             editorController.refreshImageEmbeds()
@@ -1062,21 +1071,7 @@ final class VaultStore {
             refreshActiveUndoRenameIdentityIfMatching(fileURL, preWriteIdentity: preWriteIdentity)
             failedSaveDrafts.removeValue(forKey: noteID)
             if let idx = allNotes.firstIndex(where: { $0.id == noteID }) {
-                let old = allNotes[idx]
-                let updated = NoteItem(
-                    id: old.id,
-                    relativePath: old.relativePath,
-                    title: old.title,
-                    folderPath: old.folderPath,
-                    isArchived: old.isArchived,
-                    modifiedAt: Date(),
-                    byteSize: Int64(text.utf8.count),
-                    wordCount: text.split(whereSeparator: \.isWhitespace).count,
-                    lineCount: text.isEmpty ? 0 : text.components(separatedBy: .newlines).count,
-                    content: text,
-                    previewSnippet: NoteItem.makePreviewSnippet(content: text, title: old.title)
-                )
-                allNotes[idx] = updated
+                allNotes[idx] = allNotes[idx].replacingContent(text)
                 indexedWrites[eventPath(for: fileURL)] = data
                 recentNotes = Array(
                     allNotes.filter { !$0.isArchived }
@@ -1302,6 +1297,129 @@ final class VaultStore {
         }
     }
 
+    // MARK: - Incoming links
+
+    private func reindexAfterMove(
+        _ paths: [String: String], followingSelection: Bool = true, undo: WikiLinkEdits? = nil
+    ) -> WikiLinkEdits {
+        let origins = Dictionary(uniqueKeysWithValues: paths.map { ($1, $0) })
+        var changes = WikiLinkEdits()
+        reindexVault { [self] notes, index, unreadable in
+            // Expand moved files and whole subtrees from the scan, not the
+            // watcher cache. A sync may have added descendants before the move.
+            var previousPaths = [String: String]()
+            for id in notes.map(\.id) + unreadable {
+                var path = id
+                while !path.isEmpty {
+                    if let origin = origins[path] {
+                        previousPaths[id] = Self.remapPath(id, from: path, to: origin)
+                        break
+                    }
+                    path = (path as NSString).deletingLastPathComponent
+                }
+            }
+            // Unreadable paths can veto an ambiguous lookup, but aren't
+            // destinations the editor can open.
+            let moves = Dictionary(uniqueKeysWithValues: notes.compactMap { note in
+                previousPaths[note.id].map { ($0, note.id) }
+            })
+            changes.moves = moves
+            let after = unreadable.isEmpty ? index : WikiLinkIndex(notes, unreadable: unreadable)
+            if followingSelection, let id = selectedNoteID, let moved = moves[id] {
+                selectedNoteID = moved
+                if failedSaveDrafts[moved] == nil {
+                    sessions[moved] = sessions.removeValue(forKey: id)
+                }
+            }
+            // A collision on Undo can break previously valid shorthand. It
+            // was never rewritten, so report it rather than changing user text.
+            if let undo {
+                for (id, targets) in undo.unchanged {
+                    for (target, count) in targets where moves[id] == nil || after.resolve(target) != moves[id] {
+                        changes.skipped += count
+                    }
+                }
+            }
+            let before = WikiLinkIndex(notes, previousPaths: previousPaths, unreadable: unreadable)
+            var pending = undo?.files ?? [:]
+            for i in notes.indices {
+                let note = notes[i]
+                let id = note.id
+                let priorID = previousPaths[id] ?? id
+                let receipt = pending.removeValue(forKey: priorID)
+                if let undo {
+                    if undo.failed.contains(priorID) || undo.untouched[priorID]?.utf8.elementsEqual(note.content.utf8) == true {
+                        continue
+                    }
+                } else {
+                    changes.untouched[id] = note.content
+                }
+                // Scan candidates once, even for a whole folder. Only the
+                // Markdown parser can decide which ranges are safe to edit.
+                if receipt == nil && !before.containsLink(in: note.content, matching: { moves[$0] != nil }) { continue }
+                var count = receipt?.inverse.count ?? 0
+                do {
+                    let edits = try changes.plan(note.content, before: before, after: after, undo: receipt)
+                    guard !edits.isEmpty else { continue }
+                    count = edits.count
+                    changes.failed.insert(id)
+                    guard failedSaveDrafts[id] == nil else {
+                        changes.skipped += count
+                        continue
+                    }
+                    guard let url = try indexedNoteURL(vaultURL.appendingPathComponent(id)),
+                          FolderMover.isRegularFile(at: url) else { throw FolderMoveError.sourceNotRegularFile(id) }
+                    let bytes = Data(note.content.utf8)
+                    guard try NoteFile.readBytes(url) == bytes else {
+                        changes.skipped += count
+                        continue
+                    }
+                    let update = WikiLinkEdits.apply(edits, to: note.content)
+                    let data = Data(update.written.utf8)
+                    var recovery: FileIdentity?
+                    switch try NoteFile.save(data, to: url, expected: bytes, recoveryIdentity: &recovery, exchange: exchangeNote) {
+                    case .saved: break
+                    case .displaced(let copy):
+                        reportRecovery("While updating links in \(id), Slate kept the previous version at \(copy.path).")
+                    case .failedRecovery(let backup, let error):
+                        reportRecovery("Slate couldn't restore the previous version of \(id). It is at \(backup.path).")
+                        throw error
+                    case .conflict, .unsupportedSwap:
+                        changes.skipped += count
+                        continue
+                    }
+                    if undo == nil {
+                        changes.failed.remove(id)
+                        changes.untouched.removeValue(forKey: id)
+                        changes.files[id] = update
+                    }
+                    notes[i] = note.replacingContent(update.written)
+                    if id == selectedNoteID {
+                        // An external revision needs the normal reindex reload,
+                        // not splices against the previous editor offsets.
+                        guard editorText.utf8.elementsEqual(bytes) else { continue }
+                        sessions[id]?.baseline = data
+                        editorText = update.written
+                        if editorSurfaceMode == .source {
+                            if let view = editorController.sourceView, view.string.utf8.elementsEqual(bytes) {
+                                view.reloadMarkdown(editorText, edits: edits)
+                            }
+                        } else {
+                            editorController.applyLinkEdits(markdown: editorText, path: id, generation: editorLoadGeneration)
+                        }
+                    } else {
+                        sessions.removeValue(forKey: id)
+                    }
+                } catch {
+                    changes.skipped += count
+                    errorBanner = ErrorBanner(summary: "Could not update links in \(id)", details: error.localizedDescription, retryAction: nil)
+                }
+            }
+            changes.skipped += pending.values.reduce(0) { $0 + $1.inverse.count }
+        }
+        return changes
+    }
+
     // MARK: - Rename Note (with 1-click Undo)
 
     func promptRenameNote(_ note: NoteItem) {
@@ -1364,12 +1482,7 @@ final class VaultStore {
                     return
                 }
 
-                if self.selectedNoteID == result.fromRelativePath {
-                    self.selectedNoteID = result.toRelativePath
-                    self.editorLoadGeneration += 1
-                }
-
-                self.reindexVault()
+                let links = self.reindexAfterMove([result.fromRelativePath: result.toRelativePath])
                 let newStem = URL(fileURLWithPath: result.toRelativePath)
                     .deletingPathExtension()
                     .lastPathComponent
@@ -1377,8 +1490,9 @@ final class VaultStore {
                     .appendingPathComponent(result.toRelativePath)
                 if announceUndo, let renamedIdentity = FileIdentity.capture(at: renamedURL) {
                     self.activeUndoRenameTarget = (url: renamedURL, identity: renamedIdentity)
-                    self.showToast("Renamed to \"\(newStem)\"", undoLabel: "Undo") { [weak self] in
+                    self.showToast("Renamed to \"\(newStem)\"" + links.suffix, undoLabel: "Undo") { [weak self] in
                         self?.undoSiblingRename(
+                            links: links,
                             fromRelativePath: result.toRelativePath,
                             toExactRelativePath: result.fromRelativePath,
                             isDirectory: false,
@@ -1387,9 +1501,9 @@ final class VaultStore {
                         )
                     }
                 } else if announceUndo {
-                    self.showToast("Renamed to \"\(newStem)\"")
+                    self.showToast("Renamed to \"\(newStem)\"" + links.suffix)
                 } else {
-                    self.showToast("Restored name \"\(newStem)\"")
+                    self.showToast("Restored name \"\(newStem)\"" + links.suffix)
                 }
             } catch {
                 self.reindexVault()
@@ -1455,15 +1569,16 @@ final class VaultStore {
                 }
 
                 self.remapFolderRenameUIState(from: result.fromRelativePath, to: result.toRelativePath)
-                self.reindexVault()
+                let links = self.reindexAfterMove([result.fromRelativePath: result.toRelativePath])
 
                 let newName = (result.toRelativePath as NSString).lastPathComponent
                 let renamedURL = vaultRoot.standardizedFileURL.resolvingSymlinksInPath()
                     .appendingPathComponent(result.toRelativePath)
                 if announceUndo, let renamedIdentity = FileIdentity.capture(at: renamedURL) {
                     self.activeUndoRenameTarget = (url: renamedURL, identity: renamedIdentity)
-                    self.showToast("Renamed folder to \"\(newName)\"", undoLabel: "Undo") { [weak self] in
+                    self.showToast("Renamed folder to \"\(newName)\"" + links.suffix, undoLabel: "Undo") { [weak self] in
                         self?.undoSiblingRename(
+                            links: links,
                             fromRelativePath: result.toRelativePath,
                             toExactRelativePath: result.fromRelativePath,
                             isDirectory: true,
@@ -1472,9 +1587,9 @@ final class VaultStore {
                         )
                     }
                 } else if announceUndo {
-                    self.showToast("Renamed folder to \"\(newName)\"")
+                    self.showToast("Renamed folder to \"\(newName)\"" + links.suffix)
                 } else {
-                    self.showToast("Restored folder \"\(newName)\"")
+                    self.showToast("Restored folder \"\(newName)\"" + links.suffix)
                 }
             } catch {
                 self.reindexVault()
@@ -1503,6 +1618,7 @@ final class VaultStore {
     }
 
     private func undoSiblingRename(
+        links: WikiLinkEdits,
         fromRelativePath currentRelPath: String,
         toExactRelativePath originalRelPath: String,
         isDirectory: Bool,
@@ -1554,13 +1670,10 @@ final class VaultStore {
 
                 if isDirectory {
                     self.remapFolderRenameUIState(from: currentRelPath, to: originalRelPath)
-                } else if self.selectedNoteID == currentRelPath {
-                    self.selectedNoteID = originalRelPath
-                    self.editorLoadGeneration += 1
                 }
 
-                self.reindexVault()
-                self.showToast(isDirectory ? "Restored folder \"\(displayName)\"" : "Restored name \"\(displayName)\"")
+                let undone = self.reindexAfterMove([currentRelPath: originalRelPath], undo: links)
+                self.showToast((isDirectory ? "Restored folder \"\(displayName)\"" : "Restored name \"\(displayName)\"") + undone.suffix)
             } catch {
                 self.reindexVault()
                 self.errorBanner = ErrorBanner(
@@ -1587,13 +1700,6 @@ final class VaultStore {
             selectedFolderPath = Self.remapPath(selected, from: oldFolderPath, to: newFolderPath)
         }
         expandedFolders = Set(expandedFolders.map { Self.remapPath($0, from: oldFolderPath, to: newFolderPath) })
-        if let noteID = selectedNoteID {
-            let remapped = Self.remapPath(noteID, from: oldFolderPath, to: newFolderPath)
-            if remapped != noteID {
-                selectedNoteID = remapped
-                editorLoadGeneration += 1
-            }
-        }
         if let scrollReq = sidebarScrollRequest {
             let remapped = Self.remapPath(scrollReq.folderID, from: oldFolderPath, to: newFolderPath)
             if remapped != scrollReq.folderID {
@@ -2331,11 +2437,8 @@ final class VaultStore {
                 return
             }
             let movedToArchive = result.toRelativePath.hasPrefix("_archive/")
-            if wasSelected && !(!note.isArchived && movedToArchive) {
-                selectedNoteID = result.toRelativePath
-            }
-
-            reindexVault()
+            let links = reindexAfterMove([result.fromRelativePath: result.toRelativePath],
+                                         followingSelection: note.isArchived || !movedToArchive)
 
             let movedNote = allNotes.first(where: { $0.id == result.toRelativePath })
                 ?? allNotes.first(where: { $0.id.caseInsensitiveCompare(result.toRelativePath) == .orderedSame })
@@ -2376,9 +2479,10 @@ final class VaultStore {
                 .deletingPathExtension()
                 .lastPathComponent
             let renamedSuffix = result.wasRenamed ? " (saved as \"\(renamedTitle)\")" : ""
-            showToast("Moved \"\(note.title)\" to \(destLabel)\(renamedSuffix)", undoLabel: "Undo") { [weak self] in
+            showToast("Moved \"\(note.title)\" to \(destLabel)\(renamedSuffix)" + links.suffix, undoLabel: "Undo") { [weak self] in
                 self?.undoNoteMove(
                     result,
+                    links: links,
                     title: note.title,
                     inVaultRoot: vaultRoot,
                     wasSelected: wasSelected,
@@ -2418,6 +2522,7 @@ final class VaultStore {
 
     private func undoNoteMove(
         _ result: NoteMoveResult,
+        links: WikiLinkEdits,
         title: String,
         inVaultRoot vaultRoot: URL,
         wasSelected: Bool,
@@ -2449,11 +2554,7 @@ final class VaultStore {
             do {
                 let undoResult = try FolderMover.undoNoteMove(result, in: vaultRoot)
 
-                if shouldRestoreSelection {
-                    self.selectedNoteID = undoResult.restoredRelativePath
-                }
-
-                self.reindexVault()
+                let undone = self.reindexAfterMove([result.toRelativePath: undoResult.restoredRelativePath], undo: links)
 
                 let restored = self.allNotes.first(where: { $0.id == undoResult.restoredRelativePath })
                     ?? self.allNotes.first(where: { $0.id.caseInsensitiveCompare(undoResult.restoredRelativePath) == .orderedSame })
@@ -2480,7 +2581,7 @@ final class VaultStore {
                     .deletingPathExtension()
                     .lastPathComponent
                 let renamedSuffix = undoResult.wasRenamed ? " (saved as \"\(renamedTitle)\")" : ""
-                self.showToast("Undid move for \"\(title)\"\(renamedSuffix)")
+                self.showToast("Undid move for \"\(title)\"\(renamedSuffix)" + undone.suffix)
             } catch FolderMoveError.sourceNotRegularFile {
                 self.reindexVault()
                 self.showToast("Could not undo: \"\(title)\" was moved or deleted.")
@@ -2494,6 +2595,7 @@ final class VaultStore {
                               self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
                         self.undoNoteMove(
                             result,
+                            links: links,
                             title: title,
                             inVaultRoot: vaultRoot,
                             wasSelected: wasSelected,
@@ -2521,107 +2623,74 @@ final class VaultStore {
 
     func archiveNote(_ note: NoteItem) {
         guard !note.isArchived else { return }
-        let vaultRoot = vaultURL
-
-        withFlushedEdits(
-            inVaultRoot: vaultRoot,
-            operationName: "archiving \"\(note.title)\"",
-            blockingFailedDraftsMatching: { $0 == note.id }
-        ) { [weak self] in
-            guard let self else { return }
-            let srcURL = vaultRoot.appendingPathComponent(note.relativePath)
-            guard FolderMover.itemExists(at: srcURL) else {
-                self.reindexVault()
-                return
-            }
-            let targetRel = "_archive/\(note.relativePath)"
-            let dstURL = self.uniqueURL(for: vaultRoot.appendingPathComponent(targetRel))
-            let actualArchivedRel = dstURL.path.replacingOccurrences(of: vaultRoot.path + "/", with: "")
-
-            do {
-                try FileManager.default.createDirectory(
-                    at: dstURL.deletingLastPathComponent(),
-                    withIntermediateDirectories: true
-                )
-                try FileManager.default.moveItem(at: srcURL, to: dstURL)
-                let wasSelected = (self.selectedNoteID == note.id)
-                self.reindexVault()
-                if wasSelected {
-                    if let next = self.recentNotes.first {
-                        self.openNote(next)
-                    } else {
-                        self.selectedNoteID = nil
-                        self.editorText = ""
-                    }
-                }
-                self.showToast("Archived \"\(note.title)\"", undoLabel: "Undo") { [weak self] in
-                    guard let self,
-                          self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL,
-                          let archived = self.allNotes.first(where: { $0.id == actualArchivedRel }) else { return }
-                    self.unarchiveNote(archived, announceUndo: false)
-                }
-            } catch {
-                self.errorBanner = ErrorBanner(
-                    summary: "Archive failed for \"\(note.title)\"",
-                    details: "MOVE \(srcURL.path) -> \(dstURL.path)\n\(error.localizedDescription)",
-                    retryAction: { [weak self] in
-                        guard let self,
-                              self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
-                        self.archiveNote(note)
-                    }
-                )
-            }
-        }
+        changeArchiveState(note)
     }
 
-    func unarchiveNote(_ note: NoteItem, announceUndo: Bool = true) {
+    func unarchiveNote(_ note: NoteItem) {
         guard note.isArchived, note.relativePath.hasPrefix("_archive/") else { return }
-        let vaultRoot = vaultURL
+        changeArchiveState(note)
+    }
 
+    private func changeArchiveState(
+        _ note: NoteItem, undo: (NoteMoveResult, WikiLinkEdits)? = nil
+    ) {
+        let vaultRoot = vaultURL
+        let restoring = note.isArchived
+        let verb = restoring ? "restoring" : "archiving"
         withFlushedEdits(
-            inVaultRoot: vaultRoot,
-            operationName: "restoring \"\(note.title)\"",
+            inVaultRoot: vaultRoot, operationName: "\(verb) \"\(note.title)\"",
             blockingFailedDraftsMatching: { $0 == note.id }
         ) { [weak self] in
             guard let self else { return }
-            let originalRel = String(note.relativePath.dropFirst("_archive/".count))
-            let srcURL = vaultRoot.appendingPathComponent(note.relativePath)
-            guard FolderMover.itemExists(at: srcURL) else {
+            guard FolderMover.itemExists(at: vaultRoot.appendingPathComponent(note.id)) else {
                 self.reindexVault()
                 return
             }
-            let dstURL = self.uniqueURL(for: vaultRoot.appendingPathComponent(originalRel))
-            let actualRestoredRel = dstURL.path.replacingOccurrences(of: vaultRoot.path + "/", with: "")
-
+            let wasSelected = self.selectedNoteID == note.id
             do {
-                try FileManager.default.createDirectory(
-                    at: dstURL.deletingLastPathComponent(),
-                    withIntermediateDirectories: true
-                )
-                try FileManager.default.moveItem(at: srcURL, to: dstURL)
-                FolderMover.pruneEmptyArchiveDirectories(containingRelativePath: note.relativePath, in: vaultRoot)
-                self.reindexVault()
-                if let restored = self.allNotes.first(where: { $0.id == actualRestoredRel }) {
-                    self.openNote(restored)
-                }
-                if announceUndo {
-                    self.showToast("Restored \"\(note.title)\"", undoLabel: "Undo") { [weak self] in
-                        guard let self,
-                              self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL,
-                              let restored = self.allNotes.first(where: { $0.id == actualRestoredRel }) else { return }
-                        self.archiveNote(restored)
+                let destination: String
+                var move: NoteMoveResult?
+                if let undo {
+                    destination = try FolderMover.undoNoteMove(undo.0, in: vaultRoot).restoredRelativePath
+                    if restoring {
+                        FolderMover.pruneEmptyArchiveDirectories(containingRelativePath: note.id, in: vaultRoot)
                     }
                 } else {
-                    self.showToast("Undid archive for \"\(note.title)\"")
+                    let path = restoring ? String(note.id.dropFirst("_archive/".count)) : "_archive/\(note.id)"
+                    let folder = (path as NSString).deletingLastPathComponent
+                    guard let result = try FolderMover.moveNote(fromRelativePath: note.id, toFolder: folder, in: vaultRoot) else { return }
+                    move = result
+                    destination = result.toRelativePath
+                }
+                let links = self.reindexAfterMove([note.id: destination], followingSelection: restoring, undo: undo?.1)
+                let moved = self.allNotes.first { $0.id == destination }
+                if restoring, let moved {
+                    self.openNote(moved)
+                } else if wasSelected {
+                    if let next = self.recentNotes.first { self.openNote(next) }
+                    else { self.clearSelectedNote() }
+                }
+                if let move {
+                    let action = restoring ? "Restored" : "Archived"
+                    guard let moved else {
+                        self.showToast("\(action) \"\(note.title)\" but couldn't reopen it" + links.suffix)
+                        return
+                    }
+                    self.showToast("\(action) \"\(note.title)\"" + links.suffix, undoLabel: "Undo") { [weak self] in
+                        guard let self, self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
+                        self.changeArchiveState(moved, undo: (move, links))
+                    }
+                } else {
+                    let action = restoring ? "archive" : "restore"
+                    self.showToast("Undid \(action) for \"\(note.title)\"" + links.suffix)
                 }
             } catch {
                 self.errorBanner = ErrorBanner(
-                    summary: "Restore failed for \"\(note.title)\"",
-                    details: "MOVE \(srcURL.path) -> \(dstURL.path)\n\(error.localizedDescription)",
+                    summary: "\(restoring ? "Restore" : "Archive") failed for \"\(note.title)\"",
+                    details: error.localizedDescription,
                     retryAction: { [weak self] in
-                        guard let self,
-                              self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
-                        self.unarchiveNote(note, announceUndo: announceUndo)
+                        guard let self, self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
+                        self.changeArchiveState(note, undo: undo)
                     }
                 )
             }
@@ -2943,7 +3012,6 @@ final class VaultStore {
                 return
             }
 
-            let noteCount = self.countNotes(inFolder: folderID)
             let prevSelectedID = self.selectedNoteID
             let prevSelectedInside = prevSelectedID.map { $0.hasPrefix(folderID + "/") } ?? false
             let prevSelectedFolder = self.selectedFolderPath
@@ -2957,7 +3025,13 @@ final class VaultStore {
 
                 self.pruneFolderUIState(for: folderID)
                 let preservedParentFolder = self.selectedFolderPath
-                self.reindexVault()
+                let root = vaultRoot.standardizedFileURL.resolvingSymlinksInPath()
+                var paths = [String: String]()
+                for entry in ledger.movedEntries {
+                    let original = String(entry.from.path.dropFirst(root.path.count + 1))
+                    paths[original] = FolderMover.movedRelativePath(of: entry.to, vaultRoot: root)
+                }
+                let links = self.reindexAfterMove(paths, followingSelection: !archiving)
 
                 if archiving {
                     if let parent = preservedParentFolder,
@@ -2997,12 +3071,13 @@ final class VaultStore {
                 let renamedSuffix = ledger.renamedFileCount > 0
                     ? " · \(ledger.renamedFileCount) renamed to avoid conflicts"
                     : ""
-                let suffix = Self.noteCountSuffix(noteCount) + renamedSuffix
+                let suffix = Self.noteCountSuffix(links.moves.count) + renamedSuffix
                 let noteToReopen = prevSelectedInside ? prevSelectedID : nil
                 let folderToReselect = wasSelectedFolder ? prevSelectedFolder : nil
-                self.showToast("\(verbPast) \"\(folderName)\"\(suffix)", undoLabel: "Undo") { [weak self] in
+                self.showToast("\(verbPast) \"\(folderName)\"\(suffix)" + links.suffix, undoLabel: "Undo") { [weak self] in
                     self?.undoFolderMove(
                         ledger,
+                        links: links,
                         inVaultRoot: vaultRoot,
                         toastText: undoToastText,
                         folderToReselect: folderToReselect,
@@ -3083,6 +3158,7 @@ final class VaultStore {
 
     private func undoFolderMove(
         _ ledger: FolderMoveLedger,
+        links: WikiLinkEdits,
         inVaultRoot vaultRoot: URL,
         toastText: String,
         folderToReselect: String?,
@@ -3111,7 +3187,13 @@ final class VaultStore {
             do {
                 let result = try FolderMover.reverse(ledger, inside: vaultRoot)
 
-                self.reindexVault()
+                let root = vaultRoot.standardizedFileURL.resolvingSymlinksInPath()
+                var reverse = [String: String]()
+                for entry in result.movedEntries {
+                    let moved = FolderMover.movedRelativePath(of: entry.from, vaultRoot: root)
+                    reverse[moved] = FolderMover.movedRelativePath(of: entry.to, vaultRoot: root)
+                }
+                let undone = self.reindexAfterMove(reverse, undo: links)
                 let resolvedNoteID: String? = reopenNoteID.map { id in
                     let canonicalVault = vaultRoot.standardizedFileURL.resolvingSymlinksInPath()
                     let originalURL = canonicalVault.appendingPathComponent(id)
@@ -3129,7 +3211,7 @@ final class VaultStore {
                 if result.renamedConflictCount > 0 {
                     details.append("\(result.renamedConflictCount) renamed to avoid conflicts")
                 }
-                self.showToast(details.isEmpty ? toastText : "\(toastText) (\(details.joined(separator: ", ")))")
+                self.showToast((details.isEmpty ? toastText : "\(toastText) (\(details.joined(separator: ", ")))") + undone.suffix)
             } catch {
                 self.reindexVault()
                 self.errorBanner = ErrorBanner(
@@ -3140,6 +3222,7 @@ final class VaultStore {
                               self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
                         self.undoFolderMove(
                             ledger,
+                            links: links,
                             inVaultRoot: vaultRoot,
                             toastText: toastText,
                             folderToReselect: folderToReselect,

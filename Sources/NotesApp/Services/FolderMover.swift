@@ -99,6 +99,7 @@ struct FolderReverseResult: Sendable, Equatable {
     let renamedConflictCount: Int
     /// Maps each original pre-move path (`from`) to the path where Undo placed it (`to`).
     let restoredEntries: [FolderMoveLedger.Entry]
+    let movedEntries: [FolderMoveLedger.Entry]
 }
 
 enum FolderMover {
@@ -411,7 +412,8 @@ enum FolderMover {
             restoredCount: restoredCount,
             skippedMissingCount: skippedMissingCount,
             renamedConflictCount: renamedConflictCount,
-            restoredEntries: restoredEntries
+            restoredEntries: restoredEntries,
+            movedEntries: reverseLedger.movedEntries
         )
     }
 
@@ -494,7 +496,7 @@ enum FolderMover {
 
             return NoteMoveResult(
                 fromRelativePath: sourceRelPath,
-                toRelativePath: relativeDisplayPath(of: uniqueDst, vaultRoot: canonicalVault),
+                toRelativePath: movedRelativePath(of: uniqueDst, vaultRoot: canonicalVault),
                 wasRenamed: uniqueDst.lastPathComponent != srcURL.lastPathComponent,
                 createdDirectories: ledger.createdDirectories
             )
@@ -531,7 +533,7 @@ enum FolderMover {
             removeEmptyDirectories(moveResult.createdDirectories.reversed())
 
             return NoteMoveUndoResult(
-                restoredRelativePath: relativeDisplayPath(of: safeDst, vaultRoot: canonicalVault),
+                restoredRelativePath: movedRelativePath(of: safeDst, vaultRoot: canonicalVault),
                 wasRenamed: safeDst.lastPathComponent != desiredDst.lastPathComponent
             )
         } catch {
@@ -542,6 +544,13 @@ enum FolderMover {
 
     private static func canonicalPath(of url: URL) -> String {
         (try? url.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath) ?? url.standardizedFileURL.path
+    }
+
+    // A merge may reuse an existing parent with different casing on APFS.
+    // Resolve only the parent; a moved leaf may itself be a symlink.
+    static func movedRelativePath(of url: URL, vaultRoot: URL) -> String {
+        let parent = url.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
+        return relativeDisplayPath(of: parent.appendingPathComponent(url.lastPathComponent), vaultRoot: vaultRoot)
     }
 
     // MARK: - Single-Component Name Validation, Rename & Duplicate

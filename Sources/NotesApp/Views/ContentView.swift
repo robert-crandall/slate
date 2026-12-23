@@ -531,6 +531,7 @@ struct ContentView: View {
         case .source:
             let generation = store.editorLoadGeneration
             MarkdownEditorView(
+                controller: store.editorController,
                 text: Binding(
                     get: { store.editorText },
                     set: { text in

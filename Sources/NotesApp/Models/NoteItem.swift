@@ -74,6 +74,14 @@ struct NoteItem: Identifiable, Hashable, Sendable {
     /// Precomputed 2-line plain-text preview for the 3-pane note list.
     let previewSnippet: String
 
+    func replacingContent(_ text: String) -> NoteItem {
+        NoteItem(id: id, relativePath: relativePath, title: title, folderPath: folderPath, isArchived: isArchived,
+                 modifiedAt: Date(), byteSize: Int64(text.utf8.count),
+                 wordCount: text.split(whereSeparator: \.isWhitespace).count,
+                 lineCount: text.isEmpty ? 0 : text.components(separatedBy: .newlines).count,
+                 content: text, previewSnippet: Self.makePreviewSnippet(content: text, title: title))
+    }
+
     var pathComponents: [String] {
         relativePath.split(separator: "/").map(String.init)
     }
