@@ -1,0 +1,369 @@
+import { expect, test } from "bun:test";
+import { Editor } from "@tiptap/core";
+import { history } from "@tiptap/pm/history";
+import { parse, save } from "../vendor/lydie-markdown/src/index";
+import { buildExtensions } from "./extensions";
+import { loadNoteContent } from "./load-note";
+import { completeWikiLink, wikiTrigger } from "./wiki-link";
+
+function createEditor(source = "") {
+  const original = parse(source);
+  const editor = new Editor({
+    element: null,
+    extensions: buildExtensions({
+      onOpenWikiLink() {},
+      onOpenExternalLink() {},
+      onCopyText() {},
+      resolveImageSrc: (src) => src,
+    }),
+    content: original.doc.toJSON(),
+  });
+  // Unmounted editors don't install input rules or code block normalization.
+  for (const plugin of editor.extensionManager.plugins) {
+    if (plugin.props.handleTextInput || plugin.props.nodeViews?.codeBlock) editor.registerPlugin(plugin);
+  }
+  return { editor, original };
+}
+
+function type(editor: Editor, text: string) {
+  for (const char of text) {
+    const { from, to } = editor.state.selection;
+    const insert = () => editor.state.tr.insertText(char, from, to);
+    const handled = editor.state.plugins.some((plugin) =>
+      plugin.props.handleTextInput?.call(plugin, editor.view, from, to, char, insert),
+    );
+    if (!handled) editor.view.dispatch(insert());
+  }
+}
+
+test("typing unknown links in the middle of a task saves literal wiki syntax and keeps the rest intact", () => {
+  const source = "*  untouched\n\n- [x] before after\n";
+  const { editor, original } = createEditor(source);
+  editor.state.doc.descendants((node, pos) => {
+    if (node.text === "before after") editor.commands.setTextSelection(pos + "before ".length);
+  });
+  const links = "[[My Note]] [[Note|alias]] [[Note#Heading]]";
+  type(editor, links + " ");
+  const expected = source.replace("before after", "before " + links + " after");
+  expect(editor.getJSON()).toEqual(parse(expected).doc.toJSON());
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.verified).toBe(true);
+  expect(result.source).toBe(expected);
+  expect(parse(result.source).doc.toJSON()).toEqual(editor.getJSON());
+});
+
+test("HTML import preserves leading zeros and boolean-looking wiki link attributes", () => {
+  const { editor, original } = createEditor();
+  const link = editor.schema.nodes.wikiLink;
+  const rule = link.spec.parseDOM?.find(rule => rule.tag === "span[data-wiki-link]");
+  if (!rule?.getAttrs) throw new Error("Missing wiki link HTML parser");
+  const attributes = new Map([["target", "007"], ["data-wiki-link", "007"], ["heading", "01"], ["alias", "false"]]);
+  const attrs = rule.getAttrs({ getAttribute: (name: string) => attributes.get(name) ?? null } as HTMLElement);
+  if (!attrs) throw new Error("Wiki link HTML was rejected");
+  expect(attrs.alias).toBe("false");
+  editor.view.dispatch(editor.state.tr.replaceSelectionWith(link.create(attrs)));
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe("[[007#01|false]]");
+});
+
+test("undo restores the typed brackets in a bullet, not the preceding text", () => {
+  const { editor } = createEditor();
+  editor.registerPlugin(history());
+  type(editor, "- See [[Not yet created]]");
+  expect(editor.isActive("bulletList")).toBe(true);
+  expect(editor.state.selection.$from.nodeBefore?.type.name).toBe("wikiLink");
+  expect(editor.commands.undo()).toBe(true);
+  expect(editor.state.doc.textContent).toBe("See [[Not yet created]]");
+});
+
+test("autocomplete replaces only the query, after an atom, and undoes as one edit", () => {
+  const { editor, original } = createEditor();
+  editor.registerPlugin(history());
+  type(editor, "[[First]] [[pla");
+  expect(wikiTrigger(editor.state)?.query).toBe("pla");
+  const completion = completeWikiLink(editor.state, "Home/Plan");
+  if (!completion) throw new Error("No completion for [[pla");
+  editor.view.dispatch(completion);
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.source.trimEnd()).toBe("[[First]] [[Home/Plan]]");
+  expect(parse(result.source).doc.toJSON()).toEqual(editor.getJSON());
+  expect(editor.commands.undo()).toBe(true);
+  expect(wikiTrigger(editor.state)?.query).toBe("pla");
+});
+
+test("autocomplete consumes an existing closing pair without eating following text", () => {
+  const { editor, original } = createEditor();
+  type(editor, "]] after");
+  editor.commands.setTextSelection(1);
+  type(editor, "[[pla");
+  const completion = completeWikiLink(editor.state, "Plan");
+  if (!completion) throw new Error("No completion for [[pla");
+  editor.view.dispatch(completion);
+  type(editor, "!");
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe("[[Plan]]! after");
+});
+
+test("an escaped backtick outside code allows suggestions and link conversion", () => {
+  const { editor, original } = createEditor();
+  type(editor, "\\` [[No");
+  expect(wikiTrigger(editor.state)?.query).toBe("No");
+  type(editor, "te]]");
+  expect(save({ original, doc: editor.getJSON() }).source).toEndWith("[[Note]]\n");
+});
+
+test("only a matching backtick run closes an open code span", () => {
+  const { editor } = createEditor();
+  type(editor, "``one ` two [[Plan");
+  expect(wikiTrigger(editor.state)).toBeNull();
+  type(editor, "]]");
+  expect(editor.state.doc.textContent).toBe("``one ` two [[Plan]]");
+  editor.view.dispatch(editor.state.tr.insertText("`` "));
+  type(editor, "[[Next");
+  expect(wikiTrigger(editor.state)?.query).toBe("Next");
+});
+
+test("the closing backtick still turns a literal link into inline code", () => {
+  const { editor, original } = createEditor();
+  type(editor, "`see [[Not");
+  expect(wikiTrigger(editor.state)).toBeNull();
+  type(editor, "e]]`");
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.source.trimEnd()).toBe("`see [[Note]]`");
+});
+
+test("closing backticks around an existing link lets the next link form outside code", () => {
+  const { editor, original } = createEditor("[[Plan]]");
+  editor.commands.setTextSelection(1);
+  type(editor, "`");
+  editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+  type(editor, "` [[Next]]");
+  const expected = "`[[Plan]]` [[Next]]";
+  expect(editor.getJSON()).toEqual(parse(expected).doc.toJSON());
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe(expected);
+});
+
+test("applying inline code to a selection preserves the link syntax inside the code span", () => {
+  const { editor, original } = createEditor();
+  type(editor, "see [[Plan]] now");
+  editor.commands.selectAll();
+  editor.commands.toggleCode();
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.source.trimEnd()).toBe("`see [[Plan]] now`");
+  expect(parse(result.source).doc.toJSON()).toEqual(editor.getJSON());
+});
+
+test("an even backslash prefix allows completion and an escaped bracket stays in the alias", () => {
+  const { editor, original } = createEditor();
+  type(editor, String.raw`\\[[Plan`);
+  expect(wikiTrigger(editor.state)?.query).toBe("Plan");
+  type(editor, String.raw`|a\]b]]`);
+  expect(editor.state.selection.$from.nodeBefore?.attrs.alias).toBe(String.raw`a\]b`);
+  const result = save({ original, doc: editor.getJSON() });
+  expect(parse(result.source).doc.toJSON()).toEqual(editor.getJSON());
+});
+
+test("bold delimiters around a typed link format the link, not the surrounding text", () => {
+  const { editor, original } = createEditor();
+  const source = "See **[[Note]]** now";
+  type(editor, source);
+  expect(editor.getJSON()).toEqual(parse(source).doc.toJSON());
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe(source);
+});
+
+test("plain text copy and Code Block keep the full syntax of links around the cursor", () => {
+  const { editor, original } = createEditor();
+  const source = "See [[One#Heading|alias]] and [[Two#^block]]";
+  type(editor, source);
+  editor.commands.selectAll();
+  const copy = editor.extensionManager.plugins.find(plugin => plugin.props.clipboardTextSerializer);
+  if (!copy?.props.clipboardTextSerializer) throw new Error("No clipboard text serializer");
+  expect(copy.props.clipboardTextSerializer.call(copy, editor.state.selection.content(), editor.view)).toBe(source);
+  editor.commands.setTextSelection(6);
+  editor.commands.toggleCodeBlock();
+  expect(editor.isActive("codeBlock")).toBe(true);
+  expect(editor.state.doc.textContent).toBe(source);
+  expect(save({ original, doc: editor.getJSON() }).source).toContain("\n" + source + "\n");
+});
+
+for (const fence of ["``` ", "~~~ "]) {
+  test("prepending a code fence preserves links as literal text: " + fence, () => {
+    const { editor, original } = createEditor();
+    const source = "[[Plan]] hi [[Other#Heading|alias]]";
+    type(editor, source);
+    editor.commands.setTextSelection(1);
+    type(editor, fence);
+    expect(editor.isActive("codeBlock")).toBe(true);
+    expect(editor.state.doc.firstChild?.textContent).toBe(source);
+    const result = save({ original, doc: editor.getJSON() });
+    expect(result.verified).toBe(true);
+    expect(parse(result.source).doc.firstChild?.textContent).toBe(source);
+    const backspace = { key: "Backspace" } as KeyboardEvent;
+    expect(editor.extensionManager.plugins.some(plugin =>
+      plugin.props.handleKeyDown?.call(plugin, editor.view, backspace),
+    )).toBe(true);
+    expect(editor.isActive("paragraph")).toBe(true);
+    expect(editor.state.doc.firstChild?.firstChild?.text).toBe(fence);
+    expect(editor.state.doc.firstChild?.child(1).type.name).toBe("wikiLink");
+  });
+}
+
+for (const fence of ["```", "$$"]) {
+  test("joining a paragraph into a literal block keeps the typed link: " + fence, () => {
+    const { editor, original } = createEditor(fence + "\nstart\n" + fence + "\n\nend\n");
+    const start = editor.state.doc.firstChild!.nodeSize + 1;
+    editor.commands.setTextSelection(start);
+    type(editor, "[[Plan]] ");
+    editor.commands.setTextSelection(start);
+    expect(editor.commands.joinBackward()).toBe(true);
+    const result = save({ original, doc: editor.getJSON() });
+    expect(parse(result.source).doc.firstChild?.textContent).toBe("start[[Plan]] end");
+  });
+}
+
+test("prepending a list marker to a table cell keeps previously typed link text", () => {
+  const { editor, original } = createEditor("| Header |\n| --- |\n| Row |\n");
+  editor.state.doc.descendants((node, pos) => {
+    if (node.text === "Row") editor.commands.setTextSelection(pos);
+  });
+  const start = editor.state.selection.from;
+  type(editor, "[[Plan#^id|alias]] ");
+  expect(editor.state.doc.nodeAt(start)?.type.name).toBe("wikiLink");
+  editor.commands.setTextSelection(start);
+  type(editor, "- ");
+  expect(editor.isActive("bulletList")).toBe(true);
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.verified).toBe(true);
+  expect(parse(result.source).doc.textContent).toBe("Header[[Plan#^id|alias]] Row");
+});
+
+test("a list in a table keeps literal link text and does not offer completion", () => {
+  const { editor, original } = createEditor("| Header |\n| --- |\n| Row |\n");
+  editor.state.doc.descendants((node, pos) => {
+    if (node.text === "Row") editor.commands.setTextSelection(pos);
+  });
+  type(editor, "- [[No");
+  expect(editor.isActive("bulletList")).toBe(true);
+  expect(completeWikiLink(editor.state, "Note")).toBeNull();
+  type(editor, "te]] ");
+  expect(editor.state.doc.textContent).toContain("[[Note]] Row");
+  const result = save({ original, doc: editor.getJSON() });
+  expect(parse(result.source).doc.textContent).toContain("[[Note]] Row");
+});
+
+test("editing another paragraph preserves a saved table link with an escaped alias pipe", () => {
+  const source = "| [[Note\\|a\\|b]] | X |\n| --- | --- |\n| Row | Y |\n\nEnd\n";
+  const original = parse(source);
+  const { editor } = createEditor();
+  loadNoteContent(editor, original);
+  editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+  type(editor, "!");
+  const cell = editor.state.doc.firstChild!.firstChild!.firstChild!;
+  expect(cell.firstChild!.firstChild!.type.name).toBe("wikiLink");
+  expect(save({ original, doc: editor.getJSON() }).source).toBe(source.replace("End", "End!"));
+});
+
+test("moving a multi-pipe link into a table header keeps both columns and the literal link", () => {
+  const { editor, original } = createEditor("| Header | Next |\n| --- | --- |\n| Row | End |\n\n[[Note|a|b]]\n");
+  const { doc, tr } = editor.state;
+  const link = doc.lastChild!.firstChild!;
+  tr.delete(doc.firstChild!.nodeSize, doc.content.size);
+  doc.descendants((node, pos) => {
+    if (node.text === "Header") tr.replaceWith(pos, pos + node.nodeSize, link);
+  });
+  editor.view.dispatch(tr);
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.verified).toBe(true);
+  const table = parse(result.source).doc.firstChild!;
+  expect(table.type.name).toBe("table");
+  expect(table.firstChild!.childCount).toBe(2);
+  expect(table.firstChild!.firstChild!.textContent).toBe("[[Note|a|b]]");
+  expect(table.firstChild!.lastChild!.textContent).toBe("Next");
+});
+
+test("table cells convert a single alias but keep an extra pipe literal in the same cell", () => {
+  const { editor, original } = createEditor("| Header | Next |\n| --- | --- |\n| Row | End |\n");
+  editor.state.doc.descendants((node, pos) => {
+    if (node.text === "Row") editor.commands.setTextSelection(pos);
+  });
+  type(editor, "[[Note|alias]] [[Note|a|b]] ");
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.verified).toBe(true);
+  expect(result.source).toContain("[[Note\\|alias]]");
+  const row = parse(result.source).doc.firstChild!.lastChild!;
+  expect(row.childCount).toBe(2);
+  expect(row.firstChild!.textContent).toContain("[[Note|a|b]] Row");
+  expect(row.lastChild!.textContent).toBe("End");
+});
+
+for (const prefix of ["!", "\\", "code", "codeBlock", "``` ", "~~~ "]) {
+  test("no suggestions or conversion in " + prefix, () => {
+    const { editor } = createEditor();
+    if (prefix === "code") editor.commands.toggleCode();
+    else if (prefix === "codeBlock") editor.commands.toggleCodeBlock();
+    else type(editor, prefix);
+    type(editor, "[[Note");
+    expect(wikiTrigger(editor.state)).toBeNull();
+    type(editor, "]]");
+    expect(editor.state.doc.textContent).toEndWith("[[Note]]");
+  });
+}
+
+for (const marker of ["- [ ]", "- [x]", "[]", "[ ]"]) {
+  test(`typing ${marker} and a space creates a task that saves and reloads`, () => {
+    const { editor, original } = createEditor();
+    type(editor, marker + " ");
+    const checked = marker === "- [x]";
+    expect(editor.isActive("taskItem", { checked })).toBe(true);
+    type(editor, "Buy milk");
+
+    const result = save({ original, doc: editor.getJSON() });
+    expect(result.verified).toBe(true);
+    expect(result.source.trimEnd()).toBe(checked ? "- [x] Buy milk" : "- [ ] Buy milk");
+    expect(parse(result.source).doc.toJSON()).toEqual(editor.getJSON());
+  });
+}
+
+test("converting a middle bullet keeps siblings, child blocks and the cursor before existing text", () => {
+  const { editor, original } = createEditor("- before\n- middle\n  - child\n- after\n");
+  editor.state.doc.descendants((node, pos) => {
+    if (node.text === "middle") editor.commands.setTextSelection(pos);
+  });
+  type(editor, "[x] new ");
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.verified).toBe(true);
+  const expected = parse("- before\n\n* [x] new middle\n  - child\n\n- after\n");
+  expect(parse(result.source).doc.toJSON()).toEqual(expected.doc.toJSON());
+});
+
+test("undoing the shortcut restores the literal marker in the bullet", () => {
+  const { editor } = createEditor();
+  type(editor, "- [ ] ");
+  expect(editor.commands.undoInputRule()).toBe(true);
+  expect(editor.isActive("bulletList")).toBe(true);
+  expect(editor.state.doc.textContent).toBe("[ ] ");
+});
+
+test("ordinary bullets and markers after text stay literal", () => {
+  const { editor } = createEditor();
+  type(editor, "- example [x] ");
+  expect(editor.isActive("bulletList")).toBe(true);
+  expect(editor.state.doc.textContent).toBe("example [x] ");
+});
+
+test("a checkbox marker does not convert a numbered item", () => {
+  const { editor } = createEditor();
+  type(editor, "1. [x] example");
+  expect(editor.isActive("orderedList")).toBe(true);
+  expect(editor.state.doc.textContent).toBe("[x] example");
+});
+
+test("table headers and cells keep checkbox markers as text on save", () => {
+  const { editor, original } = createEditor("| Header |\n| --- |\n| Row |\n");
+  for (const label of ["Header", "Row"]) {
+    editor.state.doc.descendants((node, pos) => {
+      if (node.text === label) editor.commands.setTextSelection(pos);
+    });
+    type(editor, "- [x] ");
+  }
+  const result = save({ original, doc: editor.getJSON() });
+  expect(parse(result.source).doc.textContent).toBe("[x] Header[x] Row");
+});

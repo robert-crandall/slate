@@ -59,6 +59,7 @@ final class VaultStore {
             recoveryCopies.removeAll()
             navigationFlush = nil
             allNotes.removeAll()
+            wikiLinks = WikiLinkIndex()
             failedSaveDrafts.removeAll()
             externalChangeNotice = nil
             errorBanner = nil
@@ -67,6 +68,7 @@ final class VaultStore {
     }
     var vaultName: String { vaultURL.lastPathComponent }
     var allNotes: [NoteItem] = []
+    private(set) var wikiLinks = WikiLinkIndex()
     var rootFolders: [FolderNode] = []
     var rootLooseNotes: [NoteItem] = []
     var archivedRootFolders: [FolderNode] = []
@@ -454,6 +456,7 @@ final class VaultStore {
         }
         indexedWrites.removeAll()
         allNotes = loaded.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        wikiLinks = WikiLinkIndex(allNotes)
         archivedNotes = allNotes.filter(\.isArchived)
             .sorted { $0.modifiedAt > $1.modifiedAt }
         recentNotes = Array(
@@ -779,20 +782,9 @@ final class VaultStore {
 
     var backlinksForSelectedNote: [NoteItem] {
         guard let target = selectedNote else { return [] }
-        let titleNeedle = target.title.lowercased()
-        let pathNoExt = (target.relativePath as NSString).deletingPathExtension.lowercased()
-        let candidates = [
-            "[[\(titleNeedle)]]",
-            "[[\(titleNeedle)|",
-            "[[\(titleNeedle)#",
-            "[[\(pathNoExt)]]",
-            "[[\(pathNoExt)|",
-            "[[\(pathNoExt)#"
-        ]
         return allNotes.filter { note in
             guard !note.isArchived, note.id != target.id else { return false }
-            let lower = note.content.lowercased()
-            return candidates.contains { lower.contains($0) }
+            return wikiLinks.links(to: target.id, in: note.content)
         }
     }
 
@@ -884,15 +876,8 @@ final class VaultStore {
 
         guard !cleaned.isEmpty else { return }
 
-        let targetLower = cleaned.lowercased()
-        let active = allNotes.filter { !$0.isArchived }
-
-        if let exact = active.first(where: { $0.title.lowercased() == targetLower || $0.relativePath.lowercased() == targetLower || $0.relativePath.lowercased() == "\(targetLower).md" }) {
-            selectNote(exact)
-            return
-        }
-        if let anyMatch = allNotes.first(where: { $0.title.lowercased() == targetLower }) {
-            selectNote(anyMatch)
+        if let id = wikiLinks.resolve(cleaned), let note = allNotes.first(where: { $0.id == id }) {
+            selectNote(note)
             return
         }
         showToast("Note not found: \"\(cleaned)\"")

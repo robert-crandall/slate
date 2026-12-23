@@ -5,6 +5,7 @@ import type { ParseResult } from "../vendor/lydie-markdown/src/index";
 import { buildExtensions } from "./extensions";
 import { loadNoteContent } from "./load-note";
 import { SlashMenuController } from "./slash-menu";
+import type { WikiSuggestion } from "./wiki-link";
 import { FindBarController } from "./find-bar";
 
 declare global {
@@ -31,6 +32,7 @@ interface NotesBridgeAPI {
   setTheme: (payload: { theme: string; mode: string }) => void;
   setZoom: (zoom: number) => void;
   setReadOnly: (readOnly: boolean) => void;
+  setWikiLinks: (payload: { notes: WikiSuggestion[] }) => void;
   scrollToHeading: (index: number) => void;
   runFormatCommand: (cmd: string) => void;
   openFind: () => void;
@@ -66,6 +68,7 @@ const surface = document.getElementById("editor-surface")!;
 
 const editor = new Editor({
   element: surface,
+  editable: false,
   extensions: buildExtensions({
     onOpenWikiLink: (target, heading) => {
       postToSwift({ type: "openWikiLink", target, heading });
@@ -140,7 +143,7 @@ window.notesBridge = {
       window.clearTimeout(saveTimer);
       emitSave();
     }
-    slashMenu.close();
+    slashMenu.reset();
     isLoading = true;
     currentPath = path;
     currentGeneration = generation;
@@ -174,7 +177,11 @@ window.notesBridge = {
 
   setReadOnly(readOnly) {
     editor.setEditable(!readOnly, false);
-    if (readOnly) slashMenu.close();
+    if (readOnly) slashMenu.reset();
+  },
+
+  setWikiLinks({ notes }) {
+    slashMenu.setWikiLinks(notes);
   },
 
   scrollToHeading(index) {

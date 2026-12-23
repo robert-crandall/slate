@@ -8,6 +8,7 @@ import type { Mark, Node } from "prosemirror-model";
 import { asParagraph, normalizeForMarkdown } from "./normalize";
 import type { Hints } from "./parse";
 import { schema } from "./schema";
+import { wikiSyntax } from "./wiki";
 
 export type SerializeCtx = {
   eol: string;
@@ -140,7 +141,7 @@ export function serializeBlock(node: Node, ctx: SerializeCtx): string {
     case "column":
       return directive(node, ctx, "column", columnAttrs(node));
     case "embed":
-      return `![[${wikiInner(node, false)}]]`;
+      return "!" + wikiSyntax(node);
     case "rawBlock":
       return joinLines((node.attrs.source as string).split("\n"), prefix, eol);
     default:
@@ -303,20 +304,6 @@ function directive(
   return inner === ""
     ? open + eol + prefix + fence
     : open + eol + prefix + inner + eol + prefix + fence;
-}
-
-function wikiInner(node: Node, inTable: boolean): string {
-  const a = node.attrs as {
-    target: string;
-    heading: string | null;
-    blockId: string | null;
-    alias: string | null;
-  };
-  let out = a.target ?? "";
-  if (a.heading !== null && a.heading !== undefined) out += "#" + a.heading;
-  if (a.blockId !== null && a.blockId !== undefined) out += "#^" + a.blockId;
-  if (a.alias !== null && a.alias !== undefined) out += (inTable ? "\\|" : "|") + a.alias;
-  return out;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -559,7 +546,7 @@ function inlineAtom(
       return `![${alt}](${destination((node.attrs.src as string | null) ?? "")}${title ? ` "${title.replace(/(["\\])/g, "\\$1")}"` : ""})`;
     }
     case "wikiLink":
-      return `[[${wikiInner(node, ctx.inTable ?? false)}]]`;
+      return wikiSyntax(node, ctx.inTable);
     case "mathInline":
       return `$${node.textContent}$`;
     case "footnoteReference":

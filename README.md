@@ -8,6 +8,12 @@ A fast, native macOS SwiftUI + AppKit Markdown notes app for a Git-backed plain-
 - **WYSIWYG + `/` editor (`WKWebView` + TipTap 3 + vendored MIT `@lydie/markdown`):** Bundled locally via Vite into app resources (zero network calls at runtime). Uses `@lydie/markdown`'s splice-preserving serializer so untouched Markdown lines stay byte-for-byte identical in Git diffs and no YAML frontmatter is ever injected. Includes `/` slash commands, in-editor Find (`⌘F`), code-block language headers with 1-click Copy, interactive checklists, Markdown callout alerts, tables, clickable `[[wikilinks]]`, and raw Markdown toggle (`⌥⌘M`).
 - **Themes:** Shared semantic tokens synced across SwiftUI and the editor (Quiet Studio Light / Ocean Dark, Structured Workbench, and Soft Wells).
 
+## Linking notes
+
+Type `[[` in the editor to search active notes by name or path. Click a suggestion, or use ↑/↓ and Enter or Tab. Escape dismisses suggestions without deleting what you typed. Finish typing `[[My Note]]`, `[[Note|alias]]`, or `[[Note#Heading]]` even if the note doesn't exist yet. Clicking a link opens the note, not a specific heading.
+
+Slate inserts the note name when possible. For duplicate names, it includes just enough folders to distinguish the note. An exact vault-relative path wins over a longer path with the same ending. Backlinks use the same rule.
+
 ## Changes outside Slate
 
 Slate watches the vault for added, changed, and deleted Markdown files. It reloads clean notes automatically and reads each note from disk when you open it. Selecting the active note again keeps its undo history.
@@ -32,7 +38,7 @@ make app
 make install
 make reinstall  # Install and launch /Applications/Slate.app
 
-# Run editor round-trip tests, Swift build, and Swift unit tests
+# Build the editor and run editor, Swift, and WebKit tests
 make test
 ```
 

@@ -2,6 +2,7 @@ import { Extension, InputRule, Node, findParentNodeClosestToPos, mergeAttributes
 import { NodeRange } from "@tiptap/pm/model";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
+import CodeBlock from "@tiptap/extension-code-block";
 import Highlight from "@tiptap/extension-highlight";
 import Image from "@tiptap/extension-image";
 import Link from "@tiptap/extension-link";
@@ -10,6 +11,8 @@ import { Table, TableRow, TableHeader, TableCell } from "@tiptap/extension-table
 import TaskList from "@tiptap/extension-task-list";
 import TaskItem from "@tiptap/extension-task-item";
 import { FindHighlightExtension } from "./find-bar";
+import { preventWikiAutolink, wikiLinkInputRule } from "./wiki-link";
+import { wikiSyntax } from "../vendor/lydie-markdown/src/wiki";
 
 export interface EditorCallbacks {
   onOpenWikiLink: (target: string, heading: string | null) => void;
@@ -122,12 +125,27 @@ function createWikiLinkNode(callbacks: EditorCallbacks) {
     inline: true,
     atom: true,
     selectable: true,
+    addInputRules() {
+      return [wikiLinkInputRule];
+    },
+    dispatchTransaction({ transaction, next }) {
+      preventWikiAutolink(transaction);
+      next(transaction);
+    },
+    // Input rules compare their text to ProseMirror's textBetween, one position per atom.
+    // Clipboard and getText requests include a range and need the full link instead.
+    extendNodeSchema(extension) {
+      return extension.name === "wikiLink" ? { leafText: () => "\ufffc" } : {};
+    },
+    renderText(props) {
+      return "range" in props ? wikiSyntax(props.node) : "\ufffc";
+    },
     addAttributes() {
       return {
-        target: { default: "" },
-        heading: { default: null },
-        blockId: { default: null },
-        alias: { default: null },
+        target: { default: "", parseHTML: el => el.getAttribute("target") },
+        heading: { default: null, parseHTML: el => el.getAttribute("heading") },
+        blockId: { default: null, parseHTML: el => el.getAttribute("blockId") },
+        alias: { default: null, parseHTML: el => el.getAttribute("alias") },
       };
     },
     parseHTML() {
@@ -209,10 +227,14 @@ const MathInlineNode = Node.create({
   },
 });
 
+// Allow links through block conversions and joins until appendTransaction expands them.
+const literalBlockContent = "(text | wikiLink)*";
+const EditorCodeBlock = CodeBlock.extend({ content: literalBlockContent });
+
 const MathBlockNode = Node.create({
   name: "mathBlock",
   group: "block",
-  content: "text*",
+  content: literalBlockContent,
   marks: "",
   code: true,
   defining: true,
@@ -364,6 +386,25 @@ function createCodeBlockChromeExtension(callbacks: EditorCallbacks) {
       return [
         new Plugin({
           key: new PluginKey("codeBlockChrome"),
+          appendTransaction(_, previous, state) {
+            if (previous.doc === state.doc) return null;
+            const { doc, schema } = state;
+            const from = previous.doc.content.findDiffStart(doc.content);
+            if (from === null) return null;
+            const end = previous.doc.content.findDiffEnd(doc.content);
+            if (!end || end.b <= from) return null;
+            const tr = state.tr;
+            doc.nodesBetween(from, end.b, (node, pos, parent) => {
+              if (node.type !== schema.nodes.wikiLink) return;
+              // Only unescaped pipes split a table cell. Saved aliases can already contain \|.
+              const unsafeTableAlias = /(?:^|[^\\])(?:\\\\)*\|/.test(node.attrs.alias ?? "") &&
+                findParentNodeClosestToPos(doc.resolve(pos), ancestor => ancestor.type === schema.nodes.table);
+              if (!unsafeTableAlias && !parent?.type.spec.code && !schema.marks.code.isInSet(node.marks)) return;
+              const start = tr.mapping.map(pos);
+              tr.replaceWith(start, start + node.nodeSize, schema.text(wikiSyntax(node), node.marks));
+            });
+            return tr.docChanged ? tr.setStoredMarks(state.storedMarks) : null;
+          },
           props: {
             nodeViews: {
               codeBlock: (initialNode) => {
@@ -431,13 +472,13 @@ function createCodeBlockChromeExtension(callbacks: EditorCallbacks) {
 
 export function buildExtensions(callbacks: EditorCallbacks) {
   return [
+    // TipTap runs keymaps in reverse order. Let StarterKit undo fence input before exiting code.
+    EditorCodeBlock.configure({ HTMLAttributes: { class: "code-block" } }),
     StarterKit.configure({
       link: false,
       underline: false,
       heading: { levels: [1, 2, 3, 4, 5, 6] },
-      codeBlock: {
-        HTMLAttributes: { class: "code-block" },
-      },
+      codeBlock: false,
     }),
     createCodeBlockChromeExtension(callbacks),
     FindHighlightExtension,

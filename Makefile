@@ -26,7 +26,7 @@ install:
 reinstall:
 	bash scripts/install-app.sh --relaunch
 
-test: test-editor
+test: build-editor test-editor
 	swift build
 	swift test
 

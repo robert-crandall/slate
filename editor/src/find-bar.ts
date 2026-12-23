@@ -156,7 +156,7 @@ export class FindBarController {
     this.rootEl.hidden = false;
     const { from, to } = this.editor.state.selection;
     if (to > from && to - from < 80) {
-      const selected = this.editor.state.doc.textBetween(from, to, " ").trim();
+      const selected = this.editor.state.doc.textBetween(from, to, " ", () => "").trim();
       if (selected && !selected.includes("\n")) {
         this.inputEl.value = selected;
         this.setQuery(selected, 0, false);

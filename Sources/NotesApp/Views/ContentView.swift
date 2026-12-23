@@ -443,6 +443,7 @@ struct ContentView: View {
                 zoom: store.editorZoom,
                 noteID: note.id,
                 loadGeneration: store.editorLoadGeneration,
+                wikiLinks: store.wikiLinks,
                 markdown: store.editorText,
                 isReadOnly: false
             )
