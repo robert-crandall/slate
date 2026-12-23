@@ -9,6 +9,7 @@ import { loadNoteContent } from "./load-note";
 import { SlashMenuController } from "./slash-menu";
 import type { WikiSuggestion } from "./wiki-link";
 import { FindBarController } from "./find-bar";
+import { closeLinkEditor, openLinkEditor } from "./link-editor";
 
 declare global {
   interface Window {
@@ -198,6 +199,7 @@ window.notesBridge = {
     refreshImageEmbeds();
   },
   loadDocument({ markdown, path, readOnly, generation }) {
+    closeLinkEditor();
     // A conflict copy changes the save destination, not the document or its undo stack.
     if (currentGeneration === generation) {
       currentPath = path;
@@ -244,7 +246,10 @@ window.notesBridge = {
 
   setReadOnly(readOnly) {
     editor.setEditable(!readOnly, false);
-    if (readOnly) slashMenu.reset();
+    if (readOnly) {
+      slashMenu.reset();
+      closeLinkEditor();
+    }
   },
 
   setWikiLinks({ notes }) {
@@ -273,6 +278,7 @@ window.notesBridge = {
 
   runFormatCommand(cmd) {
     if (!editor.isEditable) return;
+    if (cmd === "link") return openLinkEditor(editor);
     const chain = editor.chain().focus();
     switch (cmd) {
       case "bold": chain.toggleBold().run(); break;

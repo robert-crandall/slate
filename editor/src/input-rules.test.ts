@@ -5,6 +5,7 @@ import { Fragment, Slice } from "@tiptap/pm/model";
 import { CellSelection } from "@tiptap/pm/tables";
 import { parse, save } from "../vendor/lydie-markdown/src/index";
 import { buildExtensions } from "./extensions";
+import { changeLink, linkTarget } from "./labeled-link";
 import { loadNoteContent } from "./load-note";
 import { completeWikiLink, wikiTrigger } from "./wiki-link";
 
@@ -333,6 +334,106 @@ function type(editor: Editor, text: string) {
     if (!handled) editor.view.dispatch(insert());
   }
 }
+
+test.each([
+  ["https://example.com", "https://example.com"],
+  ["example.com/docs", "https://example.com/docs"],
+  ["https://example.com/a(b)", "https://example.com/a(b)"],
+  ["Folder/Other.md", "Folder/Other.md"],
+  ["Guide.md", "Guide.md"],
+  ["#setup", "#setup"],
+])("typing a labeled link to %s saves and reloads it in a task", (input, href) => {
+  const { editor, original } = createEditor("*  untouched\n\n- [x] See\n");
+  editor.commands.setTextSelection(editor.state.doc.content.size - 3);
+  type(editor, " [site](" + input + ")!");
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.source).toBe("*  untouched\n\n- [x] See [site](" + href + ")!\n");
+  expect(result.verified).toBe(true);
+  expect(editor.getJSON()).toEqual(createEditor(result.source).editor.getJSON());
+});
+
+test("undo separates the typed link conversion from typing on both sides", () => {
+  const { editor } = createEditor();
+  editor.registerPlugin(history());
+  type(editor, "See [site](example.com)!");
+  editor.commands.undo();
+  expect(editor.state.doc.textContent).toBe("See site");
+  editor.commands.undo();
+  expect(editor.state.doc.textContent).toBe("See [site](example.com)");
+});
+
+test.each([
+  "\\[escaped](example.com)", "[unsafe](JaVaScRiPt:alert(1))",
+  "[unsafe](data:text/html,hello)", "[unsafe](file:///tmp/test)", "[[wiki](example.com)",
+  "`see [site](example.com)", "``one ` [site](example.com)", "[ ](example.com)",
+])("typing %s leaves the syntax literal", source => {
+  const { editor } = createEditor();
+  type(editor, source);
+  expect(editor.state.doc.textContent).toBe(source);
+  expect(editor.state.doc.rangeHasMark(0, editor.state.doc.content.size, editor.schema.marks.link)).toBe(false);
+});
+
+test("image syntax still inserts an image instead of a link", () => {
+  const { editor, original } = createEditor();
+  type(editor, "![image](photo.png)");
+  expect(editor.state.doc.firstChild?.firstChild?.type.name).toBe("image");
+  expect(save({ original, doc: editor.getJSON() }).source).toBe("![image](photo.png)\n");
+});
+
+test("a labeled link stays literal inside inline code", () => {
+  const { editor, original } = createEditor();
+  type(editor, "`[site](https://example.com)`");
+  expect(save({ original, doc: editor.getJSON() }).source).toBe("`[site](https://example.com)`\n");
+});
+
+test("creating, editing and removing a link preserve formatting and undo independently", () => {
+  const { editor, original } = createEditor("**site**");
+  editor.registerPlugin(history());
+  const markdown = () => save({ original, doc: editor.getJSON() }).source.trimEnd();
+  editor.commands.setTextSelection({ from: 1, to: 5 });
+  function apply(change: { text: string; url: string } | null) {
+    const target = linkTarget(editor.state);
+    if (!target) throw new Error("Missing link target");
+    const tr = changeLink(editor.state, target, change);
+    if (!tr) throw new Error("Invalid link edit");
+    editor.view.dispatch(tr);
+  }
+  apply({ text: "site", url: "example.com" });
+  const created = "[**site**](https://example.com)";
+  expect(markdown()).toBe(created);
+  editor.commands.setTextSelection(3);
+  apply({ text: "Guide", url: "Guide.md" });
+  const edited = "[**Guide**](Guide.md)";
+  expect(markdown()).toBe(edited);
+  editor.commands.setTextSelection(2);
+  apply(null);
+  expect(markdown()).toBe("**Guide**");
+  type(editor, "!");
+  for (const expected of ["**Guide**", edited, created, "**site**"]) {
+    expect(editor.commands.undo()).toBe(true);
+    expect(markdown()).toBe(expected);
+  }
+});
+
+test("editing from inside mixed formatting keeps the full label and title", () => {
+  const { editor, original } = createEditor('See [the **guide**](Guide.md "Help") now');
+  editor.commands.setTextSelection(10);
+  const target = linkTarget(editor.state)!;
+  expect(target.text).toBe("the guide");
+  expect(changeLink(editor.state, target, { text: "other", url: "#setup" })).toBeNull();
+  editor.view.dispatch(changeLink(editor.state, target, { text: target.text, url: "#setup" })!);
+  const saved = save({ original, doc: editor.getJSON() });
+  expect(saved.source.trimEnd()).toBe('See [the **guide**](#setup "Help") now');
+  expect(createEditor(saved.source).editor.getJSON()).toEqual(editor.getJSON());
+});
+
+test.each(["one\n\ntwo", "one [[Note]] two", "a ![image](photo.png)", "one `code`", "a [b](Guide.md)"])(
+  "the link editor refuses to replace non-text or overlapping ranges in %s", source => {
+    const { editor } = createEditor(source);
+    editor.commands.setTextSelection({ from: 1, to: editor.state.doc.content.size - 1 });
+    expect(linkTarget(editor.state)).toBeNull();
+  },
+);
 
 test("typing unknown links in the middle of a task saves literal wiki syntax and keeps the rest intact", () => {
   const source = "*  untouched\n\n- [x] before after\n";

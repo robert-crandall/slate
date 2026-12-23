@@ -7,7 +7,7 @@ import Code from "@tiptap/extension-code";
 import CodeBlock from "@tiptap/extension-code-block";
 import Highlight from "@tiptap/extension-highlight";
 import Image from "@tiptap/extension-image";
-import Link from "@tiptap/extension-link";
+import { LabeledLink } from "./labeled-link";
 import Placeholder from "@tiptap/extension-placeholder";
 import { Table, TableRow, TableHeader, TableCell } from "@tiptap/extension-table";
 import TaskList from "@tiptap/extension-task-list";
@@ -525,7 +525,7 @@ export function buildExtensions(callbacks: EditorCallbacks) {
     createCodeBlockChromeExtension(callbacks),
     MarkdownPaste,
     FindHighlightExtension,
-    Link.configure({
+    LabeledLink.configure({
       openOnClick: false,
       autolink: true,
       HTMLAttributes: { class: "md-link" },

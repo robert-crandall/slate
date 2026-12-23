@@ -283,6 +283,8 @@ struct NotesAppMain: App {
                     .keyboardShortcut("i", modifiers: .command)
                 Button("Inline Code") { store.editorController.runFormatCommand("code") }
                     .keyboardShortcut("e", modifiers: .command)
+                Button("Link…") { store.editorController.runFormatCommand("link") }
+                    .keyboardShortcut("k", modifiers: [.command, .shift])
                 Divider()
                 Button("Heading 1") { store.editorController.runFormatCommand("h1") }
                     .keyboardShortcut("1", modifiers: [.command, .option])

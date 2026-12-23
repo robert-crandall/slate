@@ -9,6 +9,21 @@
     <div id="app">
       <div id="editor-surface"></div>
     </div>
+    <template id="link-editor">
+      <dialog class="link-editor" aria-label="Link">
+        <form autocomplete="off">
+          <label>Text<input name="text" required /></label>
+          <small hidden>To keep mixed formatting, only the URL can change.</small>
+          <label>URL<input name="url" required spellcheck="false" placeholder="example.com or Guide.md" /></label>
+          <div role="alert"></div>
+          <footer>
+            <button type="button" name="remove">Remove</button>
+            <button type="button" name="cancel">Cancel</button>
+            <button type="submit">Save</button>
+          </footer>
+        </form>
+      </dialog>
+    </template>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

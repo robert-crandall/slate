@@ -674,6 +674,104 @@ final class VaultStoreFileActionsTests: XCTestCase {
         try await check([11, 11])
     }
 
+    func testLabeledLinksInBundledEditor() async throws {
+        let note = try writeNote("Draft.md", content: "Guide\n")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let bridge = store.editorController
+        let web = try await bundledEditor(for: store)
+        defer { bridge.detach(webView: web) }
+        let result = try await web.callAsyncJavaScript("""
+            \(Self.pasteScript)
+            const type = async text => {
+              for (const char of text) {
+                document.execCommand('insertText', false, char);
+                await Promise.resolve();
+              }
+            };
+            const key = (key, metaKey = false) => document.activeElement.dispatchEvent(
+              new KeyboardEvent('keydown', {key, metaKey, bubbles: true, cancelable: true}));
+            const dialog = () => document.querySelector('dialog[open] form');
+            const format = () => {
+              notesBridge.runFormatCommand('link');
+              return dialog();
+            };
+            const select = async (node, start, end) => {
+              const changed = new Promise(resolve => document.addEventListener('selectionchange', resolve, {once: true}));
+              getSelection().setBaseAndExtent(node, start, node, end);
+              await changed;
+            };
+            await select(editor.querySelector('p').firstChild, 0, 5);
+            const form = format();
+            if (form?.elements.text.value !== 'Guide') return 'selection';
+            form.elements.url.value = 'javascript:alert(1)';
+            form.requestSubmit();
+            if (!dialog() || editor.querySelector('a')) return 'unsafe scheme';
+            form.elements.url.value = 'Guide.md';
+            form.requestSubmit();
+            const link = editor.querySelector('a.md-link');
+            if (link?.getAttribute('href') !== 'Guide.md') return editor.innerHTML;
+            await select(link.firstChild, 2, 2);
+            const edit = format();
+            if (edit?.elements.text.value !== 'Guide' || edit.elements.url.value !== 'Guide.md') return 'edit';
+            edit.elements.text.value = 'Plan';
+            edit.elements.url.value = '#setup';
+            edit.requestSubmit();
+            format().elements.namedItem('remove').click();
+            if (editor.querySelector('a') || editor.textContent !== 'Plan') return 'remove';
+            key('z', true);
+            if (editor.querySelector('a')?.getAttribute('href') !== '#setup') return 'undo';
+            editor.dispatchEvent(new FocusEvent('focus'));
+            await type(' [site](example.com)! /link');
+            key('Enter');
+            if (!dialog() || dialog().elements.text.value) return editor.innerHTML;
+            key('Escape');
+            if (dialog() || document.activeElement !== editor || !editor.textContent.endsWith('/link')) return 'cancel';
+            editor.dispatchEvent(new FocusEvent('focus'));
+            await type(' /link');
+            key('Enter');
+            const slash = dialog();
+            slash.elements.text.value = 'Other';
+            slash.elements.url.value = 'Folder/Other.md';
+            slash.requestSubmit();
+            await type('!');
+            return [...editor.querySelectorAll('a.md-link')].map(a => a.textContent).join(',');
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(result as? String, "Plan,site,Other")
+        let flushed = await withCheckedContinuation { continuation in
+            bridge.flushSave { continuation.resume(returning: $0) }
+        }
+        XCTAssertTrue(flushed)
+        XCTAssertEqual(try NoteFile.read(note), "[Plan](#setup) [site](https://example.com)! /link [Other](Folder/Other.md)!\n")
+    }
+
+    func testLinkEditorCannotCommitAfterReadOnlyOrLoad() async throws {
+        try writeNote("Draft.md", content: "Draft")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        let result = try await web.callAsyncJavaScript("""
+            for (const reset of [
+              () => notesBridge.setReadOnly(true),
+              () => notesBridge.loadDocument({markdown: 'Next', path: 'Next.md', generation: 999, readOnly: false})
+            ]) {
+              notesBridge.runFormatCommand('link');
+              const form = document.querySelector('dialog[open] form');
+              form.elements.text.value = 'stale';
+              form.elements.url.value = 'example.com';
+              reset();
+              notesBridge.runFormatCommand('link');
+              if (document.querySelector('dialog[open]') && document.querySelector('.ProseMirror').contentEditable === 'false') return 'read only';
+              notesBridge.setReadOnly(false);
+              form.requestSubmit();
+              if (document.querySelector('a.md-link')) return 'stale link';
+            }
+            return document.querySelector('.ProseMirror').textContent;
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(result as? String, "Next")
+    }
+
     func testWikiLinkMenuInBundledEditor() async throws {
         try writeNote("Draft.md", content: "")
         try writeNote("Home/Plan.md")
