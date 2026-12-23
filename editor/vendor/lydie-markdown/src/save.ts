@@ -70,21 +70,23 @@ export function saveVerifiedInFull(input: SaveInput): SaveResult {
 
 // The live editor keeps its row IDs across saves, including when a rewritten row
 // now looks identical to another one. Keep that identity out of the shared parse cache.
-type RowSources = Map<string, Map<string, string>>;
-const savedTables = new WeakMap<ParseResult, { doc: Node; rows: RowSources }>();
+const savedTables = new WeakMap<ParseResult, Node>();
+
+function containsTable(node: Node): boolean {
+  return node.type === schema.nodes.table || (!node.isTextblock && node.children.some(containsTable));
+}
 
 function saveWith(input: SaveInput, regions: boolean): SaveResult {
   const original = typeof input.original === "string" ? parse(input.original) : input.original;
   const edited = normalized(importDoc(input.doc));
-  const previous = savedTables.get(original);
-  const origDoc = previous?.doc ?? normalized(original.doc);
+  const origDoc = savedTables.get(original) ?? normalized(original.doc);
   const head = frontmatterText(original, input.properties);
   const expectedProps = input.properties === undefined ? original.properties : input.properties;
 
-  function verified(result: ParseResult, rows: RowSources): SaveResult {
-    if (rows.size || edited.children.some(node => node.type === schema.nodes.table)) {
+  function verified(result: ParseResult): SaveResult {
+    if (containsTable(edited)) {
       result = { ...result };
-      savedTables.set(result, { doc: edited, rows });
+      savedTables.set(result, edited);
     }
     return { source: result.source, verified: true, parse: result };
   }
@@ -98,15 +100,14 @@ function saveWith(input: SaveInput, regions: boolean): SaveResult {
   let first: ParseResult | null = null;
   for (const options of attempts) {
     const layout: Layout = { pieces: [], seams: [] };
-    const rows = new Map(previous?.rows);
-    const source = head + body(original, origDoc, edited, options, layout, rows);
+    const source = head + body(original, origDoc, edited, options, layout);
     if (source === original.source) return { source, verified: true, parse: original };
     const quick = regions
       ? verifyRegions(original, source, head.length, layout, edited, expectedProps)
       : null;
     if (quick) {
       rememberParse(quick);
-      return verified(quick, rows);
+      return verified(quick);
     }
     let reparsed = parse(source);
     // A reused opening rule can become a YAML fence when an edit adds a closing fence.
@@ -114,8 +115,7 @@ function saveWith(input: SaveInput, regions: boolean): SaveResult {
       reparsed = parse(source.replace("---", "***"));
     }
     first ??= reparsed;
-    if (verify(reparsed, edited, expectedProps))
-      return verified(reparsed, rows);
+    if (verify(reparsed, edited, expectedProps)) return verified(reparsed);
   }
   return { source: first!.source, verified: false, parse: first! };
 }
@@ -317,7 +317,6 @@ function body(
   edited: Node,
   options: Options,
   layout: Layout,
-  rows: RowSources,
 ): string {
   const { source, body: span, eol } = original;
   if (!span.children) {
@@ -330,14 +329,12 @@ function body(
     prefix: "",
     fileStart: span.from === 0,
     layout,
-    rows,
     ...options,
   });
 }
 
 type SpliceCtx = Options & {
   source: string;
-  rows: RowSources;
   eol: string;
   prefix: string;
   fileStart?: boolean;
@@ -430,7 +427,7 @@ function distinguishTableDuplicates(orig: Node, edited: Node, a: string[], b: st
   }
 }
 
-function spliceTable(edited: Node, orig: Node, span: Span, ctx: SerializeCtx, { source, rows }: SpliceCtx): string {
+function spliceTable(edited: Node, orig: Node, span: Span, ctx: SerializeCtx, source: string): string {
   if (edited.firstChild!.childCount !== orig.firstChild!.childCount) {
     // Column edits move cells. Table-wide emphasis hints may not be valid in every cell.
     const cells = new Map<Node, string>();
@@ -439,18 +436,10 @@ function spliceTable(edited: Node, orig: Node, span: Span, ctx: SerializeCtx, { 
       const spans = span.children?.[r]?.children;
       if (!spans) return;
       const a = keys(orig.child(r)), b = keys(row);
-      const text = (i: number) => source.slice(spans[i]!.from, spans[i]!.to);
-      // Undo can bring back a cell that disappeared from the last autosave. Keep
-      // one source snapshot per row and only reuse text for equal paragraphs.
-      const id = rowIds.get(row);
-      if (a.length > b.length && id !== undefined && id === rowIds.get(orig.child(r)) && !rows.has(id)) {
-        rows.set(id, new Map(a.map((key, i) => [key, text(i)])));
-      }
-      const initial = id === undefined ? undefined : rows.get(id);
       for (const op of align(a, b, a.map(() => "cell"), b.map(() => "cell"))) {
-        if (op.kind === "delete") continue;
-        const value = op.kind === "keep" ? text(op.a) : initial?.get(b[op.b]!);
-        if (value !== undefined) cells.set(row.child(op.b), value);
+        if (op.kind !== "keep") continue;
+        const { from, to } = spans[op.a]!;
+        cells.set(row.child(op.b), source.slice(from, to));
       }
     });
     return serializeTable(edited, ctx, cells);
@@ -609,7 +598,7 @@ function spliceContainer(edited: Node, orig: Node, span: Span, ctx: SpliceCtx): 
       atFileStart: ctx.fileStart && i === 0 && pre === "",
     };
     if (ctx.recurse && p.node.type === schema.nodes.table && p.orig !== null && p.hintSpan) {
-      p.text = spliceTable(p.node, orig.child(p.orig), p.hintSpan, blockCtx, ctx);
+      p.text = spliceTable(p.node, orig.child(p.orig), p.hintSpan, blockCtx, source);
       continue;
     }
     p.text = isListContainer

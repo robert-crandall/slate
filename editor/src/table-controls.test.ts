@@ -103,10 +103,15 @@ test.each([
   expect(table.lastChild!.child(column).textContent).toBe(text);
 });
 
-test("undoing a column deletion after autosave restores adjacent bold and italic text", () => {
-  const original = "A|B\n---|---\n**Status:**_open_|y\n";
-  const { editor } = fixture(original);
-  runTableCommand(editor, "deleteColumn");
+test.each([
+  ["deleteColumn", 0, "A|B\n---|---\n**Status:**_open_|y\n"],
+  ["deleteRow", 2, "A|B\n---|---\n**Status:**_open_|y\n"],
+  ["deleteTable", 0, "A|B\n---|---\n**Status:**_open_|y\n"],
+  ["deleteColumn", 0, "| A |\n| --- |\n| **Status:**_open_ |\n"],
+] as const)("undoing %s after autosave restores adjacent emphasis (case %#)", (command, cell, original) => {
+  const { editor, select } = fixture(original);
+  select(cell);
+  expect(runTableCommand(editor, command)).toBe(true);
   const autosave = save({ original, doc: editor.getJSON() });
   expect(autosave.verified).toBe(true);
   expect(autosave.source).not.toContain("Status");
@@ -146,16 +151,20 @@ test("deleting the first of two equivalent tables preserves the second table's s
 });
 
 test.each([
-  ["none", "*A*|B\n---|---\nx|y\n\n_A_|B\n:---|---\nx|y\n", "_A_|B\n"],
-  ["deleteColumn", "*A*|B\n---|---\n\n_A_|B|C\n---|---|---\n", "_A_"],
-])("deleting the first table after autosaving %s keeps the survivor verbatim", (command, original, header) => {
+  ["none", "*A*|B\n---|---\nx|y\n\n_A_|B\n:---|---\nx|y\n", "_A_|B\n| --- | --- |\nx|y\n"],
+  ["deleteColumn", "*A*|B\n---|---\n\n_A_|B|C\n---|---|---\n", "| _A_ | B |\n| --- | --- |\n"],
+  [
+    "none",
+    "> A|B\n> ---|---\n> x|y\n>\n> &#65; | B\n> :---|---\n> x  |  y\n",
+    "> &#65; | B\n> | --- | --- |\n> x  |  y\n",
+  ],
+] as const)("deleting the first table after autosaving %s keeps the survivor verbatim (case %#)", (command, original, survivor) => {
   const { editor, select } = fixture(original);
   select(4);
   runTableCommand(editor, command);
   const autosave = save({ original, doc: editor.getJSON() });
   expect(autosave.verified).toBe(true);
-  const survivor = autosave.source.split("\n\n")[1]!;
-  expect(survivor).toContain(header);
+  expect(autosave.source).toEndWith(survivor);
   select(0);
   runTableCommand(editor, "deleteTable");
   const result = save({ original: autosave.parse, doc: editor.getJSON() });

@@ -427,20 +427,24 @@ export function serializeInline(node: Node, ctx: SerializeCtx): string {
 
   // `_` cannot open or close intraword; fall back to `*` there.
   function delimFor(m: Mark, before: string, list: Item[], i: number): string {
-    const d = delim(m);
-    if (d[0] !== "_") return d;
+    let d = delim(m);
     const prev = lastChar(before);
+    // Touching closing and opening markers can parse as a single delimiter run.
+    if (ctx.inTable && (prev === "*" || prev === "_") && prev === d[0] &&
+        list[i - 1]?.marks.some(mark => !mark.isInSet(list[i]!.marks))) {
+      d = (prev === "*" ? "_" : "*").repeat(d.length);
+    }
+    if (d[0] !== "_") return d;
     const first = list[i]?.node.isText ? ((list[i]!.node.text ?? "")[0] ?? "") : "";
     const stars = m.type.name === "italic" ? "*" : "**";
     if (isAlnum(prev) || !first) return stars;
     if (!ctx.inTable) return d;
     const end = i + runLength(list, i, m) - 1;
     const opensMark = list[end + 1]?.marks.some(mark => !mark.isInSet(list[end]!.marks));
-    // Code fences separate runs, but adjacent closing and opening underscores merge.
+    // Code fences separate runs.
     const opensCode = list[end + 1]?.node.marks.some(mark => mark.type === schema.marks.code);
     const next = opensMark || opensCode ? "" : nextChar(list, end);
-    const joinsClose = prev === "_" && list[i - 1]?.marks.some(mark => !mark.isInSet(list[i]!.marks));
-    return joinsClose || isAlnum(next) ? stars : d;
+    return isAlnum(next) ? stars : d;
   }
 }
 
