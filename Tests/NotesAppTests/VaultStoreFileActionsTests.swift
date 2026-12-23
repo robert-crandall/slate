@@ -79,10 +79,12 @@ final class VaultStoreFileActionsTests: XCTestCase {
         let config = WKWebViewConfiguration()
         let coordinator = WebEditorView.Coordinator(store: store, controller: bridge)
         config.userContentController.add(coordinator, name: "notesBridge")
+        config.userContentController.addScriptMessageHandler(coordinator, contentWorld: .page, name: "saveImages")
         let bundle = try XCTUnwrap(Bundle.module.url(forResource: "EditorBundle", withExtension: nil))
         config.setURLSchemeHandler(EditorBundleSchemeHandler(bundleDir: bundle), forURLScheme: "notes-editor")
         config.setURLSchemeHandler(VaultAssetSchemeHandler(store: store), forURLScheme: "notes-vault")
-        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 700, height: 500), configuration: config)
+        let web = ImageDropWebView(frame: CGRect(x: 0, y: 0, width: 700, height: 500), configuration: config)
+        web.coordinator = coordinator
         bridge.attach(webView: web)
         bridge.setWikiLinks(store.wikiLinks)
         bridge.loadDocument(markdown: store.editorText, path: try XCTUnwrap(store.selectedNoteID),
@@ -513,6 +515,349 @@ final class VaultStoreFileActionsTests: XCTestCase {
         let saved = try NoteFile.read(note)
         XCTAssertTrue(saved.contains("```\n## **literal**\n- [[Plan]]\n```"), saved)
         XCTAssertTrue(saved.contains(#"| - \[x] task | 1. keep |"#), saved)
+    }
+
+    private static let imageScript = """
+        \(pasteScript)
+        const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), c => c.charCodeAt(0));
+        const transfer = (...names) => {
+          const data = new DataTransfer();
+          for (const name of names) data.items.add(new File([bytes], name, {type: 'image/png'}));
+          return data;
+        };
+        const pasteImage = (text = '', html = '<img src="about:blank">') => {
+          const data = transfer('image.png');
+          if (text) data.setData('text/plain', text);
+          if (html) data.setData('text/html', html);
+          editor.dispatchEvent(new ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true}));
+        };
+        const rendered = async count => {
+          const ready = () => editor.querySelectorAll('img.vault-image').length === count;
+          if (!ready()) await new Promise(resolve => {
+            const finish = () => { observer.disconnect(); clearTimeout(timeout); resolve(); };
+            const observer = new MutationObserver(() => { if (ready()) finish(); });
+            const timeout = setTimeout(finish, 2000);
+            observer.observe(editor, {childList: true, subtree: true});
+          });
+          const images = [...editor.querySelectorAll('img.vault-image')];
+          if (images.length !== count || images.some(img => !img.src.startsWith('notes-vault:'))) return false;
+          await Promise.all(images.map(img => img.decode()));
+          return images.every(img => img.naturalWidth === 1);
+        };
+        """
+
+    private func flush(_ bridge: EditorBridgeController) async {
+        let flushed = await withCheckedContinuation { continuation in
+            bridge.flushSave { continuation.resume(returning: $0) }
+        }
+        XCTAssertTrue(flushed)
+    }
+
+    func testScreenshotReplacesSelectionAndUndoKeepsPNG() async throws {
+        let note = try writeNote("Work #1 %20/Draft.md", content: "*  untouched\n\nreplace\n")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        let rendered = try await web.callAsyncJavaScript("""
+            \(Self.imageScript)
+            const target = editor.querySelector(':scope > p:last-child').firstChild;
+            const changed = new Promise(resolve => document.addEventListener('selectionchange', resolve, {once: true}));
+            getSelection().setBaseAndExtent(target, 0, target, target.length);
+            await changed;
+            pasteImage('', '');
+            return await rendered(1);
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(rendered as? Bool, true, store.errorBanner?.details ?? "")
+        await flush(store.editorController)
+        let files = try FileManager.default.contentsOfDirectory(atPath: note.deletingLastPathComponent().path)
+        let png = try XCTUnwrap(files.first { $0.hasSuffix(".png") })
+        XCTAssertNotNil(png.range(of: #"[0-9]{8,}"#, options: .regularExpression))
+        XCTAssertEqual(try NoteFile.read(note), "*  untouched\n\n![](\(png.replacingOccurrences(of: " ", with: "%20")))\n")
+        _ = try await web.evaluateJavaScript("""
+            document.querySelector('.ProseMirror').dispatchEvent(new KeyboardEvent('keydown',
+              {key: 'z', metaKey: true, bubbles: true, cancelable: true}))
+            """)
+        await flush(store.editorController)
+        XCTAssertEqual(try NoteFile.read(note), "*  untouched\n\nreplace\n")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: note.deletingLastPathComponent().appendingPathComponent(png).path))
+    }
+
+    func testClipboardTextWinsButImageOnlyHTMLUsesLocalBytes() async throws {
+        let note = try writeNote("Draft.md", content: "")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        let result = try await web.callAsyncJavaScript("""
+            \(Self.imageScript)
+            pasteImage('## Heading');
+            const heading = editor.querySelector('h2')?.textContent;
+            editor.dispatchEvent(new KeyboardEvent('keydown', {key:'z', metaKey:true, bubbles:true}));
+            pasteImage('text');
+            editor.dispatchEvent(new KeyboardEvent('keydown', {key:'v', metaKey:true, shiftKey:true, bubbles:true}));
+            pasteImage('plain', '<b>formatted</b><img src="about:blank">');
+            editor.dispatchEvent(new KeyboardEvent('keydown', {key:'v', metaKey:true, bubbles:true}));
+            pasteImage('bold', '<strong>bold</strong><img src="about:blank">');
+            pasteImage('', '<title>Page</title><p><img src="about:blank"></p>');
+            return [heading, editor.textContent, editor.querySelector('strong')?.textContent, String(await rendered(1))];
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(result as? [String], ["Heading", "textplainbold", "bold", "true"])
+        await flush(store.editorController)
+        let saved = try NoteFile.read(note)
+        XCTAssertTrue(saved.contains("![](Pasted%20image%20"), saved)
+        XCTAssertFalse(saved.contains("about:blank"))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: vaultRoot.path).filter { $0.hasSuffix(".png") }.count, 1)
+    }
+
+    func testRepeatedFlushLocksWaitForScreenshotInIndexedArchive() async throws {
+        let note = try writeNote("_Archive/Draft.md", content: "")
+        let store = makeStore()
+        store.selectNote(try XCTUnwrap(store.allNotes.first { $0.id == "_Archive/Draft.md" }))
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        _ = try await web.callAsyncJavaScript("""
+            \(Self.imageScript)
+            pasteImage();
+            """, arguments: [:], in: nil, contentWorld: .page)
+        store.editorController.setReadOnly(true, finishingEdits: true)
+        store.editorController.setReadOnly(true, finishingEdits: true)
+        let coordinator = try XCTUnwrap((web as? ImageDropWebView)?.coordinator)
+        XCTAssertFalse(coordinator.dropImages([vaultRoot.appendingPathComponent("new.png")], at: .zero))
+        await flush(store.editorController)
+        XCTAssertTrue(try NoteFile.read(note).hasPrefix("![](Pasted%20image%20"), store.errorBanner?.details ?? "")
+    }
+
+    func testClipboardImagePreviewDoesNotReplaceLiteralCode() async throws {
+        let note = try writeNote("Draft.md", content: "```\ncode\n```\n")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        _ = try await web.callAsyncJavaScript("""
+            \(Self.imageScript)
+            await replace('pre code', 'start:');
+            pasteImage('A\\tB\\nC', '<b>A B C</b><img src="about:blank">');
+            """, arguments: [:], in: nil, contentWorld: .page)
+        await flush(store.editorController)
+        XCTAssertEqual(try NoteFile.read(note), "```\nstart:A\tB\nC\n```\n")
+    }
+
+    func testRelativeImagesResolveAgainWhenSwitchingFolders() async throws {
+        let source = "![](100%.svg)\n"
+        for (folder, width) in [("First folder", 2), ("Other folder", 3)] {
+            try writeNote("\(folder)/Draft.md", content: source)
+            try writeNote("\(folder)/100%.svg", content: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"\(width)\" height=\"1\"/>")
+        }
+        let store = makeStore(flushEditor: { $0(true) })
+        store.openWikiLink("First folder/Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        for (folder, width) in [("First folder", 2), ("Other folder", 3)] {
+            store.openWikiLink("\(folder)/Draft")
+            store.editorController.loadDocument(markdown: source, path: try XCTUnwrap(store.selectedNoteID),
+                                                readOnly: false, generation: store.editorLoadGeneration)
+            let actual = try await web.callAsyncJavaScript("""
+                const img = document.querySelector('img.vault-image');
+                await img.decode();
+                return img.naturalWidth;
+                """, arguments: [:], in: nil, contentWorld: .page)
+            XCTAssertEqual(actual as? Int, width)
+        }
+    }
+
+    func testDropAtPointerSavesOrderedImagesAsOneEdit() async throws {
+        let note = try writeNote("Work/Draft.md", content: "first\n\nlast\n")
+        let settings = try writeNote(".obsidian/app.json", content: #"{"attachmentFolderPath":"Media & photos"}"#)
+        let original = try writeNote("Media & photos/a #(?).png", content: "do not overwrite")
+        let store = makeStore()
+        store.openWikiLink("Work/Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        let result = try await web.callAsyncJavaScript("""
+            \(Self.imageScript)
+            const p = editor.querySelector('p:last-child').getBoundingClientRect();
+            editor.dispatchEvent(new DragEvent('drop', {dataTransfer: transfer('a #(?).png', 'B%20+.PNG'),
+              bubbles: true, cancelable: true, clientX: p.left + 1, clientY: p.top + p.height / 2}));
+            return await rendered(2);
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(result as? Bool, true, store.errorBanner?.details ?? "")
+        await flush(store.editorController)
+        XCTAssertEqual(try NoteFile.read(note), "first\n\n![](../Media%20%26%20photos/a%20%23%28%3F%29%202.png)![](../Media%20%26%20photos/B%2520%2B.PNG)last\n")
+        XCTAssertEqual(try NoteFile.read(original), "do not overwrite")
+        XCTAssertEqual(try NoteFile.read(settings), #"{"attachmentFolderPath":"Media & photos"}"#)
+        _ = try await web.evaluateJavaScript("""
+            document.querySelector('.ProseMirror').dispatchEvent(new KeyboardEvent('keydown',
+              {key: 'z', metaKey: true, bubbles: true, cancelable: true}))
+            """)
+        await flush(store.editorController)
+        XCTAssertEqual(try NoteFile.read(note), "first\n\nlast\n")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: original.deletingLastPathComponent().path).count, 3)
+    }
+
+    func testDropBelowRuleInEditorMarginPreservesRule() async throws {
+        let note = try writeNote("Draft.md", content: "---\n")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        let image = try writeNote("photo.png")
+        let coordinator = try XCTUnwrap((web as? ImageDropWebView)?.coordinator)
+        XCTAssertTrue(coordinator.dropImages([image], at: CGPoint(x: 350, y: 495)))
+        for _ in 0..<100 {
+            if try await web.evaluateJavaScript("!!document.querySelector('img.vault-image')") as? Bool == true { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        await flush(store.editorController)
+        XCTAssertEqual(try NoteFile.read(note), "---\n\n![](photo.png)\n")
+    }
+
+    func testNativeDropLinksOnlyTheActualVaultSource() async throws {
+        let note = try writeNote("Work/Draft.md", content: "target\n")
+        let inside = try writeNote("Media/example.png")
+        let outside = try writeNote("example.png", in: tempRoot)
+        let png = try XCTUnwrap(Data(base64Encoded:
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+        try png.write(to: inside)
+        try png.write(to: outside)
+        let store = makeStore()
+        store.openWikiLink("Work/Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        let coordinates = try await web.evaluateJavaScript("""
+            (() => { const p = document.querySelector('.ProseMirror p').getBoundingClientRect();
+              return [p.left + 1, p.top + p.height / 2]; })()
+            """)
+        let point = try XCTUnwrap(coordinates as? [Double])
+        let coordinator = try XCTUnwrap((web as? ImageDropWebView)?.coordinator)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        XCTAssertTrue(board.writeObjects([inside as NSURL, outside as NSURL]))
+        let urls = try XCTUnwrap(ImageDropWebView.images(from: board))
+        XCTAssertTrue(coordinator.dropImages(urls, at: CGPoint(x: point[0], y: point[1])))
+        let result = try await web.callAsyncJavaScript("""
+            \(Self.imageScript)
+            return await rendered(2);
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(result as? Bool, true, store.errorBanner?.details ?? "")
+        await flush(store.editorController)
+        XCTAssertEqual(try NoteFile.read(note), "![](../Media/example.png)![](example.png)target\n")
+        XCTAssertEqual(try Data(contentsOf: vaultRoot.appendingPathComponent("Work/example.png")), png)
+    }
+
+    func testImageAttachmentFolderRulesAndExclusiveWrites() async throws {
+        try writeNote("Work/Draft.md")
+        for (setting, expected) in [("/", "../"), ("./", ""), ("./sub", "sub/"), ("assets/photos", "../assets/photos/")] {
+            try writeNote(".obsidian/app.json", content: #"{"attachmentFolderPath":"\#(setting)"}"#)
+            let image = ImageAttachment.upload(name: "photo.gif", base64: "R0lGODlh")
+            let links = try await ImageAttachment.save([image, image], for: "Work/Draft.md", in: vaultRoot)
+            XCTAssertEqual(links, [expected + "photo.gif", expected + "photo%202.gif"])
+            let directory = vaultRoot.appendingPathComponent("Work").appendingPathComponent(expected)
+            XCTAssertEqual(try Data(contentsOf: directory.appendingPathComponent("photo 2.gif")), Data("GIF89a".utf8))
+        }
+    }
+
+    func testImageAttachmentRejectsTraversalAndSkipsDanglingSymlink() async throws {
+        try writeNote("Draft.md")
+        let image = ImageAttachment.upload(name: "test.webp", base64: "YWJj")
+        try writeNote(".obsidian/app.json", content: #"{"attachmentFolderPath":"../trash"}"#)
+        do {
+            _ = try await ImageAttachment.save([image], for: "Draft.md", in: vaultRoot)
+            XCTFail("Should reject parent traversal")
+        } catch FolderMoveError.invalidPath { }
+        try writeNote(".obsidian/app.json", content: "not JSON")
+        do {
+            _ = try await ImageAttachment.save([image], for: "Draft.md", in: vaultRoot)
+            XCTFail("Should not guess a destination when settings cannot be read")
+        } catch is DecodingError { }
+        try writeNote(".obsidian/app.json", content: "{}")
+        let link = vaultRoot.appendingPathComponent("test.webp")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: trashRoot.appendingPathComponent("file"))
+        let links = try await ImageAttachment.save([image], for: "Draft.md", in: vaultRoot)
+        XCTAssertEqual(links, ["test%202.webp"])
+        XCTAssertTrue(FolderMover.isSymbolicLink(at: link))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: trashRoot.path), [])
+    }
+
+    func testUnsafeImageDestinationShowsErrorWithoutChangingNote() async throws {
+        let note = try writeNote("Draft.md", content: "original\n")
+        try FileManager.default.createSymbolicLink(at: vaultRoot.appendingPathComponent("escape"), withDestinationURL: trashRoot)
+        try writeNote(".obsidian/app.json", content: #"{"attachmentFolderPath":"escape/sub"}"#)
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        _ = try await web.callAsyncJavaScript("""
+            \(Self.imageScript)
+            pasteImage();
+            """, arguments: [:], in: nil, contentWorld: .page)
+        for _ in 0..<100 where store.errorBanner == nil { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertNotNil(store.errorBanner)
+        await flush(store.editorController)
+        XCTAssertEqual(try NoteFile.read(note), "original\n")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: trashRoot.path), [])
+    }
+
+    func testImageReplyDoesNotReplaceNewTypingOrFollowANoteSwitch() async throws {
+        final class SavedImages: NSObject, WKScriptMessageHandlerWithReply {
+            var requests = 0
+            func userContentController(
+                _ userContentController: WKUserContentController, didReceive message: WKScriptMessage,
+                replyHandler: @escaping @MainActor (Any?, String?) -> Void
+            ) {
+                requests += 1
+                replyHandler(["saved.png"], nil)
+            }
+        }
+        let note = try writeNote("Draft.md", content: "")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        let replies = SavedImages()
+        let handlers = web.configuration.userContentController
+        handlers.removeScriptMessageHandler(forName: "saveImages", contentWorld: .page)
+        handlers.addScriptMessageHandler(replies, contentWorld: .page, name: "saveImages")
+        let result = try await web.callAsyncJavaScript("""
+            \(Self.pasteScript)
+            const p = editor.querySelector('p').getBoundingClientRect();
+            const drop = () => window.notesBridge.dropImages({
+              path: 'Draft.md', generation, token: 'synthetic', left: p.left + 1, top: p.top + p.height / 2
+            });
+            const first = drop();
+            paste('typed');
+            await first;
+            window.notesBridge.flushSave('typing');
+            const second = drop();
+            window.notesBridge.loadDocument({markdown: 'another', path: 'Other.md', generation: 1234, readOnly: false});
+            await second;
+            return editor.innerHTML;
+            """, arguments: ["generation": store.editorLoadGeneration], in: nil, contentWorld: .page)
+        XCTAssertEqual(replies.requests, 2)
+        XCTAssertEqual(result as? String, "<p>another</p>")
+        await flush(store.editorController)
+        XCTAssertEqual(try NoteFile.read(note), "typed\n")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: vaultRoot.path), ["Draft.md"])
+    }
+
+    func testImageBridgeRejectsStaleAndReadOnlyWrites() async throws {
+        try writeNote("Draft.md")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        let send = """
+            return await window.webkit.messageHandlers.saveImages.postMessage({
+              path, generation, files: [{name: 'x.png', base64: 'YWJj'}]
+            });
+            """
+        let generation = store.editorLoadGeneration
+        for (path, version) in [("Other.md", generation), ("Draft.md", generation - 1), ("Draft.md", generation)] {
+            if path == "Draft.md" && version == generation { store.editorController.setReadOnly(true) }
+            _ = try await web.callAsyncJavaScript(send, arguments: ["path": path, "generation": version],
+                                                   in: nil, contentWorld: .page)
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: vaultRoot.path), ["Draft.md"])
     }
 
     func testImageEmbedsInBundledEditor() async throws {

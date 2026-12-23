@@ -844,7 +844,7 @@ final class VaultStore {
         if editorSurfaceMode == .wysiwyg {
             let token = UUID()
             activeEditorToggleToken = token
-            editorController.setReadOnly(true)
+            editorController.setReadOnly(true, finishingEdits: true)
             let timeoutTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(2))
                 guard !Task.isCancelled, let self, self.activeEditorToggleToken == token else { return }
@@ -2174,7 +2174,7 @@ final class VaultStore {
         }
 
         if lockRealEditor {
-            editorController.setReadOnly(true)
+            editorController.setReadOnly(true, finishingEdits: true)
         }
 
         let startSelectedID = selectedNoteID

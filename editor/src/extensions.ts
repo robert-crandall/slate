@@ -23,6 +23,7 @@ import { serializeInline } from "../vendor/lydie-markdown/src/serialize";
 export interface EditorCallbacks {
   onCopyText: (text: string) => void;
   resolveImageSrc: (src: string) => string;
+  mountedEmbeds?: Set<() => void>;
 }
 
 const ChecklistTaskItem = TaskItem.extend({
@@ -390,10 +391,15 @@ function createVaultImageExtension(callbacks: EditorCallbacks) {
       return ({ node }) => {
         const img = document.createElement("img");
         img.className = "vault-image";
-        img.src = callbacks.resolveImageSrc(String(node.attrs.src || ""));
+        const refresh = () => {
+          const src = callbacks.resolveImageSrc(String(node.attrs.src || ""));
+          if (src !== img.getAttribute("src")) img.src = src;
+        };
+        callbacks.mountedEmbeds?.add(refresh);
+        refresh();
         if (node.attrs.alt) img.alt = String(node.attrs.alt);
         if (node.attrs.title) img.title = String(node.attrs.title);
-        return { dom: img };
+        return { dom: img, destroy: () => { callbacks.mountedEmbeds?.delete(refresh); } };
       };
     },
   });

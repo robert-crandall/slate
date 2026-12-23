@@ -28,6 +28,10 @@ Use `[[Roadmap#Next Steps|Plan]]` or `[Plan](Roadmap.md#next-steps)` to jump to 
 
 ## Image embeds
 
+Paste a screenshot into the rich editor to save a timestamped PNG. If the clipboard also contains text, Slate pastes the text instead. Drop PNG, JPEG, GIF, WebP, or SVG files to insert them at the pointer in order. Slate links files already in the vault and copies other files, adding a number if a name is taken. Undo removes the links together and keeps the files.
+
+Slate writes standard Markdown such as `![](../Media/My%20photo.png)`. New images go beside the note unless `.obsidian/app.json` sets `attachmentFolderPath`: `/` means the vault root, `./` the note's folder, `./images` a subfolder beside the note, and `images` a folder at the vault root. Slate never edits this setting. If saving fails, Slate shows an error and leaves the note unchanged.
+
 Slate previews existing `![[photo.png]]` embeds on their own line or inside a paragraph. Use `![[photo.png|300]]` for a width in pixels or `![[photo.png|300x200]]` for width and height. Editing nearby text keeps the original embed syntax.
 
 Slate looks in the note's folder, then at the vault root. A filename without a folder also works if it matches just one image elsewhere in the vault. Previews only load local PNG, JPEG, GIF, WebP, and SVG files. Missing, ambiguous, broken, or unsupported embeds stay as text chips.

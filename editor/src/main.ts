@@ -10,6 +10,7 @@ import { SlashMenuController } from "./slash-menu";
 import type { WikiSuggestion } from "./wiki-link";
 import { FindBarController } from "./find-bar";
 import { closeLinkEditor, openLinkEditor } from "./link-editor";
+import { imageFiles, insertImages, type DropPoint } from "./image-insertion";
 
 declare global {
   interface Window {
@@ -17,6 +18,9 @@ declare global {
       messageHandlers?: {
         notesBridge?: {
           postMessage: (msg: unknown) => void;
+        };
+        saveImages?: {
+          postMessage: (msg: unknown) => Promise<string[] | null>;
         };
       };
     };
@@ -31,10 +35,11 @@ interface HeadingPayload {
 }
 
 interface NotesBridgeAPI {
+  dropImages: (drop: DropPoint & { token: string; path: string; generation: number }) => Promise<void>;
   loadDocument: (payload: { markdown: string; path: string; readOnly: boolean; generation: number }) => void;
   setTheme: (payload: { theme: string; mode: string }) => void;
   setZoom: (zoom: number) => void;
-  setReadOnly: (readOnly: boolean) => void;
+  setReadOnly: (readOnly: boolean, finishingEdits?: boolean) => void;
   setWikiLinks: (payload: { notes: WikiSuggestion[] }) => void;
   refreshImageEmbeds: () => void;
   scrollToHeading: (target: number | { heading: string; preferSlug: boolean; path: string; generation: number }) => void;
@@ -57,8 +62,10 @@ function countStats(markdown: string): { wordCount: number; lineCount: number } 
 function resolveVaultImageSrc(src: string, currentPath: string): string {
   if (!src) return src;
   if (/^(https?:|data:|notes-vault:)/i.test(src)) return src;
-  const dir = currentPath.includes("/") ? currentPath.slice(0, currentPath.lastIndexOf("/") + 1) : "";
-  const combined = src.startsWith("/") ? src.slice(1) : dir + src;
+  const dir = currentPath.split("/").slice(0, -1).map(part => encodeURIComponent(part) + "/").join("");
+  // A literal percent in an existing link must not prevent decoding the note folder.
+  const target = src.replace(/%(?![0-9a-f]{2})/gi, "%25");
+  const combined = target.startsWith("/") ? target.slice(1) : dir + target;
   return `notes-vault:///${encodeURI(combined)}`;
 }
 
@@ -67,6 +74,25 @@ let currentGeneration = -1;
 let lastParse: ParseResult | null = null;
 let isLoading = false;
 let saveTimer: number | null = null;
+let imageSession = 0;
+const pendingImages = new Set<Promise<void>>();
+const mountedEmbeds = new Set<() => void>();
+
+function saveImages(input: File[] | string, point?: DropPoint) {
+  const session = imageSession;
+  const source = { path: currentPath, generation: currentGeneration };
+  const pending = insertImages(editor.view, input, point, async payload => {
+    if (imageSession !== session) return null;
+    const handler = window.webkit?.messageHandlers?.saveImages;
+    if (!handler) throw new Error("Image storage is unavailable.");
+    const paths = await handler.postMessage({ ...source, ...payload });
+    return imageSession === session ? paths : null;
+  }).catch(error => {
+    if (imageSession === session) postToSwift({ type: "imageError", ...source, details: String(error) });
+  });
+  pendingImages.add(pending);
+  return pending.finally(() => pendingImages.delete(pending));
+}
 
 const surface = document.getElementById("editor-surface")!;
 
@@ -97,12 +123,48 @@ const editor = new Editor({
       postToSwift({ type: "copyText", text });
     },
     resolveImageSrc: (src) => resolveVaultImageSrc(src, currentPath),
+    mountedEmbeds,
   }),
   editorProps: {
     handleClick(_view, _pos, event) {
       return handleLink(event);
     },
     handleDOMEvents: {
+      paste(view, event) {
+        const data = event.clipboardData;
+        if (!data || !view.editable) return false;
+        const files = imageFiles(data);
+        if (!files.length) return false;
+        const html = document.createElement("template");
+        html.innerHTML = data.getData("text/html");
+        if (html.content.querySelector("[data-pm-slice]")) return false;
+        html.content.querySelectorAll("style,script,title,noscript").forEach(node => node.remove());
+        const text = data.getData("text/plain");
+        const richText = html.content.textContent?.trim();
+        if (text || richText) {
+          event.preventDefault();
+          // Keep ProseMirror's plain-paste and code handling; remove only the image preview.
+          html.content.querySelectorAll("img").forEach(node => node.remove());
+          const clipboardData = new DataTransfer();
+          clipboardData.setData("text/plain", text);
+          if (richText) clipboardData.setData("text/html", html.innerHTML);
+          const metadata = data.getData("vscode-editor-data");
+          if (metadata) clipboardData.setData("vscode-editor-data", metadata);
+          view.dispatchEvent(new ClipboardEvent("paste", { clipboardData, cancelable: true }));
+          return true;
+        }
+        event.preventDefault();
+        void saveImages(files);
+        return true;
+      },
+      drop(view, event) {
+        if (!view.editable || view.dragging || !event.dataTransfer) return false;
+        const files = imageFiles(event.dataTransfer);
+        if (!files.length) return false;
+        event.preventDefault();
+        void saveImages(files, { left: event.clientX, top: event.clientY });
+        return true;
+      },
       click(_view, event) {
         return handleLink(event);
       },
@@ -148,7 +210,6 @@ function emitSave() {
 }
 
 let imageRevision = 0;
-const mountedEmbeds = new Set<() => void>();
 const embed = imageEmbedView(target =>
   `notes-vault://embed/?generation=${currentGeneration}&revision=${imageRevision}&note=${encodeURIComponent(currentPath)}&target=${encodeURIComponent(target)}`,
   mountedEmbeds,
@@ -194,11 +255,16 @@ function linkedHeadingIndex(heading: string, preferSlug: boolean) {
 }
 
 window.notesBridge = {
+  async dropImages(drop) {
+    if (drop.path !== currentPath || drop.generation !== currentGeneration) return;
+    await saveImages(drop.token, drop);
+  },
   refreshImageEmbeds() {
     imageRevision++;
     refreshImageEmbeds();
   },
   loadDocument({ markdown, path, readOnly, generation }) {
+    imageSession++;
     closeLinkEditor();
     // A conflict copy changes the save destination, not the document or its undo stack.
     if (currentGeneration === generation) {
@@ -245,7 +311,8 @@ window.notesBridge = {
     document.documentElement.style.setProperty("--zoom", String(zoom));
   },
 
-  setReadOnly(readOnly) {
+  setReadOnly(readOnly, finishingEdits) {
+    if (readOnly && !finishingEdits) imageSession++;
     editor.setEditable(!readOnly, false);
     if (readOnly) {
       slashMenu.reset();
@@ -312,11 +379,16 @@ window.notesBridge = {
   },
 
   flushSave(id) {
-    if (saveTimer !== null) {
-      window.clearTimeout(saveTimer);
-      emitSave();
-    }
-    postToSwift({ type: "flushed", id });
+    const finish = () => {
+      if (saveTimer !== null) {
+        window.clearTimeout(saveTimer);
+        emitSave();
+      }
+      postToSwift({ type: "flushed", id });
+    };
+    // Quit can arrive before FileReader or the native save has produced a transaction.
+    if (pendingImages.size) void Promise.all(pendingImages).then(finish);
+    else finish();
   },
 };
 
