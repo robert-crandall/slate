@@ -1,4 +1,4 @@
-import { Extension, InputRule, Node, mergeAttributes } from "@tiptap/core";
+import { Extension, InputRule, Node, findParentNodeClosestToPos, mergeAttributes } from "@tiptap/core";
 import { NodeRange } from "@tiptap/pm/model";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
@@ -34,6 +34,9 @@ const ChecklistTaskItem = TaskItem.extend({
             $start.node(-1).type !== schema.nodes.listItem ||
             $start.node(-2).type !== schema.nodes.bulletList
           ) return null;
+
+          // Markdown table cells flatten blocks to text, which drops a task's checked state.
+          if (findParentNodeClosestToPos($start, (node) => node.type === schema.nodes.table)) return null;
 
           // "- " already created a bullet. Lift all its blocks, splitting off sibling bullets.
           const blocks = new NodeRange($start, tr.doc.resolve($start.end(-1)), $start.depth - 1);

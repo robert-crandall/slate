@@ -81,3 +81,15 @@ test("a checkbox marker does not convert a numbered item", () => {
   expect(editor.isActive("orderedList")).toBe(true);
   expect(editor.state.doc.textContent).toBe("[x] example");
 });
+
+test("table headers and cells keep checkbox markers as text on save", () => {
+  const { editor, original } = createEditor("| Header |\n| --- |\n| Row |\n");
+  for (const label of ["Header", "Row"]) {
+    editor.state.doc.descendants((node, pos) => {
+      if (node.text === label) editor.commands.setTextSelection(pos);
+    });
+    type(editor, "- [x] ");
+  }
+  const result = save({ original, doc: editor.getJSON() });
+  expect(parse(result.source).doc.textContent).toBe("[x] Header[x] Row");
+});
