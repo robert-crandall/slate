@@ -25,6 +25,16 @@
       </div>
       <div role="status"></div>
     </div>
+    <template id="code-language-picker">
+      <dialog class="code-language-picker" aria-label="Code language" data-code-controls>
+        <input type="search" placeholder="Search languages" aria-label="Search languages"
+          role="combobox" aria-expanded="true" aria-controls="code-languages" aria-autocomplete="list"
+          autocomplete="off" spellcheck="false" />
+        <div id="code-languages" role="listbox" aria-label="Languages"></div>
+        <small role="status" hidden>No matching languages</small>
+        <footer><button type="button">Cancel</button></footer>
+      </dialog>
+    </template>
     <template id="link-editor">
       <dialog class="link-editor" aria-label="Link">
         <form autocomplete="off">

@@ -503,6 +503,27 @@ body {
   color: var(--ink-subtle);
 }
 
+/* Syntax changes only the foreground so Find and selection keep their backgrounds. */
+:root {
+  --syntax-keyword: #a02749;
+  --syntax-string: #11643e;
+  --syntax-value: #135ba3;
+  --syntax-function: #713ab0;
+}
+
+:root[data-mode="dark"] {
+  --syntax-keyword: #ff93a9;
+  --syntax-string: #8ad6a4;
+  --syntax-value: #84c3ff;
+  --syntax-function: #cfadff;
+}
+
+.syntax-comment, .syntax-operator { color: var(--ink-muted); }
+.syntax-keyword { color: var(--syntax-keyword); }
+.syntax-string { color: var(--syntax-string); }
+.syntax-value { color: var(--syntax-value); }
+.syntax-function { color: var(--syntax-function); }
+
 /* Code Block Header + Copy Button */
 .ProseMirror .code-block-wrap {
   margin: 1em 0;
@@ -522,13 +543,7 @@ body {
   user-select: none;
 }
 
-.ProseMirror .code-block-lang {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
-  color: var(--ink-subtle);
-  text-transform: lowercase;
-}
-
+.ProseMirror .code-block-lang,
 .ProseMirror .code-block-copy {
   font-family: inherit;
   font-size: 11.5px;
@@ -541,6 +556,18 @@ body {
   cursor: pointer;
 }
 
+.ProseMirror .code-block-lang {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  max-width: 75%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ProseMirror .code-block-lang:enabled::after { content: " ▾"; }
+.ProseMirror .code-block-lang:disabled { cursor: default; border-color: transparent; }
+
+.ProseMirror .code-block-lang:enabled:hover,
 .ProseMirror .code-block-copy:hover {
   color: var(--ink);
   border-color: var(--border-strong);
@@ -558,7 +585,7 @@ body {
   background: transparent;
 }
 
-.link-editor {
+.code-language-picker, .link-editor {
   width: min(340px, 94vw);
   padding: 16px;
   color: var(--ink);
@@ -567,6 +594,35 @@ body {
   border-radius: var(--radius-card);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
   font-size: 13px;
+}
+
+.code-language-picker input {
+  width: 100%;
+  font: inherit;
+  color: inherit;
+  background: var(--canvas);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  padding: 6px 8px;
+  outline-color: var(--accent);
+}
+
+#code-languages {
+  margin-top: 8px;
+  max-height: min(45vh, 280px);
+  overflow-y: auto;
+}
+
+#code-languages [role="option"] {
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: var(--radius-control);
+}
+
+#code-languages [role="option"]:hover { background: var(--surface); }
+#code-languages [aria-selected="true"] {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-ring);
 }
 
 .link-editor label {
@@ -582,14 +638,14 @@ body {
 .link-editor small { color: var(--ink-muted); }
 .link-editor [role="alert"] { color: var(--callout-caution-border); }
 
-.link-editor footer {
+.code-language-picker footer, .link-editor footer {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
   margin-top: 14px;
 }
 
-.link-editor button {
+.code-language-picker button, .link-editor button {
   font: inherit;
   color: inherit;
   background: var(--surface);
@@ -600,7 +656,7 @@ body {
 }
 
 .link-editor button[name="remove"] { margin-right: auto; }
-.link-editor button:hover, .link-editor button[type="submit"] {
+.code-language-picker button:hover, .link-editor button:hover, .link-editor button[type="submit"] {
   background: var(--accent-soft);
   border-color: var(--accent);
 }
@@ -722,6 +778,8 @@ body:has(.find-bar:not([hidden]) #replace-row + [role="status"]:not(:empty)) #ap
   background: rgba(250, 204, 21, 0.30);
   border-radius: 2px;
 }
+
+:where(.code-block) .find-match { color: var(--ink); }
 
 .find-match-active {
   background: rgba(245, 158, 11, 0.65);

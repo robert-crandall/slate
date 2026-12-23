@@ -11,6 +11,7 @@ import { runTableCommand, tableTarget } from "./table-controls";
 import type { WikiSuggestion } from "./wiki-link";
 import { FindBarController } from "./find-bar";
 import { closeLinkEditor, openLinkEditor } from "./link-editor";
+import { closeLanguagePicker } from "./code-language";
 import { imageFiles, insertImages, type DropPoint } from "./image-insertion";
 
 declare global {
@@ -303,6 +304,7 @@ window.notesBridge = {
   loadDocument({ markdown, path, readOnly, generation }) {
     imageSession++;
     closeLinkEditor();
+    closeLanguagePicker();
     // A conflict copy changes the save destination, not the document or its undo stack.
     if (currentGeneration === generation) {
       currentPath = path;

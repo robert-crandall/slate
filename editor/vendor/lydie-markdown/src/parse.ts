@@ -272,8 +272,9 @@ function convertBlock(ctx: Ctx, node: M.RootContent, keepParagraph = false): Out
     case "thematicBreak":
       return [[schema.nodes.horizontalRule.create(), { from, to }]];
     case "code": {
-      const fence = /^(`{3,}|~{3,})/.exec(ctx.source.slice(from, to));
-      const language = node.lang ? (node.meta ? `${node.lang} ${node.meta}` : node.lang) : null;
+      // mdast decodes escapes and discards whitespace between the language and metadata.
+      const fence = /^(`{3,}|~{3,})([^\r\n]*)/.exec(ctx.source.slice(from, to));
+      const language = fence?.[2] || null;
       const text = normalizeEol(node.value);
       return [
         [
