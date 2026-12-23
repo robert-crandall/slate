@@ -33,6 +33,26 @@ describe("vendored @lydie/markdown round-trip guarantees", () => {
     expect(result.source).toContain("> [!NOTE]\n> Markdown alert stays intact.");
   });
 
+  test("editing a list item that starts with an embed keeps the list intact", () => {
+    const source = "1. ![[step1.png|300]]\n\n   Click Save\n";
+    const original = parse(source);
+    const doc = original.doc.toJSON();
+    doc.content[0].content[0].content[1].content[0].text += "!";
+    const result = save({ original, doc });
+    expect(result.verified).toBe(true);
+    expect(result.source).toBe(source.replace("Save", "Save!"));
+  });
+
+  test("moving a list with a sized embed into a header preserves both table columns", () => {
+    const original = parse("| Left | Right |\n| --- | --- |\n| ok | hi |\n");
+    const doc = original.doc.toJSON();
+    doc.content[0].content[0].content[0].content = parse("- First\n- Next ![[photo.png|300]]\n").doc.toJSON().content;
+    const result = save({ original, doc });
+    expect(result.verified).toBe(true);
+    expect(result.source).toContain("![[photo.png\\|300]]");
+    expect(result.parse.doc.firstChild?.firstChild?.childCount).toBe(2);
+  });
+
   test("extracts headings and wikilinks for the Inspector", () => {
     const md = "# Main\n\nSee [[Projects/Roadmap]] and [[Recipes/Chili|Chili]].\n\n## Details\n\nBody.\n";
     const info = extract(md);

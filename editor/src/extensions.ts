@@ -433,9 +433,10 @@ function createCodeBlockChromeExtension(callbacks: EditorCallbacks) {
             if (!end || end.b <= from) return null;
             const tr = state.tr;
             doc.nodesBetween(from, end.b, (node, pos, parent) => {
-              if (node.type === schema.nodes.rawInline && parent?.type.spec.code) {
+              if (node.type === schema.nodes.rawInline &&
+                  (parent?.type.spec.code || (node.attrs.source.startsWith("![[") && schema.marks.code.isInSet(node.marks)))) {
                 const start = tr.mapping.map(pos);
-                tr.insertText(node.attrs.source, start, start + node.nodeSize);
+                tr.replaceWith(start, start + node.nodeSize, schema.text(node.attrs.source, node.marks));
                 return;
               }
               if (node.type !== schema.nodes.wikiLink) return;

@@ -130,6 +130,12 @@ function normalizeTextblock(node: Node, parent: Node | null): Node {
         text = text.replace(/\n/g, " ");
       pieces.push({ node: schema.text(text || " ", child.marks), marks: child.marks });
       if (!text) pieces.pop();
+    } else if (inTable && child.type === schema.nodes.rawInline && child.attrs.source.startsWith("![[")) {
+      // An embed moved in from outside the table can still have an unescaped size separator.
+      const source = (child.attrs.source as string).replace(/(\\*)\|/g, (pipe) =>
+        pipe.length % 2 === 0 ? pipe : "\\" + pipe,
+      );
+      pieces.push({ node: child.type.create({ source }, null, child.marks), marks: child.marks });
     } else if (child.type === schema.nodes.hardBreak && inTable) {
       pieces.push({
         node: schema.nodes.rawInline.create({ source: "<br>" }, null, child.marks),

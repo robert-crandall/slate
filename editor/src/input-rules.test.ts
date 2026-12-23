@@ -227,6 +227,15 @@ test("converting a paragraph to code keeps the inline image source", () => {
   expect(parse(result.source).doc.firstChild?.textContent).toBe(source);
 });
 
+test("inline code shows and saves an image embed as literal text", () => {
+  const source = "Before ![[a.png|300]] after";
+  const { editor, original } = createEditor(source);
+  editor.commands.selectAll();
+  editor.commands.toggleCode();
+  expect(editor.state.doc.textContent).toBe(source);
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe("`" + source + "`");
+});
+
 test("prepending a list marker in a table preserves inline image syntax", () => {
   const source = "| Header |\n| --- |\n| See ![[photo.png\\|300]] here |\n";
   const { editor, original } = createEditor(source);
