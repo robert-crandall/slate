@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { Editor } from "@tiptap/core";
 import { history } from "@tiptap/pm/history";
+import { Fragment, Slice } from "@tiptap/pm/model";
+import { CellSelection } from "@tiptap/pm/tables";
 import { parse, save } from "../vendor/lydie-markdown/src/index";
 import { buildExtensions } from "./extensions";
 import { loadNoteContent } from "./load-note";
@@ -24,6 +26,304 @@ function createEditor(source = "") {
   }
   return { editor, original };
 }
+
+function paste(editor: Editor, text: string, plain = false, clipboardSlice?: Slice) {
+  const event = {
+    clipboardData: { files: { length: 0 }, getData: (type: string) => type === "text/plain" ? text : "" },
+  } as ClipboardEvent;
+  const plugins = editor.extensionManager.plugins;
+  let slice = clipboardSlice ?? new Slice(Fragment.from(editor.schema.nodes.paragraph.create(null, editor.schema.text(text))), 1, 1);
+  for (const plugin of plugins) {
+    if (plugin.props.transformPasted) slice = plugin.props.transformPasted.call(plugin, slice, editor.view, plain);
+  }
+  return plugins.some(plugin =>
+    plugin.props.handlePaste?.call(plugin, editor.view, event, slice),
+  );
+}
+
+for (const source of [
+  "## Head", "- one\n- two", "1. Start", "- [x] Done", "| Name |\n| --- |\n| A |",
+  "See ![[image.png|300]] here", "## Guide\n\nSee ![example](image.png) here",
+]) {
+  test("pasting a complete block behaves like loading " + source, () => {
+    const { editor, original } = createEditor();
+    expect(paste(editor, source)).toBe(true);
+    expect(editor.getJSON()).toEqual(createEditor(source).editor.getJSON());
+    const result = save({ original, doc: editor.getJSON() });
+    expect(result.verified).toBe(true);
+    expect(result.source.trimEnd()).toBe(source);
+  });
+}
+
+test("typing after pasting a standalone embed keeps the image", () => {
+  const { editor, original } = createEditor();
+  expect(paste(editor, "![[image.png|300]]")).toBe(true);
+  expect(editor.state.doc.firstChild?.type.name).toBe("embed");
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe("![[image.png|300]]");
+  type(editor, "caption");
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.verified).toBe(true);
+  expect(result.source.trimEnd()).toBe("![[image.png|300]]\n\ncaption");
+});
+
+test.each([
+  ["## Heading", "![[old.png]]"], ["## Heading", "next"], ["- one\n- two", "next"],
+])("typing after replacing text with %s leaves %s alone", (source, next) => {
+  const { editor, original } = createEditor("replace\n\n" + next);
+  editor.commands.setTextSelection({ from: 1, to: 8 });
+  expect(paste(editor, source)).toBe(true);
+  type(editor, "!");
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.verified).toBe(true);
+  expect(result.source.trimEnd()).toBe(source + "!\n\n" + next);
+});
+
+test.each(["- [x] one", "- [x] one\n- [x] two"])("replacing a parent task preserves %s and leaves its child alone", source => {
+  const tail = "\n  - [ ] child\n- [ ] after";
+  const { editor, original } = createEditor("- [ ] parent" + tail);
+  editor.commands.setTextSelection({ from: 3, to: 9 });
+  expect(paste(editor, source)).toBe(true);
+  type(editor, "!");
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.verified).toBe(true);
+  expect(result.source.trimEnd()).toBe(source + "!" + tail);
+});
+
+test.each([
+  ["- before", "- one\n- two", "- before\n- one\n- two"],
+  ["1. before", "1. one\n2. two", "1. before\n2. one\n3. two"],
+  ["1. before", "![[pic.png|300]]", "1. before\n2. ![[pic.png|300]]"],
+  ["- [ ] before", "- [x] one\n- [ ] two", "- [ ] before\n- [x] one\n- [ ] two"],
+  ["- before", "## Heading", "- before\n\n## Heading"],
+])("pasting into an empty item after %s inserts %s without a blank bullet", (note, source, expected) => {
+  const { editor, original } = createEditor(note);
+  editor.commands.setTextSelection(editor.state.doc.content.size - 3);
+  expect(editor.commands.splitListItem(editor.isActive("taskItem") ? "taskItem" : "listItem")).toBe(true);
+  expect(paste(editor, source)).toBe(true);
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.verified).toBe(true);
+  expect(result.source.trimEnd()).toBe(expected);
+});
+
+test.each([
+  ["- one\n- two", "- before\n- one\n- two\n- after"],
+  ["## Heading", "- before\n\n## Heading\n\n- after"],
+])("pasting %s over the entire middle item keeps both siblings", (source, expected) => {
+  const { editor, original } = createEditor("- before\n- replace\n- after");
+  editor.state.doc.descendants((node, pos) => {
+    if (node.text === "replace") editor.commands.setTextSelection({ from: pos, to: pos + node.nodeSize });
+  });
+  expect(paste(editor, source)).toBe(true);
+  expect(editor.getJSON()).toEqual(createEditor(expected).editor.getJSON());
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe(expected);
+});
+
+test.each([
+  [false, "## Title", "- before\n\n## Title\n\n- parent\n  - child\n- after"],
+  [false, "- one\n- two", "- before\n- one\n- two\n- parent\n  - child\n- after"],
+  [false, "**one**\n\n**two**", "- before\n\n**one**\n\n**two**\n\n- parent\n  - child\n- after"],
+  [true, "- one\n- two", "- before\n- one\n- two\n  - child\n- after"],
+  [true, "## Title", "- before\n\n## Title\n\n- child\n\n* after"],
+])("block paste at a parent bullet (replace: %s) keeps children and siblings: %s", (replace, source, expected) => {
+  const { editor, original } = createEditor("- before\n- parent\n  - child\n- after");
+  editor.state.doc.descendants((node, pos) => {
+    if (node.text === "parent") editor.commands.setTextSelection({ from: pos, to: replace ? pos + node.nodeSize : pos });
+  });
+  expect(paste(editor, source)).toBe(true);
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.verified).toBe(true);
+  expect(editor.getJSON()).toEqual(createEditor(expected).editor.getJSON());
+  expect(result.source.trimEnd()).toBe(expected);
+});
+
+test.each([
+  " **bold** ", " **first**\n\n## Middle\n\n**last**  ",
+  "\n**bold**", "**bold**\n", "\n\n**bold**", "**bold**\n\n", "\n\n**bold**\n\n",
+])("paste keeps spacing where %s joins text", source => {
+  const { editor, original } = createEditor("leftright");
+  editor.commands.setTextSelection(5);
+  expect(paste(editor, source)).toBe(true);
+  const expected = source.replace(/^\n+|\n+$/g, "\n\n");
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe("left" + expected + "right");
+});
+
+test("a pasted heading does not swallow a link with an empty label", () => {
+  const { editor, original } = createEditor();
+  const source = "## Files\n\n[](Report.md)";
+  expect(paste(editor, source)).toBe(true);
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe(source);
+});
+
+test.each(["See `old` here", "See  here"])("paste respects selected or toggled inline code in %s", source => {
+  const { editor, original } = createEditor(source);
+  if (source.includes("old")) {
+    editor.commands.setTextSelection({ from: 5, to: 8 });
+  } else {
+    editor.commands.setTextSelection(5);
+    editor.commands.toggleCode();
+  }
+  expect(paste(editor, "**new**")).toBe(true);
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe("See `**new**` here");
+});
+
+test("explicit inline code on a blank line keeps Markdown literal", () => {
+  const { editor, original } = createEditor();
+  editor.commands.toggleCode();
+  expect(paste(editor, "# install dependencies")).toBe(true);
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe("`# install dependencies`");
+});
+
+test("a multiline paste after inline code keeps its blocks", () => {
+  const { editor, original } = createEditor("Run `npm test`");
+  editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+  expect(paste(editor, "Plan:\n\n- one\n- two")).toBe(true);
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.verified).toBe(true);
+  expect(result.source.trimEnd()).toBe("Run `npm test`Plan:\n\n- one\n- two");
+});
+
+test("Enter after inline code starts a normal paragraph for a pasted heading", () => {
+  const { editor, original } = createEditor("Run `npm test`");
+  editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+  editor.commands.splitBlock();
+  expect(paste(editor, "## Next")).toBe(true);
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe("Run `npm test`\n\n## Next");
+});
+
+test("pasted checklist with bold code stays editable and saves with one CRLF per line", () => {
+  const { editor, original } = createEditor("replace\r\n");
+  editor.commands.setTextSelection({ from: 1, to: 8 });
+  const source = "- [ ] **`x`**\r\n- [x] done";
+  expect(paste(editor, source)).toBe(true);
+  editor.state.doc.check();
+  expect(editor.getJSON()).toEqual(createEditor(source).editor.getJSON());
+  editor.commands.setTextSelection(3);
+  expect(editor.commands.updateAttributes("taskItem", { checked: true })).toBe(true);
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.verified).toBe(true);
+  expect(result.source).toBe("- [x] **`x`**\r\n- [x] done\r\n");
+});
+
+test("bold inline code does not discard other pasted blocks or their Markdown", () => {
+  const { editor, original } = createEditor();
+  const source = "## Heading\n\n**`code`**\n\n- after";
+  expect(paste(editor, source)).toBe(true);
+  editor.state.doc.check();
+  expect(editor.state.doc.firstChild?.type.name).toBe("heading");
+  expect(editor.state.doc.lastChild?.type.name).toBe("bulletList");
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe(source);
+});
+
+test.each([true, false])("URL paste over a selection respects literal mode: %s", plain => {
+  const { editor } = createEditor("label");
+  editor.commands.setTextSelection({ from: 1, to: 6 });
+  const url = "https://example.com";
+  expect(paste(editor, url, plain)).toBe(true);
+  expect(editor.state.doc.textContent).toBe(plain ? url : "label");
+  const link = editor.state.doc.firstChild?.firstChild?.marks.find(mark => mark.type.name === "link");
+  expect(link?.attrs.href).toBe(plain ? undefined : url);
+});
+
+test("cell text accepts literal Markdown and inline wiki links", () => {
+  const { editor, original } = createEditor("| Header | Next |\n| --- | --- |\n| Row | End |\n");
+  editor.state.doc.descendants((node, pos) => {
+    if (node.text === "Row") editor.commands.setTextSelection({ from: pos, to: pos + node.nodeSize });
+  });
+  expect(paste(editor, "**new**", true)).toBe(true);
+  expect(paste(editor, " [[Plan|next]]")).toBe(true);
+  expect(editor.state.selection.$from.nodeBefore?.type.name).toBe("wikiLink");
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.verified).toBe(true);
+  expect(result.source).toContain("| \\*\\*new\\*\\* [[Plan\\|next]] | End |");
+});
+
+test.each(["$a|b$", "![a|b](p.png)", "[link](a|b)", "![[p.png|300]]"])("cell paste keeps %s in one column", source => {
+  const { editor, original } = createEditor("| H | I |\n| --- | --- |\n| Row | End |");
+  editor.state.doc.descendants((node, pos) => {
+    if (node.text === "Row") editor.commands.setTextSelection({ from: pos, to: pos + node.nodeSize });
+  });
+  expect(paste(editor, source)).toBe(true);
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.verified).toBe(true);
+  const row = result.parse.doc.firstChild!.lastChild!;
+  expect(row.childCount).toBe(2);
+  expect(row.lastChild?.textContent).toBe("End");
+  if (source.startsWith("![[")) {
+    expect(editor.state.selection.$from.nodeBefore?.type.name).toBe("rawInline");
+    expect(result.source).toContain("| ![[p.png\\|300]] | End |");
+  } else {
+    expect(row.firstChild?.textContent).toBe(source);
+  }
+});
+
+test.each(["", "Run `npm test`"])("an intro and list paste on an empty line after %s stays editable", note => {
+  const { editor, original } = createEditor(note);
+  if (note) {
+    editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+    editor.commands.splitBlock();
+  }
+  const source = "Plan:\n\n- one\n- two";
+  expect(paste(editor, source)).toBe(true);
+  type(editor, "!");
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.verified).toBe(true);
+  expect(result.source.trimEnd()).toBe((note ? note + "\n\n" : "") + source + "!");
+});
+
+test.each(["", "right"])("typing after a pasted list stays in its last item before %s", suffix => {
+  const { editor, original } = createEditor("left" + suffix);
+  editor.commands.setTextSelection(5);
+  expect(paste(editor, "- one\n- two")).toBe(true);
+  type(editor, "!");
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.source.trimEnd()).toBe("left\n\n- one\n- two!" + (suffix ? "\n\nright" : ""));
+});
+
+test("pasting a row over inline code preserves both cells and their links", () => {
+  const { editor, original } = createEditor("| H | I |\n| --- | --- |\n| `code` | b |");
+  editor.state.doc.descendants((node, pos) => {
+    if (node.text === "code") editor.commands.setTextSelection({ from: pos, to: pos + 4 });
+  });
+  const expected = "| H | I |\n| --- | --- |\n| build | [Guide](guide.md) |";
+  const row = editor.schema.nodeFromJSON(parse(expected).doc.toJSON()).firstChild!.lastChild!;
+  expect(paste(editor, "build\tGuide", false, new Slice(row.content, 0, 0))).toBe(true);
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe(expected);
+});
+
+test("pasting across selected cells lets the table repeat the literal text", () => {
+  const { editor } = createEditor("| H | I |\n| --- | --- |\n| A | B |");
+  const cells: number[] = [];
+  editor.state.doc.descendants((node, pos) => {
+    if (node.type.name === "tableCell") cells.push(pos);
+  });
+  editor.view.dispatch(editor.state.tr.setSelection(CellSelection.create(editor.state.doc, cells[0], cells[1])));
+  expect(paste(editor, "**text**")).toBe(true);
+  expect(editor.state.doc.firstChild?.lastChild?.textContent).toBe("**text****text**");
+});
+
+test("pasted Markdown joins adjacent text but undoes separately from typing on both sides", () => {
+  const { editor, original } = createEditor("after");
+  editor.registerPlugin(history());
+  type(editor, "before ");
+  expect(paste(editor, "See **this** and [[Note]]")).toBe(true);
+  type(editor, "! ");
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe("before See **this** and [[Note]]! after");
+  expect(editor.commands.undo()).toBe(true);
+  expect(editor.state.selection.$from.nodeBefore?.type.name).toBe("wikiLink");
+  expect(editor.commands.undo()).toBe(true);
+  expect(editor.state.doc.textContent).toBe("before after");
+  expect(editor.commands.redo()).toBe(true);
+  expect(editor.state.selection.$from.nodeBefore?.type.name).toBe("wikiLink");
+});
+
+test("pasting a YAML-looking fragment at the start keeps it in the body", () => {
+  const { editor, original } = createEditor();
+  expect(paste(editor, "---\ntitle: pasted\n---\n\n## Body")).toBe(true);
+  const result = save({ original, doc: editor.getJSON() });
+  expect(parse(result.source).frontmatter).toBeNull();
+  expect(result.source).toContain("title: pasted");
+  expect(result.source).toContain("## Body");
+});
 
 function type(editor: Editor, text: string) {
   for (const char of text) {
@@ -219,16 +519,14 @@ for (const fence of ["```", "$$"]) {
   });
 }
 
-test("converting a paragraph to code keeps the inline image source", () => {
-  const source = "Before ![[photo.png|300]] after";
+test.each(["Before ![[photo.png|300]] after", 'Before ![alt](photo.png "Title") after'])("converting to code keeps %s", source => {
   const { editor, original } = createEditor(source);
   editor.commands.toggleCodeBlock();
   const result = save({ original, doc: editor.getJSON() });
   expect(parse(result.source).doc.firstChild?.textContent).toBe(source);
 });
 
-test("inline code shows and saves an image embed as literal text", () => {
-  const source = "Before ![[a.png|300]] after";
+test.each(["Before ![[a.png|300]] after", 'Before ![alt](photo.png "Title") after'])("inline code keeps %s literal", source => {
   const { editor, original } = createEditor(source);
   editor.commands.selectAll();
   editor.commands.toggleCode();

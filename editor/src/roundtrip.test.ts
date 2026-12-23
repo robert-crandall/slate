@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { parse, save, extract } from "../vendor/lydie-markdown/src/index";
+import { parseFragment } from "../vendor/lydie-markdown/src/parse";
 
 describe("vendored @lydie/markdown round-trip guarantees", () => {
   test("preserves untouched lines byte-for-byte and never injects YAML frontmatter", () => {
@@ -31,6 +32,45 @@ describe("vendored @lydie/markdown round-trip guarantees", () => {
     expect(result.source).toContain("* Custom star bullet untouched");
     expect(result.source).toContain("* Another untouched line with [[Wiki Link]]");
     expect(result.source).toContain("> [!NOTE]\n> Markdown alert stays intact.");
+  });
+
+  test.each(["", "\uFEFF"])("keeps pasted YAML between rules in the body (BOM: %j)", (bom) => {
+    const original = parse(bom + "---\n\nreplace\n");
+    const doc = parseFragment("---\n\ntitle: inserted\n\n---\n").doc;
+    const result = save({ original, doc });
+
+    expect(result.source).toBe(bom + "***\n\ntitle: inserted\n\n---\n");
+    expect(result.verified).toBe(true);
+    expect(result.parse.frontmatter).toBeNull();
+    expect(result.parse.doc.eq(doc)).toBe(true);
+  });
+
+  test("keeps rules out of frontmatter even when another block cannot round-trip", () => {
+    const original = parse("---\n\nreplace\n");
+    const doc = parseFragment("---\n\ntitle: inserted\n\n---\n").doc.toJSON();
+    doc.content.push({ type: "rawBlock", attrs: { source: "ordinary paragraph" } });
+    const result = save({ original, doc });
+
+    expect(result.verified).toBe(false);
+    expect(result.parse.frontmatter).toBeNull();
+    expect(result.source).toBe("***\n\ntitle: inserted\n\n---\n\nordinary paragraph\n");
+  });
+
+  test("preserves a lone opening rule verbatim when editing the next paragraph", () => {
+    const original = parse("---  \r\n\r\nreplace\r\n");
+    const doc = parseFragment("---\n\nchanged\n").doc;
+    expect(save({ original, doc }).source).toBe("---  \r\n\r\nchanged\r\n");
+  });
+
+  test("preserves existing frontmatter and the rules below it verbatim", () => {
+    const head = "---\ntitle: original # keep\n---\n";
+    const body = "---\n\ntitle: inserted\n\n---\n";
+    const original = parse(head + "---\n\nreplace\n");
+    const result = save({ original, doc: parseFragment(body).doc });
+
+    expect(result.verified).toBe(true);
+    expect(result.source).toBe(head + body);
+    expect(result.parse.properties).toEqual({ title: "original" });
   });
 
   test("editing a list item that starts with an embed keeps the list intact", () => {

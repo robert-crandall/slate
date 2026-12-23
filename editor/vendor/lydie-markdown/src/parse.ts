@@ -663,6 +663,7 @@ function inline(ctx: Ctx, node: M.PhrasingContent, marks: readonly Mark[], out: 
     case "lydieHighlight":
       return withMark(m.highlight.create(), node.children);
     case "link":
+      if (!node.children.length) return rawInline(ctx, node, "empty-link", marks, out);
       return withMark(m.link.create({ href: node.url, title: node.title ?? null }), node.children);
     case "inlineCode": {
       const text = node.value.replace(/\r\n?|\n/g, " ");

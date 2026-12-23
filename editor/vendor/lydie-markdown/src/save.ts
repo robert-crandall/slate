@@ -91,9 +91,14 @@ function saveWith(input: SaveInput, regions: boolean): SaveResult {
       rememberParse(quick);
       return { source, verified: true, parse: quick };
     }
-    const reparsed = parse(source);
+    let reparsed = parse(source);
+    // A reused opening rule can become a YAML fence when an edit adds a closing fence.
+    if (reparsed.frontmatter && (head === "" || head === "\uFEFF")) {
+      reparsed = parse(source.replace("---", "***"));
+    }
     first ??= reparsed;
-    if (verify(reparsed, edited, expectedProps)) return { source, verified: true, parse: reparsed };
+    if (verify(reparsed, edited, expectedProps))
+      return { source: reparsed.source, verified: true, parse: reparsed };
   }
   return { source: first!.source, verified: false, parse: first! };
 }

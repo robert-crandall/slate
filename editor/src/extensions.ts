@@ -3,6 +3,7 @@ import { DOMSerializer, NodeRange } from "@tiptap/pm/model";
 import type { NodeViewConstructor } from "@tiptap/pm/view";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
+import Code from "@tiptap/extension-code";
 import CodeBlock from "@tiptap/extension-code-block";
 import Highlight from "@tiptap/extension-highlight";
 import Image from "@tiptap/extension-image";
@@ -12,9 +13,12 @@ import { Table, TableRow, TableHeader, TableCell } from "@tiptap/extension-table
 import TaskList from "@tiptap/extension-task-list";
 import TaskItem from "@tiptap/extension-task-item";
 import { FindHighlightExtension } from "./find-bar";
+import { MarkdownPaste } from "./markdown-paste";
 import { preventWikiAutolink, wikiLinkInputRule } from "./wiki-link";
 import { wikiSyntax } from "../vendor/lydie-markdown/src/wiki";
 import { parseWikiTarget } from "../vendor/lydie-markdown/src/parse";
+import { asParagraph, importDoc } from "../vendor/lydie-markdown/src/normalize";
+import { serializeInline } from "../vendor/lydie-markdown/src/serialize";
 
 export interface EditorCallbacks {
   onOpenWikiLink: (target: string, heading: string | null) => void;
@@ -230,7 +234,7 @@ const MathInlineNode = Node.create({
 });
 
 // Allow links and inline source through conversions and joins until appendTransaction expands them.
-const literalBlockContent = "(text | wikiLink | rawInline)*";
+const literalBlockContent = "(text | wikiLink | rawInline | image)*";
 const EditorCodeBlock = CodeBlock.extend({ content: literalBlockContent });
 
 const MathBlockNode = Node.create({
@@ -433,6 +437,12 @@ function createCodeBlockChromeExtension(callbacks: EditorCallbacks) {
             if (!end || end.b <= from) return null;
             const tr = state.tr;
             doc.nodesBetween(from, end.b, (node, pos, parent) => {
+              if (node.type === schema.nodes.image && (parent?.type.spec.code || schema.marks.code.isInSet(node.marks))) {
+                const source = serializeInline(asParagraph(importDoc(node.mark([]))), { prefix: "", eol: "\n" });
+                const start = tr.mapping.map(pos);
+                tr.replaceWith(start, start + node.nodeSize, schema.text(source, node.marks));
+                return;
+              }
               if (node.type === schema.nodes.rawInline) {
                 let source = String(node.attrs.source);
                 if (!parent?.type.spec.code) {
@@ -529,9 +539,13 @@ export function buildExtensions(callbacks: EditorCallbacks) {
       link: false,
       underline: false,
       heading: { levels: [1, 2, 3, 4, 5, 6] },
+      code: false,
       codeBlock: false,
     }),
+    // Markdown allows inline code inside emphasis and links.
+    Code.extend({ excludes: "code", keepOnSplit: false }),
     createCodeBlockChromeExtension(callbacks),
+    MarkdownPaste,
     FindHighlightExtension,
     Link.configure({
       openOnClick: false,
@@ -545,7 +559,8 @@ export function buildExtensions(callbacks: EditorCallbacks) {
     TableRow,
     AlignedTableHeader,
     AlignedTableCell,
-    createVaultImageExtension(callbacks),
+    // Markdown images live inside paragraphs, including in pasted documents.
+    createVaultImageExtension(callbacks).configure({ inline: true }),
     CalloutNode,
     createWikiLinkNode(callbacks),
     EmbedNode,
