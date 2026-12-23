@@ -183,10 +183,28 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(store.selectedNoteID, "Start.md")
     }
 
+    func testLinkTargetRemovedFromIndexDuringFlushShowsToast() throws {
+        try writeNote("Start.md")
+        let target = try writeNote("Other Note.md")
+        var finish: (@MainActor (Bool) -> Void)?
+        let store = makeStore { finish = $0 }
+        store.openWikiLink("Start")
+        store.reloadSelectedNoteFromDisk()
+        store.openMarkdownLink("Other%20Note.md#plan") { _ in XCTFail("Opened externally") }
+        try FileManager.default.removeItem(at: target)
+        store.reloadVault()
+        XCTAssertFalse(store.allNotes.contains { $0.id == "Other Note.md" })
+        try XCTUnwrap(finish)(true)
+        XCTAssertEqual(store.toast?.text, "Note not found: \"Other Note.md\"")
+        XCTAssertNil(store.errorBanner)
+        XCTAssertEqual(store.selectedNoteID, "Start.md")
+    }
+
     func testRenderedLinksPreferMarkdownSlugsAndWikiTextAndSkipRawTags() async throws {
         let filler = String(repeating: "Paragraph\n\n", count: 40)
         try writeNote("Plan.md", content: """
             [Duplicate](#foo-1) [[#foo-1]] [Key](#press-enter) [[#Press Enter]]
+            [Image](#-roadmap) [[#Badge Roadmap]] [HTML](#-co) [[#Plans]] [Reference](#read-more)
 
             \(filler)## Foo
 
@@ -196,7 +214,16 @@ final class VaultStoreFileActionsTests: XCTestCase {
 
             ### Press <kbd>Enter</kbd>
 
+            ## ![Badge](badge.png) Roadmap
+
+            ## <img src="badge.png"> CO²
+
+            ## %%draft%% Plans
+
+            ## [Read more][ref]
+
             \(filler)
+            [ref]: Other.md
             """)
         let store = makeStore()
         store.openWikiLink("Plan")
@@ -205,8 +232,13 @@ final class VaultStoreFileActionsTests: XCTestCase {
         for (link, index, selector) in [
             ("a.md-link", 0, "h2:nth-of-type(2)"),
             ("a.md-link", 1, "h3"),
+            ("a.md-link", 2, "h2:nth-of-type(4)"),
+            ("a.md-link", 3, "h2:nth-of-type(5)"),
+            ("a.md-link", 4, "h2:nth-of-type(7)"),
             (".wiki-link", 0, "h2:nth-of-type(3)"),
-            (".wiki-link", 1, "h3")
+            (".wiki-link", 1, "h3"),
+            (".wiki-link", 2, "h2:nth-of-type(4)"),
+            (".wiki-link", 3, "h2:nth-of-type(6)")
         ] {
             _ = try await web.evaluateJavaScript("document.querySelectorAll('\(link)')[\(index)].click()")
             try await assertEditorScroll(web, at: selector)

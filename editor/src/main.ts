@@ -1,6 +1,6 @@
 import "./theme.css";
 import { Editor } from "@tiptap/core";
-import { parse, save, extract } from "../vendor/lydie-markdown/src/index";
+import { parse, save, extract, plainText } from "../vendor/lydie-markdown/src/index";
 import type { ParseResult } from "../vendor/lydie-markdown/src/index";
 import { buildExtensions, imageEmbedView } from "./extensions";
 import { loadNoteContent } from "./load-note";
@@ -142,23 +142,32 @@ function refreshImageEmbeds() {
   for (const refresh of mountedEmbeds) refresh();
 }
 
-function headingText(node: Node): string {
-  if (node instanceof Text) return node.data;
-  if (node instanceof Element && node.hasAttribute("data-raw-inline") && node.textContent.startsWith("<")) return "";
-  return Array.from(node.childNodes, headingText).join("");
-}
-
-function linkedHeadingIndex(headings: Element[], heading: string, preferSlug: boolean) {
+function linkedHeadingIndex(heading: string, preferSlug: boolean) {
   const key = heading.trim().toLowerCase();
   if (!key) return -1;
-  const names = headings.map(h => headingText(h).trim().toLowerCase());
-  const exact = names.indexOf(key);
+  const names: { text: string; slugText: string }[] = [];
+  editor.state.doc.descendants(node => {
+    if (node.type.name !== "heading") return !node.isTextblock;
+    let text = "", slugText = "";
+    node.forEach(child => {
+      const value = plainText(child);
+      // Reference links remain raw atoms, including the non-visible reference ID.
+      const reference = child.type.name === "rawInline" ? /^(!?)\[(?!\[)(.*?)\](?:\[.*\])?$/.exec(value) : null;
+      const label = reference?.[2] ?? value;
+      text += label;
+      // GitHub omits images but keeps the spaces around them.
+      if (child.type.name !== "image" && !reference?.[1]) slugText += label;
+    });
+    names.push({ text: text.trim().toLowerCase(), slugText: slugText.toLowerCase() });
+    return false;
+  });
+  const exact = names.findIndex(name => name.text === key);
   if (!preferSlug && exact !== -1) return exact;
 
   // GitHub drops punctuation and numbers duplicate anchors in document order.
   const used = new Set<string>();
-  const slugIndex = names.findIndex(name => {
-    const base = name.replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu, "").replaceAll(" ", "-");
+  const slugIndex = names.findIndex(({ slugText }) => {
+    const base = slugText.replace(/[^\p{L}\p{M}\p{Nd}\p{Nl}\p{Pc} -]/gu, "").replaceAll(" ", "-");
     let slug = base;
     for (let n = 1; used.has(slug); n++) slug = base + "-" + n;
     used.add(slug);
@@ -230,7 +239,7 @@ window.notesBridge = {
     const linked = typeof request !== "number";
     if (linked && (request.path !== currentPath || request.generation !== currentGeneration)) return;
     const headings = Array.from(surface.querySelectorAll("h1, h2, h3, h4, h5, h6"));
-    const target = headings[linked ? linkedHeadingIndex(headings, request.heading, request.preferSlug) : request];
+    const target = headings[linked ? linkedHeadingIndex(request.heading, request.preferSlug) : request];
     if (target) {
       target.scrollIntoView({ behavior: linked ? "instant" : "smooth", block: "start" });
     } else if (linked) {

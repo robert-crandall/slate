@@ -703,7 +703,9 @@ final class VaultStore {
 
     private func readIndexedNote(_ id: String, forLink: Bool) throws -> String {
         let file = vaultURL.appendingPathComponent(id)
-        guard file.pathExtension.lowercased() == "md", allNotes.contains(where: { $0.id == id }) else {
+        guard file.pathExtension.lowercased() == "md" else { throw FolderMoveError.invalidPath(id) }
+        guard allNotes.contains(where: { $0.id == id }) else {
+            if forLink { throw CocoaError(.fileReadNoSuchFile) }
             throw FolderMoveError.invalidPath(id)
         }
         let unavailable = FolderMoveError.sourceNotRegularFile(id)
