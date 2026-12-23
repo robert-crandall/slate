@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 import { Editor } from "@tiptap/core";
+import { history } from "@tiptap/pm/history";
 import { parse, save } from "../vendor/lydie-markdown/src/index";
 import { buildExtensions } from "./extensions";
+import { completeWikiLink, wikiTrigger } from "./wiki-link";
 
 function createEditor(source = "") {
   const original = parse(source);
@@ -31,6 +33,69 @@ function type(editor: Editor, text: string) {
     );
     if (!handled) editor.view.dispatch(insert());
   }
+}
+
+test("typing unknown links in the middle of a task saves literal wiki syntax and keeps the rest intact", () => {
+  const source = "*  untouched\n\n- [x] before after\n";
+  const { editor, original } = createEditor(source);
+  editor.state.doc.descendants((node, pos) => {
+    if (node.text === "before after") editor.commands.setTextSelection(pos + "before ".length);
+  });
+  const links = "[[My Note]] [[Note|alias]] [[Note#Heading]]";
+  type(editor, links + " ");
+  const expected = source.replace("before after", "before " + links + " after");
+  expect(editor.getJSON()).toEqual(parse(expected).doc.toJSON());
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.verified).toBe(true);
+  expect(result.source).toBe(expected);
+  expect(parse(result.source).doc.toJSON()).toEqual(editor.getJSON());
+});
+
+test("undo restores the typed brackets in a bullet, not the preceding text", () => {
+  const { editor } = createEditor();
+  editor.registerPlugin(history());
+  type(editor, "- See [[Not yet created]]");
+  expect(editor.isActive("bulletList")).toBe(true);
+  expect(editor.state.selection.$from.nodeBefore?.type.name).toBe("wikiLink");
+  expect(editor.commands.undo()).toBe(true);
+  expect(editor.state.doc.textContent).toBe("See [[Not yet created]]");
+});
+
+test("autocomplete replaces only the query, after an atom, and undoes as one edit", () => {
+  const { editor, original } = createEditor();
+  editor.registerPlugin(history());
+  type(editor, "[[First]] [[pla");
+  expect(wikiTrigger(editor.state)?.query).toBe("pla");
+  const completion = completeWikiLink(editor.state, "Home/Plan");
+  if (!completion) throw new Error("No completion for [[pla");
+  editor.view.dispatch(completion);
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.source.trimEnd()).toBe("[[First]] [[Home/Plan]]");
+  expect(parse(result.source).doc.toJSON()).toEqual(editor.getJSON());
+  expect(editor.commands.undo()).toBe(true);
+  expect(wikiTrigger(editor.state)?.query).toBe("pla");
+});
+
+test("the closing backtick still turns a literal link into inline code", () => {
+  const { editor, original } = createEditor();
+  type(editor, "`see [[Not");
+  expect(wikiTrigger(editor.state)).toBeNull();
+  type(editor, "e]]`");
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.source.trimEnd()).toBe("`see [[Note]]`");
+});
+
+for (const prefix of ["!", "\\", "code", "codeBlock"]) {
+  test("no suggestions or conversion in " + prefix, () => {
+    const { editor } = createEditor();
+    if (prefix === "code") editor.commands.toggleCode();
+    else if (prefix === "codeBlock") editor.commands.toggleCodeBlock();
+    else type(editor, prefix);
+    type(editor, "[[Note");
+    expect(wikiTrigger(editor.state)).toBeNull();
+    type(editor, "]]");
+    expect(editor.state.doc.textContent).toEndWith("[[Note]]");
+  });
 }
 
 for (const marker of ["- [ ]", "- [x]", "[]", "[ ]"]) {

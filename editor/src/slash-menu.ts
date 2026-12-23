@@ -1,4 +1,5 @@
 import type { Editor } from "@tiptap/core";
+import { completeWikiLink, wikiTrigger, type WikiSuggestion } from "./wiki-link";
 
 export interface SlashCommandItem {
   id: string;
@@ -157,13 +158,18 @@ export const SLASH_COMMANDS: SlashCommandItem[] = [
   },
 ];
 
+type MenuItem = Pick<SlashCommandItem, "label" | "description" | "shortcut" | "run">;
+
 export class SlashMenuController {
   private editor: Editor;
   private el: HTMLDivElement;
   private isOpen = false;
   private activeIndex = 0;
-  private filtered: SlashCommandItem[] = SLASH_COMMANDS;
+  private filtered: MenuItem[] = [];
   private range: { from: number; to: number } | null = null;
+  private notes: WikiSuggestion[] = [];
+  private wikiStart: number | null = null;
+  private dismissed = false;
 
   constructor(editor: Editor) {
     this.editor = editor;
@@ -172,19 +178,25 @@ export class SlashMenuController {
     this.el.style.display = "none";
     document.body.appendChild(this.el);
 
-    this.editor.on("selectionUpdate", () => this.sync());
-    this.editor.on("update", () => this.sync());
+    this.editor.on("transaction", ({ transaction }) => {
+      if ((transaction.selectionSet || transaction.docChanged) && !transaction.getMeta("preventUpdate")) this.sync();
+    });
+    this.editor.on("blur", () => this.reset());
 
     document.addEventListener("keydown", (e) => this.handleKeyDown(e), true);
     document.addEventListener("mousedown", (e) => {
       if (this.isOpen && !this.el.contains(e.target as Node)) {
-        this.close();
+        this.reset();
       }
     });
   }
 
-  private findTrigger(): { query: string; range: { from: number; to: number } } | null {
-    if (!this.editor.isEditable) return null;
+  setWikiLinks(notes: WikiSuggestion[]) {
+    this.notes = notes;
+    if (this.wikiStart !== null) this.sync();
+  }
+
+  private findSlashTrigger() {
     const { state } = this.editor;
     const { selection } = state;
     if (!selection.empty) return null;
@@ -204,14 +216,21 @@ export class SlashMenuController {
   }
 
   private sync() {
-    const trigger = this.findTrigger();
+    if (!this.editor.isEditable || !this.editor.isFocused) return this.reset();
+    const wiki = wikiTrigger(this.editor.state);
+    if ((wiki?.range.from ?? null) !== this.wikiStart) {
+      this.reset();
+      this.wikiStart = wiki?.range.from ?? null;
+    }
+    if (this.dismissed) return;
+    const trigger = wiki ?? this.findSlashTrigger();
     if (!trigger) {
       this.close();
       return;
     }
 
-    const q = trigger.query.toLowerCase();
-    const matches = SLASH_COMMANDS.filter(
+    const q = trigger.query.normalize().toLowerCase();
+    const matches = wiki ? this.wikiMatches(q) : SLASH_COMMANDS.filter(
       (item) =>
         !q ||
         item.label.toLowerCase().includes(q) ||
@@ -223,10 +242,28 @@ export class SlashMenuController {
       return;
     }
 
+    if (wiki) this.activeIndex = 0;
     this.filtered = matches;
     this.range = trigger.range;
     if (this.activeIndex >= matches.length) this.activeIndex = 0;
     this.openAndPosition();
+  }
+
+  private wikiMatches(query: string): MenuItem[] {
+    const matches: MenuItem[] = [];
+    for (const note of this.notes) {
+      if (!note.path.normalize().toLowerCase().includes(query)) continue;
+      matches.push({
+        label: note.title,
+        description: note.path,
+        run: (editor) => {
+          const tr = completeWikiLink(editor.state, note.target);
+          if (tr) editor.view.dispatch(tr.scrollIntoView());
+        },
+      });
+      if (matches.length === 20) break;
+    }
+    return matches;
   }
 
   private openAndPosition() {
@@ -248,23 +285,34 @@ export class SlashMenuController {
   }
 
   private render() {
-    this.el.innerHTML = "";
+    this.el.replaceChildren();
+    this.el.scrollTop = 0;
     this.filtered.forEach((item, index) => {
       const row = document.createElement("button");
       row.type = "button";
       row.className = `slash-item${index === this.activeIndex ? " is-active" : ""}`;
-      row.innerHTML = `
-        <span class="slash-item-main">
-          <span class="slash-item-label">${item.label}</span>
-          <span class="slash-item-desc">${item.description}</span>
-        </span>
-        ${item.shortcut ? `<span class="slash-item-key">${item.shortcut}</span>` : ""}
-      `;
+      const main = document.createElement("span");
+      main.className = "slash-item-main";
+      const label = document.createElement("span");
+      label.className = "slash-item-label";
+      label.textContent = item.label;
+      const description = document.createElement("span");
+      description.className = "slash-item-desc";
+      description.textContent = item.description;
+      main.append(label, description);
+      row.append(main);
+      if (item.shortcut) {
+        const key = document.createElement("span");
+        key.className = "slash-item-key";
+        key.textContent = item.shortcut;
+        row.append(key);
+      }
       row.addEventListener("mouseenter", () => {
         this.activeIndex = index;
         this.updateActiveClass();
       });
       row.addEventListener("mousedown", (e) => {
+        if (e.button !== 0) return;
         e.preventDefault();
         this.execute(item);
       });
@@ -277,17 +325,20 @@ export class SlashMenuController {
     children.forEach((el, idx) => {
       el.classList.toggle("is-active", idx === this.activeIndex);
     });
+    children[this.activeIndex]?.scrollIntoView({ block: "nearest" });
   }
 
-  private execute(item: SlashCommandItem) {
-    if (!this.range) return;
+  private execute(item: MenuItem) {
+    if (!this.range || !this.editor.isEditable || !this.editor.isFocused ||
+        !this.filtered.includes(item)) return;
     const range = this.range;
-    this.close();
+    this.reset();
     item.run(this.editor, range);
   }
 
   private handleKeyDown(e: KeyboardEvent) {
-    if (!this.isOpen) return;
+    if (!this.isOpen || !this.editor.isFocused || !this.editor.isEditable || e.isComposing ||
+        !this.editor.view.dom.contains(e.target as Node)) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       e.stopPropagation();
@@ -298,7 +349,7 @@ export class SlashMenuController {
       e.stopPropagation();
       this.activeIndex = (this.activeIndex - 1 + this.filtered.length) % this.filtered.length;
       this.updateActiveClass();
-    } else if (e.key === "Enter") {
+    } else if (e.key === "Enter" || (this.wikiStart !== null && e.key === "Tab" && !e.shiftKey)) {
       e.preventDefault();
       e.stopPropagation();
       const item = this.filtered[this.activeIndex];
@@ -306,11 +357,18 @@ export class SlashMenuController {
     } else if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
+      this.dismissed = this.wikiStart !== null;
       this.close();
     }
   }
 
-  public close() {
+  reset() {
+    this.wikiStart = null;
+    this.dismissed = false;
+    this.close();
+  }
+
+  private close() {
     if (!this.isOpen) return;
     this.isOpen = false;
     this.range = null;

@@ -10,6 +10,7 @@ import { Table, TableRow, TableHeader, TableCell } from "@tiptap/extension-table
 import TaskList from "@tiptap/extension-task-list";
 import TaskItem from "@tiptap/extension-task-item";
 import { FindHighlightExtension } from "./find-bar";
+import { wikiLinkInputRule } from "./wiki-link";
 
 export interface EditorCallbacks {
   onOpenWikiLink: (target: string, heading: string | null) => void;
@@ -122,6 +123,9 @@ function createWikiLinkNode(callbacks: EditorCallbacks) {
     inline: true,
     atom: true,
     selectable: true,
+    addInputRules() {
+      return [wikiLinkInputRule];
+    },
     addAttributes() {
       return {
         target: { default: "" },

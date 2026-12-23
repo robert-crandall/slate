@@ -74,6 +74,117 @@ final class VaultStoreFileActionsTests: XCTestCase {
         )
     }
 
+    func testWikiLinkMenuInBundledEditor() async throws {
+        try writeNote("Draft.md", content: "")
+        try writeNote("Home/Plan.md")
+        try writeNote("<b>Plain.md")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let bridge = store.editorController
+        let config = WKWebViewConfiguration()
+        let coordinator = WebEditorView.Coordinator(store: store, controller: bridge)
+        config.userContentController.add(coordinator, name: "notesBridge")
+        let bundle = try XCTUnwrap(Bundle.module.url(forResource: "EditorBundle", withExtension: nil))
+        config.setURLSchemeHandler(EditorBundleSchemeHandler(bundleDir: bundle), forURLScheme: "notes-editor")
+        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 700, height: 500), configuration: config)
+        bridge.attach(webView: web)
+        defer { bridge.detach(webView: web) }
+        bridge.setWikiLinks(store.wikiLinks)
+        bridge.loadDocument(markdown: "", path: "Draft.md", readOnly: false, generation: store.editorLoadGeneration)
+        web.load(URLRequest(url: URL(string: "notes-editor://app/index.html")!))
+        for _ in 0..<100 where !bridge.isReady { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertTrue(bridge.isReady)
+        try writeNote("Work/Plan.md")
+        store.reloadVault()
+        bridge.setWikiLinks(store.wikiLinks)
+        let result = try await web.callAsyncJavaScript("""
+            const editor = document.querySelector('.ProseMirror');
+            const menu = document.querySelector('.slash-menu');
+            const type = async text => {
+              for (const char of text) {
+                document.execCommand('insertText', false, char);
+                await Promise.resolve();
+              }
+            };
+            const key = key => editor.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles:true, cancelable:true}));
+            editor.focus();
+            // The offscreen web view has no key window to deliver the focus event.
+            editor.dispatchEvent(new FocusEvent('focus'));
+            await type('[[');
+            if (!menu.offsetHeight || menu.querySelector('b') || !menu.textContent.includes('<b>Plain')) return 'unsafe or missing labels';
+            key('Escape');
+            await type('Pla');
+            if (menu.offsetHeight) return 'Escape reopened';
+            await type('n]] [[plan');
+            if (!menu.offsetHeight || menu.children.length !== 2) return 'filter';
+            const first = menu.querySelector('.is-active');
+            key('ArrowDown');
+            if (first.matches('.is-active')) return 'selection did not move';
+            const selected = menu.querySelector('.is-active .slash-item-desc').textContent;
+            key('Enter');
+            await type(' [[home/');
+            menu.querySelector('button').dispatchEvent(new MouseEvent('mousedown', {bubbles:true, cancelable:true}));
+            return selected;
+            """, arguments: [:], in: nil, contentWorld: .page) as? String
+        let selected = try XCTUnwrap(result)
+        guard ["Home/Plan.md", "Work/Plan.md"].contains(selected) else { return XCTFail(selected) }
+        let flushed = await withCheckedContinuation { continuation in
+            bridge.flushSave { continuation.resume(returning: $0) }
+        }
+        XCTAssertTrue(flushed)
+        let saved = try NoteFile.read(vaultRoot.appendingPathComponent("Draft.md"))
+        XCTAssertEqual(saved.trimmingCharacters(in: .newlines), "[[Plan]] [[\(selected.dropLast(3))]] [[Home/Plan]]")
+    }
+
+    func testWikiLinkSuggestionsOpenOnlyTheirOwnBacklinks() throws {
+        let destinations = [
+            "Plan.md": "Plan",
+            "Team/Plan.md": "Team/Plan",
+            "Other/Team/Plan.md": "Other/Team/Plan",
+            "Deep/Personal/Plan.md": "Personal/Plan",
+            "Deep/Unique.md": "Unique"
+        ]
+        for (path, target) in destinations {
+            try writeNote(path)
+            try writeNote("Links/\(path).source.md", content: "See [[\(target.lowercased())#Section|alias]]")
+        }
+        let store = makeStore()
+        let targets = Dictionary(uniqueKeysWithValues: store.wikiLinks.suggestions.map { ($0.path, $0.target) })
+        for (path, target) in destinations {
+            XCTAssertEqual(targets[path], target)
+            store.openWikiLink(target)
+            XCTAssertEqual(store.selectedNoteID, path)
+            XCTAssertEqual(store.backlinksForSelectedNote.map(\.id), ["Links/\(path).source.md"])
+        }
+        store.openWikiLink("TEAM/Plan.md")
+        XCTAssertEqual(store.selectedNoteID, "Team/Plan.md")
+    }
+
+    func testWikiLinkRefreshPreservesCurrentEditsAndFallsBackToArchive() throws {
+        try writeNote("Work/Note.md")
+        try writeNote("_archive/Note.md")
+        try writeNote("_archive/Old.md")
+        try writeNote("Bad|Alias.md")
+        try writeNote("Bad#Heading.md")
+        try writeNote("Bad[Name].md")
+        let store = makeStore()
+        store.openWikiLink("Note")
+        XCTAssertEqual(store.selectedNoteID, "Work/Note.md")
+        XCTAssertEqual(store.wikiLinks.suggestions.map(\.target), ["Note"])
+        let generation = store.editorLoadGeneration
+        store.updateEditorText("My draft")
+        try writeNote("Elsewhere/Note.md")
+        store.reloadVault()
+        XCTAssertEqual(store.editorLoadGeneration, generation)
+        XCTAssertEqual(store.editorText, "My draft")
+        XCTAssertEqual(Set(store.wikiLinks.suggestions.map(\.target)), ["Work/Note", "Elsewhere/Note"])
+        let firstActive = try XCTUnwrap(store.allNotes.first { !$0.isArchived && $0.title == "Note" })
+        store.openWikiLink("Note")
+        XCTAssertEqual(store.selectedNoteID, firstActive.id)
+        store.openWikiLink("Old")
+        XCTAssertEqual(store.selectedNoteID, "_archive/Old.md")
+    }
+
     func testReselectingActiveNoteKeepsEditsAndUndoHistoryUntilExplicitReload() throws {
         let url = try writeNote("Note.md")
         let store = makeStore()

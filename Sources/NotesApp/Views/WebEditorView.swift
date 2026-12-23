@@ -105,6 +105,7 @@ final class EditorBridgeController {
     private var pendingLoad: (markdown: String, path: String, readOnly: Bool, generation: Int)?
     private var pendingTheme: (style: String, mode: String)?
     private var pendingZoom: Double?
+    private var wikiLinks: WikiLinkIndex?
     private var pendingFlushes: [UUID: @MainActor (Bool) -> Void] = [:]
 
     func attach(webView: WKWebView) {
@@ -123,6 +124,7 @@ final class EditorBridgeController {
         pendingLoad = nil
         pendingTheme = nil
         pendingZoom = nil
+        wikiLinks = nil
         let callbacks = pendingFlushes.values
         pendingFlushes.removeAll()
         for callback in callbacks { callback(false) }
@@ -165,6 +167,21 @@ final class EditorBridgeController {
     func setReadOnly(_ readOnly: Bool) {
         guard isReady, let webView else { return }
         webView.evaluateJavaScript("window.notesBridge?.setReadOnly(\(readOnly ? "true" : "false"))", completionHandler: nil)
+    }
+
+    func setWikiLinks(_ index: WikiLinkIndex) {
+        guard wikiLinks !== index else { return }
+        let changed = wikiLinks?.suggestions != index.suggestions
+        wikiLinks = index
+        if changed && isReady { sendWikiLinks() }
+    }
+
+    private func sendWikiLinks() {
+        guard let webView, let wikiLinks else { return }
+        let notes = wikiLinks.suggestions.map {
+            ["title": $0.title, "path": $0.path, "target": $0.target]
+        }
+        callJS("window.notesBridge?.setWikiLinks", jsonObject: ["notes": notes], in: webView)
     }
 
     func scrollToHeading(_ index: Int) {
@@ -213,6 +230,7 @@ final class EditorBridgeController {
             return
         }
         isReady = true
+        sendWikiLinks()
         if let theme = pendingTheme, let webView {
             pendingTheme = nil
             callJS("window.notesBridge?.setTheme", jsonObject: ["theme": theme.style, "mode": theme.mode], in: webView)
@@ -241,6 +259,7 @@ struct WebEditorView: NSViewRepresentable {
     let zoom: Double
     let noteID: String
     let loadGeneration: Int
+    let wikiLinks: WikiLinkIndex
     let markdown: String
     let isReadOnly: Bool
 
@@ -281,6 +300,7 @@ struct WebEditorView: NSViewRepresentable {
 
     func updateNSView(_ webView: WKWebView, context: Context) {
         let coord = context.coordinator
+        controller.setWikiLinks(wikiLinks)
         if coord.lastThemeStyle != themeStyle || coord.lastColorScheme != colorScheme {
             coord.lastThemeStyle = themeStyle
             coord.lastColorScheme = colorScheme
