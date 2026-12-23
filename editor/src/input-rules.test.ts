@@ -338,6 +338,7 @@ function type(editor: Editor, text: string) {
 test.each([
   ["https://example.com", "https://example.com"],
   ["example.com/docs", "https://example.com/docs"],
+  ["example.com/Guide.md", "https://example.com/Guide.md"],
   ["https://example.com/a(b)", "https://example.com/a(b)"],
   ["Folder/Other.md", "Folder/Other.md"],
   ["Guide.md", "Guide.md"],
@@ -427,7 +428,7 @@ test("editing from inside mixed formatting keeps the full label and title", () =
   expect(createEditor(saved.source).editor.getJSON()).toEqual(editor.getJSON());
 });
 
-test.each(["one\n\ntwo", "one [[Note]] two", "a ![image](photo.png)", "one `code`", "a [b](Guide.md)"])(
+test.each(["one\ntwo", "one\n\ntwo", "one [[Note]] two", "a ![image](photo.png)", "one `code`", "a [b](Guide.md)"])(
   "the link editor refuses to replace non-text or overlapping ranges in %s", source => {
     const { editor } = createEditor(source);
     editor.commands.setTextSelection({ from: 1, to: editor.state.doc.content.size - 1 });

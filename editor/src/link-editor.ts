@@ -31,13 +31,13 @@ export function openLinkEditor(editor: Editor, slash?: Range) {
     editor.view.focus();
   }
 
-  function commit(removeLink: boolean) {
+  const commit = (removeLink: boolean) => {
     if (!dialog.open) return;
     if (!editor.isEditable || editor.state.doc !== doc || !editor.state.selection.eq(selection)) {
       closeLinkEditor();
       return;
     }
-    const tr = changeLink(editor.state, target!, removeLink ? null : { text: text.value, url: url.value });
+    const tr = changeLink(editor.state, target, removeLink ? null : { text: text.value, url: url.value });
     if (!tr) {
       error.textContent = text.value.trim() ? "Enter a web address, note path, or heading." : "Enter link text.";
       (text.value.trim() ? url : text).focus();
@@ -46,7 +46,7 @@ export function openLinkEditor(editor: Editor, slash?: Range) {
     closeLinkEditor();
     editor.view.dispatch(tr.scrollIntoView());
     editor.view.focus();
-  }
+  };
 
   form.onsubmit = event => {
     event.preventDefault();

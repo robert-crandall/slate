@@ -9,19 +9,23 @@ function destination(value: string) {
   const url = value.trim();
   if (!url || /[\s\p{Cc}<>\\|]/u.test(url) || url.startsWith("//")) return null;
   if (/^#[^#]/.test(url)) return url;
-  if (!/^[^/?#]*:/.test(url) && /^[^?#]+\.md(?:[?#]|$)/i.test(url)) return url;
+  // A note name like Guide.md looks like a domain, but belongs to the vault.
+  if (/^[^:/?#]+\.md(?:[?#]|$)/i.test(url)) return url;
   const domain = /^(?:[\w-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#]|$)/i;
   const href = domain.test(url) ? "https://" + url : url;
+  if (!/^[^/?#]*:/.test(href) && /^[^?#]+\.md(?:[?#]|$)/i.test(href)) return href;
   if (!/^(?:https?:\/\/|mailto:|tel:).+/i.test(href) || !isAllowedUri(href)) return null;
   return URL.canParse(href) ? href : null;
 }
 
-function textOnly(state: EditorState, { from, to }: Range) {
+function textNodes(state: EditorState, { from, to }: Range) {
   const start = state.doc.resolve(from);
   if (!start.sameParent(state.doc.resolve(to)) || !start.parent.isTextblock ||
-      !start.parent.type.allowsMarkType(state.schema.marks.link)) return false;
-  return state.doc.slice(from, to).content.content.every(node =>
-    node.isText && !state.schema.marks.code.isInSet(node.marks));
+      !start.parent.type.allowsMarkType(state.schema.marks.link)) return null;
+  const nodes = state.doc.slice(from, to).content.content;
+  // A single-line input cannot represent soft breaks or inline atoms.
+  return nodes.every(node => node.isText && !node.text!.includes("\n") &&
+    !state.schema.marks.code.isInSet(node.marks)) ? nodes : null;
 }
 
 function finish(tr: Transaction, end: number) {
@@ -42,7 +46,7 @@ export const LabeledLink = Link.extend({
         const { doc, tr, schema } = state;
         const start = doc.resolve(from);
         const href = destination(match[2]);
-        if (!href || !match[1].trim() || !textOnly(state, range) ||
+        if (!href || !match[1].trim() || !textNodes(state, range) ||
             doc.rangeHasMark(from, to, schema.marks.link) ||
             literalLinkPrefix(start.parent.textBetween(0, start.parentOffset, "", "\ufffc"))) return null;
         const end = from + match[1].length;
@@ -57,7 +61,13 @@ export const LabeledLink = Link.extend({
   },
 });
 
-export function linkTarget(state: EditorState, slash?: Range) {
+interface LinkTarget extends Range {
+  text: string;
+  link?: Mark;
+  marks: readonly Mark[] | null;
+}
+
+export function linkTarget(state: EditorState, slash?: Range): LinkTarget | null {
   const { selection, doc, schema } = state;
   if (!(selection instanceof TextSelection)) return null;
   const link = schema.marks.link;
@@ -65,19 +75,20 @@ export function linkTarget(state: EditorState, slash?: Range) {
   const editing = existing && selection.to <= existing.to;
   const range = editing ? existing : slash ?? selection;
   const { from, to } = range;
-  if (!textOnly(state, range) || (!editing && doc.rangeHasMark(from, to, link))) return null;
-  const nodes = doc.slice(from, to).content.content;
+  const nodes = textNodes(state, range);
+  if (!nodes || (!editing && doc.rangeHasMark(from, to, link))) return null;
+  const text = doc.textBetween(from, to);
+  if (slash && (to !== selection.from || !/^\/[a-z0-9-]*$/i.test(text))) return null;
   const marks = nodes[0]?.marks ?? state.storedMarks ?? selection.$from.marks();
   if (schema.marks.code.isInSet(marks)) return null;
   return {
-    from, to, text: slash ? "" : doc.textBetween(from, to),
+    from, to, text: slash ? "" : text,
     link: link.isInSet(marks),
     marks: nodes.every(node => Mark.sameSet(node.marks, marks)) ? marks : null,
   };
 }
 
-export function changeLink(state: EditorState, target: NonNullable<ReturnType<typeof linkTarget>>,
-                           change: { text: string; url: string } | null) {
+export function changeLink(state: EditorState, target: LinkTarget, change: { text: string; url: string } | null) {
   const { from, to, marks } = target;
   const { tr, schema } = state;
   if (!change) return target.link ? finish(tr.removeMark(from, to, target.link), to) : null;

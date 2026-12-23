@@ -203,6 +203,7 @@ window.notesBridge = {
     // A conflict copy changes the save destination, not the document or its undo stack.
     if (currentGeneration === generation) {
       currentPath = path;
+      editor.setEditable(!readOnly, false);
       refreshImageEmbeds();
       return;
     }
