@@ -81,10 +81,13 @@ function normalizeNode(node: Node, parent: Node | null): Node {
       if (child.isTextblock) child.forEach((c) => inline.push(c));
       else if (child.isInline) inline.push(child);
       else {
-        const text = child.textBetween(0, child.content.size, "", (leaf) =>
-          leaf.type === schema.nodes.wikiLink ? wikiSyntax(leaf) : "",
-        );
-        inline.push(schema.text(text || " "));
+        const start = inline.length;
+        child.descendants((leaf) => {
+          if (leaf.isText) inline.push(leaf.mark([]));
+          else if (leaf.type === schema.nodes.wikiLink) inline.push(schema.text(wikiSyntax(leaf)));
+          else if (leaf.type === schema.nodes.rawInline && leaf.attrs.source.startsWith("![[")) inline.push(leaf);
+        });
+        if (inline.length === start) inline.push(schema.text(" "));
       }
     });
     const p = normalizeTextblock(

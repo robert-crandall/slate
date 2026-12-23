@@ -229,8 +229,8 @@ const MathInlineNode = Node.create({
   },
 });
 
-// Allow links through block conversions and joins until appendTransaction expands them.
-const literalBlockContent = "(text | wikiLink)*";
+// Allow links and inline source through conversions and joins until appendTransaction expands them.
+const literalBlockContent = "(text | wikiLink | rawInline)*";
 const EditorCodeBlock = CodeBlock.extend({ content: literalBlockContent });
 
 const MathBlockNode = Node.create({
@@ -367,7 +367,10 @@ const RawInlineNode = Node.create({
 });
 
 // The Markdown parser keeps standalone embeds as blocks and inline embeds as raw source.
-export function imageEmbedView(path: string, generation: number, revision: number): NodeViewConstructor {
+export function imageEmbedView(
+  resolve: (target: string) => string,
+  mounted: Set<() => void>,
+): NodeViewConstructor {
   return (node) => {
     const { dom: chip } = DOMSerializer.renderSpec(document, node.type.spec.toDOM!(node));
     const source = String(node.attrs.source ?? "");
@@ -384,12 +387,18 @@ export function imageEmbedView(path: string, generation: number, revision: numbe
     const size = alias?.match(/^([1-9]\d*)(?:x([1-9]\d*))?$/);
     if (size) {
       image.width = Number(size[1]);
-      if (size[2]) image.height = Number(size[2]);
+      if (size[2]) image.style.aspectRatio = `${size[1]} / ${size[2]}`;
     }
     image.onerror = () => { dom.replaceChildren(chip); };
-    image.src = `notes-vault://embed/?generation=${generation}&revision=${revision}&note=${encodeURIComponent(path)}&target=${encodeURIComponent(target)}`;
-    dom.appendChild(image);
-    return { dom };
+    const refresh = () => {
+      const src = resolve(target);
+      if (src === image.getAttribute("src")) return;
+      image.src = src;
+      dom.replaceChildren(image);
+    };
+    mounted.add(refresh);
+    refresh();
+    return { dom, destroy: () => { mounted.delete(refresh); } };
   };
 }
 
@@ -424,6 +433,11 @@ function createCodeBlockChromeExtension(callbacks: EditorCallbacks) {
             if (!end || end.b <= from) return null;
             const tr = state.tr;
             doc.nodesBetween(from, end.b, (node, pos, parent) => {
+              if (node.type === schema.nodes.rawInline && parent?.type.spec.code) {
+                const start = tr.mapping.map(pos);
+                tr.insertText(node.attrs.source, start, start + node.nodeSize);
+                return;
+              }
               if (node.type !== schema.nodes.wikiLink) return;
               // Only unescaped pipes split a table cell. Saved aliases can already contain \|.
               const unsafeTableAlias = /(?:^|[^\\])(?:\\\\)*\|/.test(node.attrs.alias ?? "") &&

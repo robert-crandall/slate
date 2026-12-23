@@ -134,22 +134,27 @@ function emitSave() {
 }
 
 let imageRevision = 0;
+const mountedEmbeds = new Set<() => void>();
+const embed = imageEmbedView(target =>
+  `notes-vault://embed/?generation=${currentGeneration}&revision=${imageRevision}&note=${encodeURIComponent(currentPath)}&target=${encodeURIComponent(target)}`,
+  mountedEmbeds,
+);
+editor.view.setProps({ nodeViews: { ...editor.view.props.nodeViews, embed, rawInline: embed } });
 
-// Rebind reused nodes without replacing the document or clearing undo history.
-function refreshImageEmbeds(path = currentPath, generation = currentGeneration) {
-  const embed = imageEmbedView(path, generation, ++imageRevision);
-  editor.view.setProps({ nodeViews: { ...editor.view.props.nodeViews, embed, rawInline: embed } });
+function refreshImageEmbeds() {
+  for (const refresh of mountedEmbeds) refresh();
 }
 
 window.notesBridge = {
-  refreshImageEmbeds,
+  refreshImageEmbeds() {
+    imageRevision++;
+    refreshImageEmbeds();
+  },
   loadDocument({ markdown, path, readOnly, generation }) {
-    if (path !== currentPath || generation !== currentGeneration) {
-      refreshImageEmbeds(path, generation);
-    }
     // A conflict copy changes the save destination, not the document or its undo stack.
     if (currentGeneration === generation) {
       currentPath = path;
+      refreshImageEmbeds();
       return;
     }
     if (saveTimer !== null) {
@@ -164,6 +169,8 @@ window.notesBridge = {
     lastParse = parsed;
     editor.setEditable(!readOnly);
     loadNoteContent(editor, parsed);
+    // ProseMirror may reuse identical nodes across notes with different image paths.
+    refreshImageEmbeds();
     window.scrollTo({ top: 0 });
     isLoading = false;
     findBar.reset();

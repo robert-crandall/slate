@@ -111,13 +111,17 @@ final class VaultStoreFileActionsTests: XCTestCase {
             const editor = document.querySelector('.ProseMirror');
             const images = [...editor.querySelectorAll('img')];
             await Promise.all(images.map(i => i.decode()));
+            const sizes = images.map(i => [i.closest('p') ? 'inline' : 'block', i.naturalWidth, i.offsetWidth, i.offsetHeight].join(':'));
             const p = editor.querySelector('p');
+            p.style.width = '150px';
+            sizes.push([images[1].offsetWidth, images[1].offsetHeight].join(':'));
+            p.style.removeProperty('width');
             editor.focus();
             getSelection().collapse(p.firstChild, 6);
             document.execCommand('insertText', false, '!');
-            return images.map(i => [i.closest('p') ? 'inline' : 'block', i.naturalWidth, i.offsetWidth, i.offsetHeight].join(':'));
+            return sizes;
             """, arguments: [:], in: nil, contentWorld: .page)
-        XCTAssertEqual(result as? [String], ["block:1:300:300", "inline:1:300:200"])
+        XCTAssertEqual(result as? [String], ["block:1:300:300", "inline:1:300:200", "150:100"])
         let flushed = await withCheckedContinuation { continuation in
             bridge.flushSave { continuation.resume(returning: $0) }
         }
@@ -136,7 +140,11 @@ final class VaultStoreFileActionsTests: XCTestCase {
         try writeNote("B/Second.md", content: source)
         try writeNote("B/Fallback.md", content: chips.map { "![[\($0)]]" }.joined(separator: "\n\n")
                       + "\n\nInline ![[bad.png]] and ![[Note]]\n\n![[./Assets/only.svg]]\n\n![old](old%20image.svg)\n")
-        try image("B/old image.svg", width: 12)
+        try image("Assets/old image.svg", width: 12)
+        try FileManager.default.createSymbolicLink(
+            at: vaultRoot.appendingPathComponent("B/old image.svg"),
+            withDestinationURL: vaultRoot.appendingPathComponent("Assets/old image.svg")
+        )
         let caseSensitive = try vaultRoot.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
             .volumeSupportsCaseSensitiveNames
         try image(caseSensitive == false ? "A/Same.SVG" : "A/same.svg", width: 2)
@@ -181,6 +189,8 @@ final class VaultStoreFileActionsTests: XCTestCase {
             for target in fallback { XCTAssertTrue(text.contains("![[\(target)]]"), target) }
         }
         try await check([2, 2])
+        store.openWikiLink("B/Fallback")
+        try await check([4, 12], fallback: chips + ["Note"])
         store.openWikiLink("B/Second")
         try await check([3, 3])
         let original = vaultRoot.appendingPathComponent("same.svg")
@@ -197,6 +207,14 @@ final class VaultStoreFileActionsTests: XCTestCase {
         try await check([], fallback: ["same.svg"])
         store.openWikiLink("B/Fallback")
         try await check([4, 12], fallback: chips + ["Note"])
+        let retained = try await web.evaluateJavaScript("""
+            (() => {
+              const original = document.querySelector('img[alt="old"]');
+              window.notesBridge.refreshImageEmbeds();
+              return original !== null && original.isConnected;
+            })()
+            """) as? Bool
+        XCTAssertEqual(retained, true)
         let other = tempRoot.appendingPathComponent("other")
         try writeNote("B/Second.md", content: source, in: other)
         try image("same.svg", width: 11, in: other)

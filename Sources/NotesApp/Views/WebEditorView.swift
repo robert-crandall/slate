@@ -76,7 +76,12 @@ final class VaultAssetSchemeHandler: NSObject, WKURLSchemeHandler {
         guard url.host?.isEmpty != false else { return nil }
         // Markdown destinations can already contain escapes before the editor encodes the URL.
         let path = url.path(percentEncoded: false)
-        return VaultImageIndex.relativePath(path.removingPercentEncoding ?? path)
+        guard let relative = VaultImageIndex.relativePath(path.removingPercentEncoding ?? path) else { return nil }
+        let vault = store.vaultURL.standardizedFileURL.resolvingSymlinksInPath()
+        let resolved = vault.appendingPathComponent(relative).resolvingSymlinksInPath().path
+        let prefix = vault.path.hasSuffix("/") ? vault.path : vault.path + "/"
+        guard resolved.hasPrefix(prefix) else { return nil }
+        return String(resolved.dropFirst(prefix.count))
     }
 
     private func read(_ path: String) throws -> Data {
