@@ -305,7 +305,7 @@ function directive(
     : open + eol + prefix + inner + eol + prefix + fence;
 }
 
-function wikiInner(node: Node, inTable: boolean): string {
+export function wikiInner(node: Node, inTable: boolean): string {
   const a = node.attrs as {
     target: string;
     heading: string | null;

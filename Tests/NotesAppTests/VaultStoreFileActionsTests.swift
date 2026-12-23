@@ -95,6 +95,8 @@ final class VaultStoreFileActionsTests: XCTestCase {
         for _ in 0..<100 where !bridge.isReady { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertTrue(bridge.isReady)
         try writeNote("Work/Plan.md")
+        for n in 1...20 { try writeNote("Zebra/A\(n).md") }
+        try writeNote("Zebra.md")
         store.reloadVault()
         bridge.setWikiLinks(store.wikiLinks)
         let result = try await web.callAsyncJavaScript("""
@@ -124,6 +126,13 @@ final class VaultStoreFileActionsTests: XCTestCase {
             key('Enter');
             await type(' [[home/');
             menu.querySelector('button').dispatchEvent(new MouseEvent('mousedown', {bubbles:true, cancelable:true}));
+            await type(' [[Note]] [[Note|alias]] [[Note#Heading]] [[The example.com page]]');
+            if (editor.querySelectorAll('.wiki-link').length !== 7) return editor.innerHTML;
+            await type(' **[[Note]]** [[zebra');
+            if (menu.children.length !== 20 || menu.querySelector('.is-active .slash-item-label')?.textContent !== 'Zebra') return 'exact match missing';
+            key('Enter');
+            await type(' https://example.org ');
+            if (!editor.querySelector('a.md-link')) return 'ordinary URL did not autolink';
             return selected;
             """, arguments: [:], in: nil, contentWorld: .page) as? String
         let selected = try XCTUnwrap(result)
@@ -133,7 +142,33 @@ final class VaultStoreFileActionsTests: XCTestCase {
         }
         XCTAssertTrue(flushed)
         let saved = try NoteFile.read(vaultRoot.appendingPathComponent("Draft.md"))
-        XCTAssertEqual(saved.trimmingCharacters(in: .newlines), "[[Plan]] [[\(selected.dropLast(3))]] [[Home/Plan]]")
+        let expected = "[[Plan]] [[\(selected.dropLast(3))]] [[Home/Plan]] [[Note]] [[Note|alias]] "
+            + "[[Note#Heading]] [[The example.com page]] **[[Note]]** [[Zebra]] https://example.org"
+        XCTAssertEqual(saved.trimmingCharacters(in: .newlines), expected)
+    }
+
+    func testWikiLinkLiteralExtensionAndArchivedPathFallbacks() throws {
+        try writeNote("Work/Plan.md.md")
+        try writeNote("Active/Old.md")
+        try writeNote("_archive/Old.md")
+        try writeNote("References.md", content: "[[Plan.md]] [[_archive/Old]]")
+        let store = makeStore()
+        store.openWikiLink("Plan.md")
+        XCTAssertEqual(store.selectedNoteID, "Work/Plan.md.md")
+        XCTAssertEqual(store.backlinksForSelectedNote.map(\.id), ["References.md"])
+        store.openWikiLink("_archive/Old.md")
+        XCTAssertEqual(store.selectedNoteID, "_archive/Old.md")
+        XCTAssertEqual(store.backlinksForSelectedNote.map(\.id), ["References.md"])
+    }
+
+    func testWikiLinkBacklinksRespectEscapedBracketsAndBackslashPairs() throws {
+        try writeNote("Plan.md")
+        try writeNote("Alias.md", content: #"[[Plan|a\]b]]"#)
+        try writeNote("Pair.md", content: #"\\[[Plan]]"#)
+        try writeNote("Escaped.md", content: #"\[[Plan]]"#)
+        let store = makeStore()
+        store.openWikiLink("Plan")
+        XCTAssertEqual(store.backlinksForSelectedNote.map(\.id), ["Alias.md", "Pair.md"])
     }
 
     func testWikiLinkSuggestionsOpenOnlyTheirOwnBacklinks() throws {

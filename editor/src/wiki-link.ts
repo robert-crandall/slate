@@ -1,7 +1,9 @@
-import { InputRule, type Range } from "@tiptap/core";
+import { findParentNodeClosestToPos, InputRule, type Range } from "@tiptap/core";
 import { closeHistory } from "@tiptap/pm/history";
-import type { EditorState } from "@tiptap/pm/state";
+import type { Node } from "@tiptap/pm/model";
+import type { EditorState, Transaction } from "@tiptap/pm/state";
 import { parseWikiTarget } from "../vendor/lydie-markdown/src/parse";
+import { wikiInner } from "../vendor/lydie-markdown/src/serialize";
 
 export interface WikiSuggestion {
   title: string;
@@ -9,8 +11,12 @@ export interface WikiSuggestion {
   target: string;
 }
 
-function wikiText(state: EditorState, range: Range) {
-  const start = state.doc.resolve(range.from);
+export function wikiSyntax(node: Node) {
+  return "[[" + wikiInner(node, false) + "]]";
+}
+
+function wikiText(doc: Node, range: Range, alias?: string | null) {
+  const start = doc.resolve(range.from);
   const text = start.nodeAfter;
   const prefix = start.nodeBefore?.text ?? "";
   // Never swallow an atom, a mark boundary, an escape, or an embed prefix.
@@ -19,12 +25,25 @@ function wikiText(state: EditorState, range: Range) {
       text.marks.some(mark => mark.type.spec.code || mark.type.name === "link")) return null;
   // Inline code only acquires a code mark when the closing backtick is typed.
   if ((prefix.match(/`+/g)?.length ?? 0) % 2 !== 0) return null;
+  // Tables flatten nested blocks to text and escape only the alias separator.
+  const cell = findParentNodeClosestToPos(start, node =>
+    node.type === doc.type.schema.nodes.tableCell || node.type === doc.type.schema.nodes.tableHeader);
+  if (cell && (cell.depth !== start.depth - 1 || alias?.includes("|"))) return null;
   return text;
 }
 
+export function preventWikiAutolink(tr: Transaction) {
+  if (!tr.docChanged || !tr.selection.empty) return;
+  const { $from } = tr.selection;
+  const match = /\[\[[^\[\]\r\n]*\s$/.exec($from.nodeBefore?.text ?? "");
+  if (match && wikiText(tr.doc, { from: $from.pos - match[0].length, to: $from.pos })) {
+    tr.setMeta("preventAutolink", true);
+  }
+}
+
 function replaceWikiText(state: EditorState, range: Range, value: string) {
-  const text = wikiText(state, range);
   const attrs = parseWikiTarget(value);
+  const text = wikiText(state.doc, range, attrs.alias);
   if (!text || !attrs.target.trim() || value.endsWith("\\")) return null;
   const link = state.schema.nodes.wikiLink.create(attrs, null, text.marks);
   return closeHistory(state.tr.replaceWith(range.from, range.to, link));
@@ -43,7 +62,7 @@ export function wikiTrigger(state: EditorState) {
   const match = /\[\[([^\[\]\r\n#|\\]*)$/.exec($from.nodeBefore?.text ?? "");
   if (!match) return null;
   const range = { from: $from.pos - match[0].length, to: $from.pos };
-  return wikiText(state, range) ? { range, query: match[1] } : null;
+  return wikiText(state.doc, range) ? { range, query: match[1] } : null;
 }
 
 export function completeWikiLink(state: EditorState, target: string) {

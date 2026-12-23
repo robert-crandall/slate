@@ -250,20 +250,21 @@ export class SlashMenuController {
   }
 
   private wikiMatches(query: string): MenuItem[] {
-    const matches: MenuItem[] = [];
+    const exact: WikiSuggestion[] = [];
+    const matches: WikiSuggestion[] = [];
     for (const note of this.notes) {
-      if (!note.path.normalize().toLowerCase().includes(query)) continue;
-      matches.push({
-        label: note.title,
-        description: note.path,
-        run: (editor) => {
-          const tr = completeWikiLink(editor.state, note.target);
-          if (tr) editor.view.dispatch(tr.scrollIntoView());
-        },
-      });
-      if (matches.length === 20) break;
+      if (query && note.title.normalize().toLowerCase() === query) exact.push(note);
+      else if (matches.length < 20 && note.path.normalize().toLowerCase().includes(query)) matches.push(note);
+      if (exact.length === 20 || (!query && matches.length === 20)) break;
     }
-    return matches;
+    return [...exact, ...matches].slice(0, 20).map(note => ({
+      label: note.title,
+      description: note.path,
+      run: (editor) => {
+        const tr = completeWikiLink(editor.state, note.target);
+        if (tr) editor.view.dispatch(tr.scrollIntoView());
+      },
+    }));
   }
 
   private openAndPosition() {

@@ -23,7 +23,7 @@ final class WikiLinkIndex {
         }
         for key in ambiguous { destinations.removeValue(forKey: key) }
         // A vault-relative path always wins, even when it's another note's suffix.
-        for note in notes where !note.isArchived {
+        for note in notes {
             destinations[Self.stem(note.id).lowercased()] = note.id
         }
         for note in notes where !note.isArchived {
@@ -59,14 +59,16 @@ final class WikiLinkIndex {
     }
 
     func resolve(_ target: String) -> String? {
-        destinations[Self.stem(target.trimmingCharacters(in: .whitespacesAndNewlines)).lowercased()]
+        let key = target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return destinations[Self.stem(key)] ?? destinations[key]
     }
 
     func links(to id: String, in content: String) -> Bool {
         guard content.contains("[[") else { return false }
-        let link = #/\[\[([^\[\]\r\n#|]+?)(?:(?:#|\\?\|)[^\[\]\r\n]*)?\]\]/#
+        let link = #/\[\[([^\[\]\r\n#|]+?)(?:(?:#|\\?\|)(?:\\[^\[\r\n]|[^\[\]\\\r\n])*)?\]\]/#
         return content.matches(of: link).contains { match in
-            content[..<match.range.lowerBound].last != "\\" && resolve(String(match.1)) == id
+            let escapes = content[..<match.range.lowerBound].reversed().prefix { $0 == "\\" }
+            return escapes.count.isMultiple(of: 2) && resolve(String(match.1)) == id
         }
     }
 }

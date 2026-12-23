@@ -85,6 +85,58 @@ test("the closing backtick still turns a literal link into inline code", () => {
   expect(result.source.trimEnd()).toBe("`see [[Note]]`");
 });
 
+test("bold delimiters around a typed link format the link, not the surrounding text", () => {
+  const { editor, original } = createEditor();
+  const source = "See **[[Note]]** now";
+  type(editor, source);
+  expect(editor.getJSON()).toEqual(parse(source).doc.toJSON());
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe(source);
+});
+
+test("plain text copy and Code Block keep the full syntax of links around the cursor", () => {
+  const { editor, original } = createEditor();
+  const source = "See [[One#Heading|alias]] and [[Two#^block]]";
+  type(editor, source);
+  editor.commands.selectAll();
+  const copy = editor.extensionManager.plugins.find(plugin => plugin.props.clipboardTextSerializer);
+  if (!copy?.props.clipboardTextSerializer) throw new Error("No clipboard text serializer");
+  expect(copy.props.clipboardTextSerializer.call(copy, editor.state.selection.content(), editor.view)).toBe(source);
+  editor.commands.setTextSelection(6);
+  editor.commands.toggleCodeBlock();
+  expect(editor.isActive("codeBlock")).toBe(true);
+  expect(editor.state.doc.textContent).toBe(source);
+  expect(save({ original, doc: editor.getJSON() }).source).toContain("\n" + source + "\n");
+});
+
+test("a list in a table keeps literal link text and does not offer completion", () => {
+  const { editor, original } = createEditor("| Header |\n| --- |\n| Row |\n");
+  editor.state.doc.descendants((node, pos) => {
+    if (node.text === "Row") editor.commands.setTextSelection(pos);
+  });
+  type(editor, "- [[No");
+  expect(editor.isActive("bulletList")).toBe(true);
+  expect(completeWikiLink(editor.state, "Note")).toBeNull();
+  type(editor, "te]] ");
+  expect(editor.state.doc.textContent).toContain("[[Note]] Row");
+  const result = save({ original, doc: editor.getJSON() });
+  expect(parse(result.source).doc.textContent).toContain("[[Note]] Row");
+});
+
+test("table cells convert a single alias but keep an extra pipe literal in the same cell", () => {
+  const { editor, original } = createEditor("| Header | Next |\n| --- | --- |\n| Row | End |\n");
+  editor.state.doc.descendants((node, pos) => {
+    if (node.text === "Row") editor.commands.setTextSelection(pos);
+  });
+  type(editor, "[[Note|alias]] [[Note|a|b]] ");
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.verified).toBe(true);
+  expect(result.source).toContain("[[Note\\|alias]]");
+  const row = parse(result.source).doc.firstChild!.lastChild!;
+  expect(row.childCount).toBe(2);
+  expect(row.firstChild!.textContent).toContain("[[Note|a|b]] Row");
+  expect(row.lastChild!.textContent).toBe("End");
+});
+
 for (const prefix of ["!", "\\", "code", "codeBlock"]) {
   test("no suggestions or conversion in " + prefix, () => {
     const { editor } = createEditor();

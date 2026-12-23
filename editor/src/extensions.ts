@@ -10,7 +10,7 @@ import { Table, TableRow, TableHeader, TableCell } from "@tiptap/extension-table
 import TaskList from "@tiptap/extension-task-list";
 import TaskItem from "@tiptap/extension-task-item";
 import { FindHighlightExtension } from "./find-bar";
-import { wikiLinkInputRule } from "./wiki-link";
+import { preventWikiAutolink, wikiLinkInputRule, wikiSyntax } from "./wiki-link";
 
 export interface EditorCallbacks {
   onOpenWikiLink: (target: string, heading: string | null) => void;
@@ -125,6 +125,18 @@ function createWikiLinkNode(callbacks: EditorCallbacks) {
     selectable: true,
     addInputRules() {
       return [wikiLinkInputRule];
+    },
+    dispatchTransaction({ transaction, next }) {
+      preventWikiAutolink(transaction);
+      next(transaction);
+    },
+    // Input rules compare their text to ProseMirror's textBetween, one position per atom.
+    // Clipboard and getText requests include a range and need the full link instead.
+    extendNodeSchema(extension) {
+      return extension.name === "wikiLink" ? { leafText: () => "\ufffc" } : {};
+    },
+    renderText(props) {
+      return "range" in props ? wikiSyntax(props.node) : "\ufffc";
     },
     addAttributes() {
       return {
@@ -364,6 +376,23 @@ function createVaultImageExtension(callbacks: EditorCallbacks) {
 function createCodeBlockChromeExtension(callbacks: EditorCallbacks) {
   return Extension.create({
     name: "codeBlockChrome",
+    addCommands() {
+      return {
+        toggleCodeBlock: attributes => ({ tr, commands }) => {
+          // Code blocks accept only text. Expand links throughout each affected block first.
+          const { $from, $to } = tr.selection;
+          const from = $from.parent.isTextblock ? $from.start() : $from.pos;
+          const to = $to.parent.isTextblock ? $to.end() : $to.pos;
+          const firstStep = tr.steps.length;
+          tr.doc.nodesBetween(from, to, (node, pos) => {
+            if (node.type.name !== "wikiLink") return;
+            const start = tr.mapping.slice(firstStep).map(pos);
+            tr.replaceWith(start, start + node.nodeSize, node.type.schema.text(wikiSyntax(node)));
+          });
+          return commands.toggleNode("codeBlock", "paragraph", attributes);
+        },
+      };
+    },
     addProseMirrorPlugins() {
       return [
         new Plugin({
