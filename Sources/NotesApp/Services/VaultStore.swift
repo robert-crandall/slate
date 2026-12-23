@@ -900,15 +900,21 @@ final class VaultStore {
 
     // MARK: - Editing & Auto-save
 
+    private func discardRevertedDraft(for noteID: String) {
+        guard failedSaveDrafts.removeValue(forKey: noteID) != nil else { return }
+        // The draft may have kept a deleted note indexed. Flush pending edits before replacing it.
+        reloadVault(autoSelectFallback: selectedNoteID != nil)
+    }
+
     func updateEditorText(_ newText: String) {
         guard !newText.utf8.elementsEqual(editorText.utf8) else { return }
         editorText = newText
 
         guard let noteID = selectedNoteID else { return }
         if sessions[noteID]?.baseline.elementsEqual(newText.utf8) == true {
-            failedSaveDrafts.removeValue(forKey: noteID)
             saveTask?.cancel()
             saveTask = nil
+            discardRevertedDraft(for: noteID)
             return
         }
 
@@ -959,7 +965,7 @@ final class VaultStore {
         do {
             guard let session = sessions[noteID] else { throw CocoaError(.fileReadUnknown) }
             if data == session.baseline {
-                failedSaveDrafts.removeValue(forKey: noteID)
+                discardRevertedDraft(for: noteID)
                 return true
             }
             let destination = try indexedNoteURL(fileURL)
