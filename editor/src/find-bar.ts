@@ -1,5 +1,6 @@
 import { Extension } from "@tiptap/core";
 import type { Editor } from "@tiptap/core";
+import { closeHistory } from "@tiptap/pm/history";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import type { Node as PMNode } from "@tiptap/pm/model";
@@ -18,20 +19,70 @@ interface FindPluginState {
 
 export const findPluginKey = new PluginKey<FindPluginState>("notesFind");
 
+// Lowercasing can expand a character (İ -> i + combining dot). Both units
+// refer to the same original character, not the text that follows it.
+function originalOffsets(text: string) {
+  const offsets: MatchRange[] = [];
+  let from = 0;
+  for (const char of text) {
+    const to = from + char.length;
+    const length = char.toLowerCase().length;
+    for (let i = 0; i < length; i++) offsets.push({ from, to });
+    from = to;
+  }
+  return offsets;
+}
+
 function computeMatches(doc: PMNode, query: string): MatchRange[] {
   const needle = query.trim().toLowerCase();
-  if (!needle) return [];
+  if (!needle || /^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/.test(needle)) return [];
   const matches: MatchRange[] = [];
-  doc.descendants((node, pos) => {
-    if (!node.isText || !node.text) return;
-    const haystack = node.text.toLowerCase();
-    let idx = haystack.indexOf(needle);
-    while (idx !== -1) {
-      matches.push({ from: pos + idx, to: pos + idx + needle.length });
-      idx = haystack.indexOf(needle, idx + Math.max(1, needle.length));
+  let text = "";
+  let start = 0;
+  function flush() {
+    const haystack = text.toLowerCase();
+    const offsets = haystack.length === text.length ? null : originalOffsets(text);
+    let i = haystack.indexOf(needle);
+    while (i !== -1) {
+      const end = i + needle.length;
+      matches.push({
+        from: start + (offsets ? offsets[i].from : i),
+        to: start + (offsets ? offsets[end - 1].to : end),
+      });
+      // Never reuse part of an expanded character in the next match.
+      i = end;
+      while (offsets && offsets[i]?.from === offsets[end - 1].from) i++;
+      i = haystack.indexOf(needle, i);
     }
+  }
+  doc.descendants((node, pos) => {
+    if (!node.isText) return !node.isAtom;
+    // Marks take no space in the document. Atoms and block boundaries do.
+    if (pos !== start + text.length) {
+      flush();
+      start = pos;
+      text = "";
+    }
+    text += node.text;
   });
+  flush();
   return matches;
+}
+
+export function replaceMatches(editor: Editor, replacement: string, all: boolean): number {
+  const state = findPluginKey.getState(editor.state);
+  if (!editor.isEditable || !state?.matches.length) return 0;
+  const matches = all ? state.matches : [state.matches[state.activeIndex]];
+  const { tr, doc, schema } = editor.state;
+  for (let i = matches.length - 1; i >= 0; i--) {
+    const { from, to } = matches[i];
+    if (replacement) tr.replaceWith(from, to, schema.text(replacement, doc.nodeAt(from)!.marks));
+    else tr.delete(from, to);
+  }
+  tr.setMeta(findPluginKey, { advanceFrom: all ? 0 : matches[0].from + replacement.length });
+  editor.view.dispatch(closeHistory(tr).setMeta("preventAutolink", true));
+  editor.view.dispatch(closeHistory(editor.state.tr));
+  return matches.length;
 }
 
 function buildDecorations(doc: PMNode, matches: MatchRange[], activeIndex: number): DecorationSet {
@@ -60,18 +111,17 @@ export const FindHighlightExtension = Extension.create({
           }),
           apply(tr, prev) {
             const meta = tr.getMeta(findPluginKey) as
-              | { query?: string; activeIndex?: number }
+              | { query?: string; activeIndex?: number; advanceFrom?: number }
               | undefined;
             if (!meta && !tr.docChanged) return prev;
 
-            const query = meta?.query !== undefined ? meta.query : prev.query;
-            const matches = computeMatches(tr.doc, query);
-            let activeIndex = meta?.activeIndex !== undefined ? meta.activeIndex : prev.activeIndex;
-            if (matches.length === 0) {
-              activeIndex = 0;
-            } else {
-              activeIndex = ((activeIndex % matches.length) + matches.length) % matches.length;
-            }
+            const query = meta?.query ?? prev.query;
+            const matches = tr.docChanged || query !== prev.query ? computeMatches(tr.doc, query) : prev.matches;
+            const advanceFrom = meta?.advanceFrom;
+            const index = advanceFrom === undefined
+              ? meta?.activeIndex ?? prev.activeIndex
+              : matches.findIndex(match => match.from >= advanceFrom);
+            const activeIndex = index >= 0 && index < matches.length ? index : 0;
             return {
               query,
               activeIndex,
@@ -91,93 +141,90 @@ export const FindHighlightExtension = Extension.create({
 });
 
 export class FindBarController {
-  private editor: Editor;
-  private rootEl: HTMLDivElement;
-  private inputEl: HTMLInputElement;
-  private countEl: HTMLSpanElement;
-  private isOpen = false;
+  private rootEl = document.querySelector<HTMLElement>(".find-bar")!;
+  private inputEl = this.rootEl.querySelector<HTMLInputElement>(".find-input")!;
+  private countEl = this.rootEl.querySelector(".find-count")!;
+  private row = this.rootEl.querySelector<HTMLElement>("#replace-row")!;
+  private replacement = this.row.querySelector("input")!;
+  private status = this.rootEl.querySelector('[role="status"]')!;
+  private toggle = this.rootEl.querySelector<HTMLButtonElement>('[name="toggle"]')!;
+  private replaceBtn = this.row.querySelector<HTMLButtonElement>('[name="replace"]')!;
+  private allBtn = this.row.querySelector<HTMLButtonElement>('[name="replace-all"]')!;
 
-  constructor(editor: Editor) {
-    this.editor = editor;
-    this.rootEl = document.createElement("div");
-    this.rootEl.className = "find-bar";
-    this.rootEl.hidden = true;
-
-    this.inputEl = document.createElement("input");
-    this.inputEl.type = "text";
-    this.inputEl.className = "find-input";
-    this.inputEl.placeholder = "Find in note…";
-    this.inputEl.setAttribute("aria-label", "Find in note");
-
-    this.countEl = document.createElement("span");
-    this.countEl.className = "find-count";
-
-    const prevBtn = this.makeButton("↑", "Previous match (Shift+Enter)", () => this.step(-1));
-    const nextBtn = this.makeButton("↓", "Next match (Enter)", () => this.step(1));
-    const closeBtn = this.makeButton("×", "Close (Esc)", () => this.close());
-
-    this.rootEl.append(this.inputEl, this.countEl, prevBtn, nextBtn, closeBtn);
-    document.body.appendChild(this.rootEl);
-
-    this.inputEl.addEventListener("input", () => {
-      this.setQuery(this.inputEl.value, 0, true);
-    });
-
-    this.inputEl.addEventListener("keydown", (e) => {
+  constructor(private editor: Editor) {
+    this.rootEl.querySelector('[name="previous"]')!.addEventListener("click", () => this.step(-1));
+    this.rootEl.querySelector('[name="next"]')!.addEventListener("click", () => this.step(1));
+    this.rootEl.querySelector('[name="close"]')!.addEventListener("click", () => this.close());
+    this.toggle.onclick = () => {
+      this.expand(this.row.hidden);
+      (this.row.hidden || !this.inputEl.value ? this.inputEl : this.replacement).focus();
+    };
+    this.replaceBtn.onclick = () => this.replace(false);
+    this.allBtn.onclick = () => this.replace(true);
+    this.inputEl.oninput = () => this.setQuery(this.inputEl.value, 0, true);
+    this.replacement.oninput = () => { this.status.textContent = ""; };
+    this.rootEl.addEventListener("keydown", (e) => {
+      if (e.isComposing) return;
       if (e.key === "Escape") {
         e.preventDefault();
         this.close();
-      } else if (e.key === "Enter") {
+      } else if (e.key === "Enter" && e.target instanceof HTMLInputElement) {
         e.preventDefault();
-        this.step(e.shiftKey ? -1 : 1);
+        if (e.target === this.replacement) this.replace(false);
+        else this.step(e.shiftKey ? -1 : 1);
       }
     });
 
     window.addEventListener("keydown", (e) => {
-      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "f") {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && (e.key.toLowerCase() === "f" || (e.altKey && e.code === "KeyF"))) {
         e.preventDefault();
-        this.open();
+        this.open(e.altKey);
       }
     });
+    editor.on("update", () => this.refresh());
   }
 
-  private makeButton(label: string, title: string, onClick: () => void): HTMLButtonElement {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "find-btn";
-    btn.textContent = label;
-    btn.title = title;
-    btn.addEventListener("click", onClick);
-    return btn;
+  private expand(show: boolean) {
+    this.row.hidden = !show;
+    this.toggle.setAttribute("aria-expanded", String(show));
+    this.status.textContent = "";
   }
 
-  open() {
-    this.isOpen = true;
+  open(withReplace = false) {
+    const seedFromSelection = this.rootEl.hidden || this.editor.view.hasFocus();
     this.rootEl.hidden = false;
+    this.expand(withReplace && this.editor.isEditable);
     const { from, to } = this.editor.state.selection;
-    if (to > from && to - from < 80) {
+    if (seedFromSelection && to > from && to - from < 80) {
       const selected = this.editor.state.doc.textBetween(from, to, " ", () => "").trim();
       if (selected && !selected.includes("\n")) {
         this.inputEl.value = selected;
-        this.setQuery(selected, 0, false);
       }
     }
+    if (seedFromSelection) this.reset();
     this.inputEl.focus();
     this.inputEl.select();
-    this.refreshCount();
   }
 
   close() {
-    if (!this.isOpen) return;
-    this.isOpen = false;
+    if (this.rootEl.hidden) return;
     this.rootEl.hidden = true;
     this.setQuery("", 0, false);
-    this.editor.commands.focus();
+    this.editor.view.focus();
   }
 
   reset() {
-    if (!this.isOpen) return;
+    if (this.rootEl.hidden) return;
     this.setQuery(this.inputEl.value, 0, false);
+  }
+
+  private replace(all: boolean) {
+    if (this.rootEl.hidden || this.row.hidden) return;
+    const count = replaceMatches(this.editor, this.replacement.value, all);
+    if (!count) return;
+    this.refresh();
+    if (all) this.status.textContent = `Replaced ${count} ${count === 1 ? "match" : "matches"}`;
+    else this.scrollToActive();
   }
 
   step(delta: number) {
@@ -190,12 +237,16 @@ export class FindBarController {
   private setQuery(query: string, activeIndex: number, scroll: boolean) {
     const tr = this.editor.state.tr.setMeta(findPluginKey, { query, activeIndex });
     this.editor.view.dispatch(tr);
-    this.refreshCount();
+    this.refresh();
     if (scroll) this.scrollToActive();
   }
 
-  private refreshCount() {
+  refresh() {
+    if (this.rootEl.hidden) return;
     const state = findPluginKey.getState(this.editor.state);
+    this.status.textContent = "";
+    this.toggle.disabled = this.replacement.disabled = !this.editor.isEditable;
+    this.replaceBtn.disabled = this.allBtn.disabled = !this.editor.isEditable || !state?.matches.length;
     if (!state || !state.query.trim()) {
       this.countEl.textContent = "";
       return;

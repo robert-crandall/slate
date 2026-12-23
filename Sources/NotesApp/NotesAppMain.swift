@@ -148,6 +148,13 @@ struct NotesAppMain: App {
                 }
                 .keyboardShortcut("f", modifiers: .command)
 
+                Button("Find and Replace…") {
+                    store.editorController.openFind(withReplace: true)
+                }
+                .keyboardShortcut("f", modifiers: [.command, .option])
+                .disabled(store.editorSurfaceMode != .wysiwyg || store.selectedNote == nil ||
+                          store.isSwitchingVault || !store.editorController.isReady || store.editorController.isReadOnly)
+
                 Button("Rename Note…") {
                     store.promptRenameSelectedNote()
                 }

@@ -283,9 +283,10 @@ final class EditorBridgeController {
         webView.evaluateJavaScript("window.notesBridge?.runFormatCommand('\(escaped)')", completionHandler: nil)
     }
 
-    func openFind() {
-        guard isReady, let webView else { return }
-        webView.evaluateJavaScript("window.notesBridge?.openFind()", completionHandler: nil)
+    func openFind(withReplace: Bool = false) {
+        guard isReady, !withReplace || !isReadOnly, let webView else { return }
+        webView.window?.makeFirstResponder(webView)
+        webView.evaluateJavaScript("window.notesBridge?.openFind(\(withReplace))", completionHandler: nil)
     }
 
     var canFlush: Bool {

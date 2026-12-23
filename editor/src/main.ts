@@ -47,7 +47,7 @@ interface NotesBridgeAPI {
   scrollToHeading: (target: number | { heading: string; preferSlug: boolean; path: string; generation: number }) => void;
   runFormatCommand: (cmd: string) => void;
   runTableCommand: (request: { command: string; path: string; generation: number; id: string }) => void;
-  openFind: () => void;
+  openFind: (withReplace?: boolean) => void;
   flushSave: (id: string) => void;
 }
 
@@ -290,8 +290,8 @@ window.notesBridge = {
       currentPath = path;
       closeLinkEditor();
       slashMenu.reset();
-      findBar.reset();
       loadNoteContent(editor, parsed, true);
+      findBar.reset();
       lastParse = parsed;
     } finally {
       isLoading = false;
@@ -307,6 +307,7 @@ window.notesBridge = {
     if (currentGeneration === generation) {
       currentPath = path;
       editor.setEditable(!readOnly, false);
+      findBar.refresh();
       reportTableSelection(true);
       refreshImageEmbeds();
       return;
@@ -353,6 +354,7 @@ window.notesBridge = {
   setReadOnly(readOnly, finishingEdits) {
     if (readOnly && !finishingEdits) imageSession++;
     editor.setEditable(!readOnly, false);
+    findBar.refresh();
     reportTableSelection(true);
     if (readOnly) {
       slashMenu.reset();
@@ -419,8 +421,8 @@ window.notesBridge = {
     }
   },
 
-  openFind() {
-    findBar.open();
+  openFind(withReplace) {
+    findBar.open(withReplace);
   },
 
   flushSave(id) {
