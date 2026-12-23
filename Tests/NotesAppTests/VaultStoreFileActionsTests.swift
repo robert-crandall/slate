@@ -1127,7 +1127,9 @@ final class VaultStoreFileActionsTests: XCTestCase {
             ```
 
             \(String(repeating: "A paragraph.\n\n", count: 90))
-            **EndHere**
+            ```js
+            // EndHere
+            ```
             """
         XCTAssertTrue(store.canPrintNote)
         let job = NotePrintJob(store: store)
@@ -1148,6 +1150,10 @@ final class VaultStoreFileActionsTests: XCTestCase {
                 .concat(document.querySelector('pre .syntax-keyword')?.textContent)
             """)
         XCTAssertEqual(rendered as? [String], ["1000", "1000", "const"])
+        let lastBlock = try await job.webView.evaluateJavaScript("""
+            document.querySelector('.ProseMirror').lastElementChild.innerText.trim()
+            """)
+        XCTAssertEqual(lastBlock as? String, "// EndHere")
         let links = try await job.webView.evaluateJavaScript("Array.from(document.links, link => link.href)")
         XCTAssertEqual(links as? [String], ["https://example.org/"])
         operation.showsPrintPanel = false

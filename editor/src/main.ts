@@ -298,8 +298,8 @@ window.notesBridge = {
     document.documentElement.dataset.mode = "light";
     document.documentElement.dataset.print = "";
     const doc = "doc" in payload ? payload.doc : parse(payload.markdown).doc.toJSON();
-    // Both the parser and the live editor already supply the intended links.
-    editor.chain().setMeta("preventAutolink", true)
+    // Don't auto-link text or add an empty typing paragraph on a new page.
+    editor.chain().setMeta("preventAutolink", true).setMeta("skipTrailingNode", true)
       .setContent(doc, { emitUpdate: false, errorOnInvalidContent: true }).run();
     refreshCodeSyntax(editor.view);
 
