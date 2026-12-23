@@ -66,6 +66,7 @@ export const LabeledLink = Link.extend({
           const autoHref = domain.test(text) ? this.options.defaultProtocol + "://" + text : text;
           const { href: linked, title } = span.mark.attrs;
           if (title != null) return null;
+          if (pasted && linked === href) continue;
           if (inLabel && linked === "mailto:" + text) continue;
           if (!/^https?:\/\//i.test(linked) || linked !== autoHref) return null;
         }

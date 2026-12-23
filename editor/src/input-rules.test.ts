@@ -376,6 +376,14 @@ test.each([
   expect(createEditor(saved.source).editor.getJSON()).toEqual(editor.getJSON());
 });
 
+test("a copied domain with the same HTTPS destination completes a typed link", () => {
+  const { editor, original } = createEditor();
+  type(editor, "[site](");
+  expect(paste(editor, "[example.com](https://example.com)")).toBe(true);
+  type(editor, ")");
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe("[site](https://example.com)");
+});
+
 test.each(["[", "[site]("])("closing a typed link after %s never replaces a different link", prefix => {
   const { editor } = createEditor();
   type(editor, prefix);
