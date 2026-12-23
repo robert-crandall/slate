@@ -73,6 +73,40 @@ final class VaultStoreFileActionsTests: XCTestCase {
         )
     }
 
+    func testReselectingActiveNoteKeepsEditsAndUndoHistoryUntilExplicitReload() throws {
+        let url = try writeNote("Note.md")
+        let store = makeStore()
+        let note = try XCTUnwrap(store.selectedNote)
+        store.updateEditorText("Edited")
+        let generation = store.editorLoadGeneration
+
+        store.selectNote(note)
+
+        XCTAssertEqual(store.editorText, "Edited")
+        XCTAssertEqual(store.editorLoadGeneration, generation)
+
+        try "Replacement".write(to: url, atomically: true, encoding: .utf8)
+        store.reloadSelectedNoteFromDisk()
+        XCTAssertEqual(store.editorText, "Replacement")
+        XCTAssertGreaterThan(store.editorLoadGeneration, generation)
+    }
+
+    func testReopeningFromSidebarUsesLastSavedTextAsUndoBaseline() throws {
+        let url = try writeNote("First.md")
+        try writeNote("Second.md")
+        let store = makeStore()
+        let first = try XCTUnwrap(store.rootLooseNotes.first { $0.id == "First.md" })
+        let second = try XCTUnwrap(store.rootLooseNotes.first { $0.id == "Second.md" })
+        store.selectNote(first)
+        store.updateEditorText("Edited")
+        store.selectNote(second)
+
+        store.selectNote(first)
+        XCTAssertEqual(store.editorText, "Edited")
+        store.selectNote(try XCTUnwrap(store.recentNotes.first { $0.id == first.id }))
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "Edited")
+    }
+
     // MARK: - Note Rename
 
     func testRenameUnselectedNoteFlushesAndUndoTargetsRenamedPathAfterSelectionChange() throws {
