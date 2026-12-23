@@ -297,7 +297,12 @@ window.notesBridge = {
     currentGeneration = payload.generation;
     document.documentElement.dataset.mode = "light";
     document.documentElement.dataset.print = "";
-    const doc = "doc" in payload ? payload.doc : parse(payload.markdown).doc.toJSON();
+    const doc: JSONContent = "doc" in payload ? payload.doc : parse(payload.markdown).doc.toJSON();
+    // A rich snapshot can already include an empty paragraph for typing after the last block.
+    const last = doc.content?.at(-1);
+    if (doc.content && doc.content.length > 1 && last?.type === "paragraph" && !last.content?.length) {
+      doc.content.pop();
+    }
     // Don't auto-link text or add an empty typing paragraph on a new page.
     editor.chain().setMeta("preventAutolink", true).setMeta("skipTrailingNode", true)
       .setContent(doc, { emitUpdate: false, errorOnInvalidContent: true }).run();

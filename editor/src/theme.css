@@ -875,9 +875,6 @@ html[data-print], html[data-print] body {
 [data-print] :is([data-code-controls], .find-bar, .slash-menu, dialog, .ProseMirror-gapcursor),
 [data-print] .ProseMirror p.is-editor-empty:first-child::before { display: none; }
 
-/* The live editor can already have a blank paragraph for typing after the last block. */
-[data-print] .ProseMirror > p:last-child:has(> br.ProseMirror-trailingBreak:only-child) { display: none; }
-
 [data-print] :is(h1, h2, h3, h4, h5, h6, .callout-title) { break-after: avoid; }
 [data-print] :is(img, tr) { break-inside: avoid; }
 [data-print] .ProseMirror img {

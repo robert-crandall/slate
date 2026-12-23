@@ -1084,8 +1084,17 @@ final class VaultStoreFileActionsTests: XCTestCase {
             return [...result, editor.querySelector('h1').textContent];
             """, arguments: [:], in: nil, contentWorld: .page)
         XCTAssertEqual(state as? [String], ["dark", "Uns", "example.com", "Old"])
+        _ = try await web.evaluateJavaScript("""
+            const { state, view } = document.querySelector('.ProseMirror').editor;
+            const line = state.schema.nodes.paragraph.create(null, state.schema.text('Final line\\n'));
+            view.dispatch(state.tr.insert(state.doc.content.size, line));
+            """)
         store.editorController.setReadOnly(true)
         XCTAssertTrue(store.canPrintNote)
+        let readOnlyJob = NotePrintJob(store: store)
+        _ = try await readOnlyJob.prepare()
+        let readOnlyText = try await readOnlyJob.webView.evaluateJavaScript("document.body.innerText")
+        XCTAssertTrue((readOnlyText as? String)?.contains("Final line") == true)
         store.editorLoadGeneration += 1
         do {
             _ = try await NotePrintJob(store: store).prepare()
