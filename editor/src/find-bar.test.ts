@@ -21,7 +21,7 @@ function fixture(source: string) {
     expect(result.verified).toBe(true);
     return result.source;
   }
-  const replace = (text: string, all = false) => replaceMatches(editor, text, all, original);
+  const replace = (text: string, all = false) => replaceMatches(editor, text, all);
   return { editor, find, saved, replace };
 }
 
@@ -120,12 +120,14 @@ test("Markdown and substitution syntax round-trip as literal replacement text", 
   expect(paragraph.firstChild?.marks).toEqual([]);
 });
 
-test("Replace All leaves all matches intact if Markdown would change the result", () => {
-  const { editor, find, replace } = fixture("2\n\nv**2**");
-  find("2");
-  expect(replace("$1", true)).toBeNull();
-  expect(editor.getText()).toBe("2\n\nv2");
-  expect(editor.can().undo()).toBe(false);
+test("deleting a word leaves the rest of the bold span intact", () => {
+  const { editor, find, replace } = fixture("**very important**");
+  find("very");
+  expect(replace("")).toBe(1);
+  expect(editor.getText()).toBe(" important");
+  expect(editor.state.doc.firstChild?.firstChild?.marks[0].type.name).toBe("bold");
+  expect(editor.commands.undo()).toBe(true);
+  expect(editor.getText()).toBe("very important");
 });
 
 test("lowercasing a phrase ignores marks but retains the existing case distinction", () => {
@@ -134,13 +136,22 @@ test("lowercasing a phrase ignores marks but retains the existing case distincti
   expect(find("σ")).toEqual(["σ"]);
 });
 
-test("a replacement cannot strip the rest of a link or literal edge spaces", () => {
-  const { find, replace, saved } = fixture("[red fox](Guide.md)\n");
-  find("fox");
-  expect(replace("")).toBeNull();
-  find("red fox");
-  expect(replace(" ")).toBeNull();
-  expect(saved()).toBe("[red fox](Guide.md)\n");
+test("Replace All changes both sides without touching atoms or hard breaks", () => {
+  const source = "fox![fox](fox.png)fox![[fox.png]]fox[[fox]]fox  \nfox\n\n![[fox.png]]\n\nfox";
+  const { editor, find, replace } = fixture(source);
+  const protectedNodes = () => {
+    const nodes: unknown[] = [];
+    editor.state.doc.descendants(node => {
+      if (node.isAtom && !node.isText) nodes.push(node.toJSON());
+    });
+    return nodes;
+  };
+  const before = protectedNodes();
+  expect(before).toHaveLength(5);
+  expect(find("fox")).toHaveLength(6);
+  expect(replace("", true)).toBe(6);
+  expect(protectedNodes()).toEqual(before);
+  expect(find("fox")).toEqual([]);
 });
 
 test("an unrelated unsaved trailing break does not block replacement", () => {

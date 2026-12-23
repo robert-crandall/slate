@@ -1246,10 +1246,11 @@ final class VaultStoreFileActionsTests: XCTestCase {
             if (editor.querySelector('.wiki-link')?.getAttribute('data-wiki-link') !== 'fox') return 'changed wiki link';
             notesBridge.loadDocument({...next, generation: 1000, readOnly: false, markdown: 'fox  \\nbar'});
             all.click();
-            if (!editor.querySelector('br') || !bar.querySelector('[role=status]').textContent) return 'lost hard break';
+            if (!editor.querySelector('br') || bar.querySelector('[role=status]').textContent !== 'Replaced 1 match')
+              return 'lost hard break';
             return editor.textContent;
             """, arguments: [:], in: nil, contentWorld: .page)
-        XCTAssertEqual(result as? String, "foxbar")
+        XCTAssertEqual(result as? String, "bar")
     }
 
     func testLabeledLinksInBundledEditor() async throws {

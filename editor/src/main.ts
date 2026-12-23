@@ -181,7 +181,7 @@ const editor = new Editor({
 });
 
 const slashMenu = new SlashMenuController(editor);
-const findBar = new FindBarController(editor, () => lastParse);
+const findBar = new FindBarController(editor);
 
 let lastTableID: string | undefined;
 function reportTableSelection(force = false) {

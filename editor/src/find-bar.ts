@@ -1,11 +1,9 @@
 import { Extension } from "@tiptap/core";
 import type { Editor } from "@tiptap/core";
 import { closeHistory } from "@tiptap/pm/history";
-import { Transform } from "@tiptap/pm/transform";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
-import { Fragment, type Node as PMNode } from "@tiptap/pm/model";
-import { importDoc, normalizeForMarkdown, save, type ParseResult } from "../vendor/lydie-markdown/src/index";
+import type { Node as PMNode } from "@tiptap/pm/model";
 
 interface MatchRange {
   from: number;
@@ -79,48 +77,13 @@ function computeMatches(doc: PMNode, query: string, advanceFrom = 0): MatchRange
   return matches;
 }
 
-function preservesInlineContent(block: PMNode, previous: PMNode, replacement: string) {
-  const normalized = normalizeForMarkdown(block);
-  if (normalized.eq(block)) return true;
-  // Deleting a word may expose an ordinary separator space at the end of a line.
-  // Never discard whitespace from the replacement itself or a marked span.
-  if (replacement.trim() !== replacement) {
-    const lost = (node: PMNode) => node.textContent.length - normalizeForMarkdown(node).textContent.length;
-    if (lost(block) > lost(previous)) return false;
-  }
-  const protectedContent = (node: PMNode) =>
-    Fragment.fromArray(node.children.filter(child => !child.isText || child.marks.length > 0));
-  return protectedContent(normalized).eq(protectedContent(block));
-}
-
-function canSave(original: ParseResult, doc: PMNode) {
-  const result = save({ original, doc });
-  if (result.verified) return true;
-  // Markdown recognizes bare URLs on reload. Allow added link marks only,
-  // never changes to the text, existing links or any other formatting.
-  const expected = normalizeForMarkdown(importDoc(doc));
-  const parsed = normalizeForMarkdown(result.parse.doc);
-  const link = parsed.type.schema.marks.link;
-  const check = new Transform(parsed);
-  parsed.descendants((node, pos) => {
-    if (node.isText && link.isInSet(node.marks) && pos < expected.content.size &&
-        !link.isInSet(expected.nodeAt(pos)?.marks ?? [])) {
-      check.removeMark(pos, pos + node.nodeSize, link);
-    }
-  });
-  return check.doc.eq(expected);
-}
-
-export function replaceMatches(editor: Editor, replacement: string, all: boolean, original: ParseResult): number | null {
+export function replaceMatches(editor: Editor, replacement: string, all: boolean): number {
   const state = findPluginKey.getState(editor.state);
   if (!editor.isEditable || !state?.matches.length) return 0;
   const matches = all ? state.matches : [state.matches[state.activeIndex]];
   const { tr, doc, schema } = editor.state;
-  const changedBlocks = new Set<number>();
   for (let i = matches.length - 1; i >= 0; i--) {
     const { from, to } = matches[i];
-    const $from = doc.resolve(from);
-    changedBlocks.add($from.before($from.parent.isTextblock ? $from.depth : $from.depth - 1));
     if (replacement) tr.replaceWith(from, to, schema.text(replacement, doc.nodeAt(from)!.marks));
     else tr.delete(from, to);
   }
@@ -128,13 +91,6 @@ export function replaceMatches(editor: Editor, replacement: string, all: boolean
   if (tr.doc.eq(doc)) {
     editor.view.dispatch(editor.state.tr.setMeta(findPluginKey, { advanceFrom }));
   } else {
-    // Save verifies normalized content. Check the edited blocks first, before
-    // normalization can strip boundary spaces, marks or exposed hard breaks.
-    for (const pos of changedBlocks) {
-      const block = importDoc(tr.doc.nodeAt(tr.mapping.map(pos))!);
-      if (!preservesInlineContent(block, importDoc(doc.nodeAt(pos)!), replacement)) return null;
-    }
-    if (!canSave(original, tr.doc)) return null;
     tr.setMeta(findPluginKey, { advanceFrom });
     editor.view.dispatch(closeHistory(tr).setMeta("preventAutolink", true));
     editor.view.dispatch(closeHistory(editor.state.tr));
@@ -209,7 +165,7 @@ export class FindBarController {
   private replaceBtn = this.row.querySelector<HTMLButtonElement>('[name="replace"]')!;
   private allBtn = this.row.querySelector<HTMLButtonElement>('[name="replace-all"]')!;
 
-  constructor(private editor: Editor, private currentNote: () => ParseResult | null) {
+  constructor(private editor: Editor) {
     this.rootEl.querySelector('[name="previous"]')!.addEventListener("click", () => this.step(-1));
     this.rootEl.querySelector('[name="next"]')!.addEventListener("click", () => this.step(1));
     this.rootEl.querySelector('[name="close"]')!.addEventListener("click", () => this.close());
@@ -279,13 +235,7 @@ export class FindBarController {
 
   private replace(all: boolean) {
     if (this.rootEl.hidden || this.row.hidden) return;
-    const original = this.currentNote();
-    if (!original) return;
-    const count = replaceMatches(this.editor, this.replacement.value, all, original);
-    if (count === null) {
-      this.status.textContent = "No changes. Markdown can't preserve this edit.";
-      return;
-    }
+    const count = replaceMatches(this.editor, this.replacement.value, all);
     if (!count) return;
     this.refresh();
     if (all) {
