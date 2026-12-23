@@ -27,14 +27,14 @@ interface HeadingPayload {
 }
 
 interface NotesBridgeAPI {
-  loadDocument: (payload: { markdown: string; path: string; readOnly: boolean }) => void;
+  loadDocument: (payload: { markdown: string; path: string; readOnly: boolean; generation: number }) => void;
   setTheme: (payload: { theme: string; mode: string }) => void;
   setZoom: (zoom: number) => void;
   setReadOnly: (readOnly: boolean) => void;
   scrollToHeading: (index: number) => void;
   runFormatCommand: (cmd: string) => void;
   openFind: () => void;
-  flushSave: () => string;
+  flushSave: (id: string) => void;
 }
 
 function postToSwift(payload: Record<string, unknown>) {
@@ -57,6 +57,7 @@ function resolveVaultImageSrc(src: string, currentPath: string): string {
 }
 
 let currentPath = "";
+let currentGeneration = -1;
 let lastParse: ParseResult | null = null;
 let isLoading = false;
 let saveTimer: number | null = null;
@@ -92,10 +93,7 @@ const editor = new Editor({
   onUpdate() {
     if (isLoading) return;
     if (saveTimer !== null) window.clearTimeout(saveTimer);
-    saveTimer = window.setTimeout(() => {
-      saveTimer = null;
-      emitSave();
-    }, 220);
+    saveTimer = window.setTimeout(emitSave, 220);
   },
 });
 
@@ -111,8 +109,8 @@ function extractHeadings(parsed: ParseResult): HeadingPayload[] {
   }));
 }
 
-function emitSave(): string {
-  if (!lastParse) return "";
+function emitSave() {
+  if (!lastParse) return;
   const result = save({
     original: lastParse,
     doc: editor.getJSON(),
@@ -122,26 +120,30 @@ function emitSave(): string {
   postToSwift({
     type: "contentChanged",
     path: currentPath,
+    generation: currentGeneration,
     markdown: result.source,
     headings: extractHeadings(result.parse),
     wordCount: stats.wordCount,
     lineCount: stats.lineCount,
   });
-  return result.source;
+  saveTimer = null;
 }
 
 window.notesBridge = {
-  loadDocument({ markdown, path, readOnly }) {
+  loadDocument({ markdown, path, readOnly, generation }) {
+    // A conflict copy changes the save destination, not the document or its undo stack.
+    if (currentGeneration === generation) {
+      currentPath = path;
+      return;
+    }
     if (saveTimer !== null) {
       window.clearTimeout(saveTimer);
-      saveTimer = null;
-      if (currentPath && currentPath !== path && editor.isEditable) {
-        emitSave();
-      }
+      emitSave();
     }
     slashMenu.close();
     isLoading = true;
     currentPath = path;
+    currentGeneration = generation;
     const parsed = parse(markdown);
     lastParse = parsed;
     editor.setEditable(!readOnly);
@@ -154,6 +156,7 @@ window.notesBridge = {
     postToSwift({
       type: "documentLoaded",
       path,
+      generation,
       headings: extractHeadings(parsed),
       wordCount: stats.wordCount,
       lineCount: stats.lineCount,
@@ -170,7 +173,7 @@ window.notesBridge = {
   },
 
   setReadOnly(readOnly) {
-    editor.setEditable(!readOnly);
+    editor.setEditable(!readOnly, false);
     if (readOnly) slashMenu.close();
   },
 
@@ -215,12 +218,12 @@ window.notesBridge = {
     findBar.open();
   },
 
-  flushSave() {
+  flushSave(id) {
     if (saveTimer !== null) {
       window.clearTimeout(saveTimer);
-      saveTimer = null;
+      emitSave();
     }
-    return emitSave();
+    postToSwift({ type: "flushed", id });
   },
 };
 

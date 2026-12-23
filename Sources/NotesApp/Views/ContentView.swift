@@ -218,8 +218,8 @@ struct ContentView: View {
                 Rectangle().fill(palette.hairline).frame(height: 1)
             }
 
-            if store.externalChangeDetected {
-                externalChangeBar
+            if let notice = store.externalChangeNotice {
+                externalChangeBar(notice)
                 Rectangle().fill(palette.hairline).frame(height: 1)
             }
 
@@ -449,43 +449,41 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
         case .source:
+            let generation = store.editorLoadGeneration
             MarkdownEditorView(
                 text: Binding(
                     get: { store.editorText },
-                    set: { store.updateEditorText($0) }
+                    set: { text in
+                        guard store.editorLoadGeneration == generation else { return }
+                        store.updateEditorText(text)
+                    }
                 ),
                 palette: palette,
-                isEditable: true,
-                onTextChange: { store.updateEditorText($0) }
+                isEditable: true
             )
+            .id(generation)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
-    private var externalChangeBar: some View {
+    private func externalChangeBar(_ notice: String) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "arrow.triangle.2.circlepath")
                 .font(.system(size: 12.5))
                 .foregroundStyle(palette.warning)
-            Text("This file changed on disk outside the app.")
+            Text(notice)
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(palette.inkPrimary)
             Spacer()
-            Button("Reload from Disk") {
-                store.reloadSelectedNoteFromDisk()
-            }
-            .buttonStyle(.plain)
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(palette.accent)
-            Button("Keep Mine") {
-                store.externalChangeDetected = false
+            Button("Dismiss") {
+                store.externalChangeNotice = nil
             }
             .buttonStyle(.plain)
             .font(.system(size: 12))
             .foregroundStyle(palette.inkMuted)
         }
         .padding(.horizontal, 16)
-        .frame(height: 38)
+        .frame(minHeight: 38)
         .background(palette.warningSoft)
     }
 

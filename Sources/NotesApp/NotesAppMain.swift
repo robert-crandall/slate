@@ -83,7 +83,7 @@ final class NotesAppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let store else { return .terminateNow }
         guard store.editorController.canFlush else {
-            if store.flushPendingSave() {
+            if store.flushAllDrafts() {
                 return .terminateNow
             }
             return confirmQuitDespiteSaveFailure(
@@ -94,7 +94,7 @@ final class NotesAppDelegate: NSObject, NSApplicationDelegate {
         store.editorController.flushSave { [weak self] flushed in
             guard !didReply else { return }
             didReply = true
-            let saved = store.flushPendingSave()
+            let saved = store.flushAllDrafts()
             if flushed && saved {
                 sender.reply(toApplicationShouldTerminate: true)
             } else {
@@ -108,7 +108,7 @@ final class NotesAppDelegate: NSObject, NSApplicationDelegate {
             try? await Task.sleep(for: .seconds(2))
             guard !didReply else { return }
             didReply = true
-            _ = store.flushPendingSave()
+            _ = store.flushAllDrafts()
             let allowQuit = self?.confirmQuitDespiteSaveFailure(
                 message: "The editor did not finish flushing pending edits in time. Quit anyway?"
             ) ?? false

@@ -102,9 +102,10 @@ final class VaultAssetSchemeHandler: NSObject, WKURLSchemeHandler {
 final class EditorBridgeController {
     weak var webView: WKWebView?
     var isReady = false
-    private var pendingLoad: (markdown: String, path: String, readOnly: Bool)?
+    private var pendingLoad: (markdown: String, path: String, readOnly: Bool, generation: Int)?
     private var pendingTheme: (style: String, mode: String)?
     private var pendingZoom: Double?
+    private var pendingFlushes: [UUID: @MainActor (Bool) -> Void] = [:]
 
     func attach(webView: WKWebView) {
         self.webView = webView
@@ -122,17 +123,21 @@ final class EditorBridgeController {
         pendingLoad = nil
         pendingTheme = nil
         pendingZoom = nil
+        let callbacks = pendingFlushes.values
+        pendingFlushes.removeAll()
+        for callback in callbacks { callback(false) }
     }
 
-    func loadDocument(markdown: String, path: String, readOnly: Bool) {
+    func loadDocument(markdown: String, path: String, readOnly: Bool, generation: Int) {
         guard isReady, let webView else {
-            pendingLoad = (markdown, path, readOnly)
+            pendingLoad = (markdown, path, readOnly, generation)
             return
         }
         pendingLoad = nil
         let payload: [String: Any] = [
             "markdown": markdown,
             "path": path,
+            "generation": generation,
             "readOnly": readOnly
         ]
         callJS("window.notesBridge?.loadDocument", jsonObject: payload, in: webView)
@@ -182,17 +187,25 @@ final class EditorBridgeController {
         isReady && webView != nil
     }
 
-    func flushSave(completion: (@MainActor (Bool) -> Void)? = nil) {
+    func flushSave(completion: @escaping @MainActor (Bool) -> Void) {
         guard isReady, let webView else {
-            completion?(true)
+            completion(true)
             return
         }
-        webView.evaluateJavaScript("window.notesBridge?.flushSave()") { _, error in
-            let ok = (error == nil)
-            Task { @MainActor in
-                completion?(ok)
-            }
+        // Acknowledge on the same message channel as contentChanged, after the edit.
+        let id = UUID()
+        pendingFlushes[id] = completion
+        webView.evaluateJavaScript("window.notesBridge.flushSave('\(id.uuidString)')") { [weak self] _, error in
+            if error != nil { self?.finishFlush(id, success: false) }
         }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            self?.finishFlush(id, success: false)
+        }
+    }
+
+    func finishFlush(_ id: UUID, success: Bool) {
+        pendingFlushes.removeValue(forKey: id)?(success)
     }
 
     func markReady(from sourceWebView: WKWebView? = nil) {
@@ -209,7 +222,7 @@ final class EditorBridgeController {
             webView.evaluateJavaScript("window.notesBridge?.setZoom(\(zoom))", completionHandler: nil)
         }
         if let load = pendingLoad {
-            loadDocument(markdown: load.markdown, path: load.path, readOnly: load.readOnly)
+            loadDocument(markdown: load.markdown, path: load.path, readOnly: load.readOnly, generation: load.generation)
         }
     }
 
@@ -281,7 +294,7 @@ struct WebEditorView: NSViewRepresentable {
             coord.lastNoteID = noteID
             coord.lastLoadGeneration = loadGeneration
             coord.lastReadOnly = isReadOnly
-            controller.loadDocument(markdown: markdown, path: noteID, readOnly: isReadOnly)
+            controller.loadDocument(markdown: markdown, path: noteID, readOnly: isReadOnly, generation: loadGeneration)
         } else if coord.lastReadOnly != isReadOnly {
             coord.lastReadOnly = isReadOnly
             controller.setReadOnly(isReadOnly)
@@ -312,7 +325,12 @@ struct WebEditorView: NSViewRepresentable {
             case "ready":
                 controller.markReady(from: message.webView)
 
+            case "flushed":
+                guard let rawID = body["id"] as? String, let id = UUID(uuidString: rawID) else { return }
+                controller.finishFlush(id, success: true)
+
             case "documentLoaded":
+                guard body["generation"] as? Int == store.editorLoadGeneration else { return }
                 store.updateInspectorMetrics(
                     headings: Self.parseHeadings(body["headings"]),
                     wordCount: body["wordCount"] as? Int,
@@ -321,13 +339,15 @@ struct WebEditorView: NSViewRepresentable {
 
             case "contentChanged":
                 guard let path = body["path"] as? String,
+                      let generation = body["generation"] as? Int,
                       let markdown = body["markdown"] as? String else { return }
                 store.handleWebEditorContentChanged(
                     path: path,
                     markdown: markdown,
                     headings: Self.parseHeadings(body["headings"]),
                     wordCount: body["wordCount"] as? Int,
-                    lineCount: body["lineCount"] as? Int
+                    lineCount: body["lineCount"] as? Int,
+                    generation: generation
                 )
 
             case "openWikiLink":

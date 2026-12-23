@@ -1,0 +1,79 @@
+import Darwin
+import Foundation
+
+enum NoteFile {
+    enum SaveResult {
+        case saved
+        case conflict
+        case displaced(URL)
+    }
+
+    static func read(_ url: URL) throws -> String {
+        let bytes = try Data(contentsOf: url)
+        // String(data:encoding:) can consume a UTF-8 BOM, changing the baseline.
+        let text = String(decoding: bytes, as: UTF8.self)
+        guard text.utf8.elementsEqual(bytes) else {
+            throw CocoaError(.fileReadInapplicableStringEncoding)
+        }
+        return text
+    }
+
+    static func create(_ data: Data, at desired: URL) throws -> URL {
+        while true {
+            let candidate = FolderMover.uniqueURL(for: desired, isDirectory: false)
+            do {
+                try data.write(to: candidate, options: .withoutOverwriting)
+                return candidate
+            } catch let error as CocoaError where error.code == .fileWriteFileExists {
+                continue
+            }
+        }
+    }
+
+    /// Compare against the bytes the caller edited, never against a refreshed index.
+    static func save(_ data: Data, to url: URL, expected: Data) throws -> SaveResult {
+        let attributes: [FileAttributeKey: Any]
+        let current: Data
+        do {
+            attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+            guard attributes[.type] as? FileAttributeType == .typeRegular else { return .conflict }
+            current = try Data(contentsOf: url)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return .conflict
+        }
+        if current == data { return .saved }
+        guard current == expected else { return .conflict }
+
+        let staged = url.deletingLastPathComponent().appendingPathComponent(".slate-save-\(UUID().uuidString)")
+        try data.write(to: staged, options: .withoutOverwriting)
+        do {
+            if let mode = attributes[.posixPermissions] {
+                try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: staged.path)
+            }
+            return try exchange(staged, with: url, expected: expected)
+        } catch {
+            guard unlink(staged.path) == 0 || errno == ENOENT else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            if (error as? POSIXError)?.code == .ENOENT { return .conflict }
+            throw error
+        }
+    }
+
+    static func exchange(_ staged: URL, with url: URL, expected: Data) throws -> SaveResult {
+        // SWAP cannot recreate a deleted file. Its other half holds the actual
+        // file we displaced, including a replacement racing the comparison.
+        guard renamex_np(staged.path, url.path, UInt32(RENAME_SWAP)) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        // Never throw after a successful swap: the staged path now belongs to the other writer.
+        guard FolderMover.isRegularFile(at: staged),
+              (try? Data(contentsOf: staged)) == expected,
+              unlink(staged.path) == 0 else {
+            let recovery = url.deletingLastPathComponent()
+                .appendingPathComponent("Slate recovery \(UUID().uuidString).md")
+            return .displaced(renamex_np(staged.path, recovery.path, UInt32(RENAME_EXCL)) == 0 ? recovery : staged)
+        }
+        return .saved
+    }
+}
