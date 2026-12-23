@@ -1,6 +1,8 @@
 import "./theme.css";
 import { Editor } from "@tiptap/core";
-import { parse, save, extract } from "../vendor/lydie-markdown/src/index";
+import { closeHistory } from "@tiptap/pm/history";
+import { Selection } from "@tiptap/pm/state";
+import { parse, save, extract, plainText } from "../vendor/lydie-markdown/src/index";
 import type { ParseResult } from "../vendor/lydie-markdown/src/index";
 import { buildExtensions, imageEmbedView } from "./extensions";
 import { loadNoteContent } from "./load-note";
@@ -34,7 +36,7 @@ interface NotesBridgeAPI {
   setReadOnly: (readOnly: boolean) => void;
   setWikiLinks: (payload: { notes: WikiSuggestion[] }) => void;
   refreshImageEmbeds: () => void;
-  scrollToHeading: (index: number) => void;
+  scrollToHeading: (target: number | { heading: string; preferSlug: boolean; path: string; generation: number }) => void;
   runFormatCommand: (cmd: string) => void;
   openFind: () => void;
   flushSave: (id: string) => void;
@@ -67,16 +69,29 @@ let saveTimer: number | null = null;
 
 const surface = document.getElementById("editor-surface")!;
 
+function handleLink(event: MouseEvent) {
+  if (!(event.target instanceof Element)) return false;
+  const link = event.target.closest("a.md-link, span.wiki-link");
+  if (!link) return false;
+  event.preventDefault();
+  // ProseMirror handles single mouse clicks on mouseup. Only keyboard/assistive clicks need dispatch here.
+  if (event.type === "click" && event.detail !== 0) return true;
+
+  const source = { path: currentPath, generation: currentGeneration };
+  const wiki = link.getAttribute("data-wiki-link");
+  if (wiki !== null) {
+    postToSwift({ type: "openWikiLink", target: wiki, heading: link.getAttribute("heading"), ...source });
+  } else {
+    const target = link.getAttribute("href");
+    if (target) postToSwift({ type: "openMarkdownLink", target, ...source });
+  }
+  return true;
+}
+
 const editor = new Editor({
   element: surface,
   editable: false,
   extensions: buildExtensions({
-    onOpenWikiLink: (target, heading) => {
-      postToSwift({ type: "openWikiLink", target, heading });
-    },
-    onOpenExternalLink: (href) => {
-      postToSwift({ type: "openExternalURL", url: href });
-    },
     onCopyText: (text) => {
       postToSwift({ type: "copyText", text });
     },
@@ -84,14 +99,12 @@ const editor = new Editor({
   }),
   editorProps: {
     handleClick(_view, _pos, event) {
-      const target = event.target as HTMLElement | null;
-      const anchor = target?.closest("a.md-link") as HTMLAnchorElement | null;
-      if (anchor && anchor.href) {
-        event.preventDefault();
-        postToSwift({ type: "openExternalURL", url: anchor.getAttribute("href") || anchor.href });
-        return true;
-      }
-      return false;
+      return handleLink(event);
+    },
+    handleDOMEvents: {
+      click(_view, event) {
+        return handleLink(event);
+      },
     },
   },
   onUpdate() {
@@ -143,6 +156,40 @@ editor.view.setProps({ nodeViews: { ...editor.view.props.nodeViews, embed, rawIn
 
 function refreshImageEmbeds() {
   for (const refresh of mountedEmbeds) refresh();
+}
+
+function linkedHeadingIndex(heading: string, preferSlug: boolean) {
+  const key = heading.trim().toLowerCase();
+  if (!key) return -1;
+  const names: { text: string; slugText: string }[] = [];
+  editor.state.doc.descendants(node => {
+    if (node.type.name !== "heading") return !node.isTextblock;
+    let text = "", slugText = "";
+    node.forEach(child => {
+      const value = plainText(child);
+      // Reference links remain raw atoms, including the non-visible reference ID.
+      const reference = child.type.name === "rawInline" ? /^(!?)\[(?!\[)(.*?)\](?:\[.*\])?$/.exec(value) : null;
+      const label = reference?.[2] ?? value;
+      text += label;
+      // GitHub omits images but keeps the spaces around them.
+      if (child.type.name !== "image" && !reference?.[1]) slugText += label;
+    });
+    names.push({ text: text.trim().toLowerCase(), slugText: slugText.toLowerCase() });
+    return false;
+  });
+  const exact = names.findIndex(name => name.text === key);
+  if (!preferSlug && exact !== -1) return exact;
+
+  // GitHub drops punctuation and numbers duplicate anchors in document order.
+  const used = new Set<string>();
+  const slugIndex = names.findIndex(({ slugText }) => {
+    const base = slugText.replace(/[^\p{L}\p{M}\p{Nd}\p{Nl}\p{Pc} -]/gu, "").replaceAll(" ", "-");
+    let slug = base;
+    for (let n = 1; used.has(slug); n++) slug = base + "-" + n;
+    used.add(slug);
+    return slug === key;
+  });
+  return slugIndex === -1 ? exact : slugIndex;
 }
 
 window.notesBridge = {
@@ -204,11 +251,23 @@ window.notesBridge = {
     slashMenu.setWikiLinks(notes);
   },
 
-  scrollToHeading(index) {
-    const headings = surface.querySelectorAll("h1, h2, h3, h4, h5, h6");
-    const target = headings[index] as HTMLElement | undefined;
+  scrollToHeading(request) {
+    const linked = typeof request !== "number";
+    if (linked && (request.path !== currentPath || request.generation !== currentGeneration)) return;
+    const headings = Array.from(surface.querySelectorAll("h1, h2, h3, h4, h5, h6"));
+    const target = headings[linked ? linkedHeadingIndex(request.heading, request.preferSlug) : request];
+    if (linked) {
+      const { doc, tr } = editor.state;
+      const pos = target ? editor.view.posAtDOM(target, 0) : 0;
+      const cursor = Selection.findFrom(doc.resolve(pos), 1, true);
+      if (cursor) tr.setSelection(cursor);
+      // Keep typing after the jump separate from recent edits to the same heading.
+      editor.view.dispatch(closeHistory(tr));
+    }
     if (target) {
-      target.scrollIntoView({ behavior: "smooth", block: "start" });
+      target.scrollIntoView({ behavior: linked ? "instant" : "smooth", block: "start" });
+    } else if (linked) {
+      window.scrollTo({ top: 0 });
     }
   },
 

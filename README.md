@@ -16,9 +16,13 @@ Code blocks keep pasted text literal. Inline code keeps a single line of plain t
 
 ## Linking notes
 
-Type `[[` in the editor to search active notes by name or path. Click a suggestion, or use ↑/↓ and Enter or Tab. Escape dismisses suggestions without deleting what you typed. Finish typing `[[My Note]]`, `[[Note|alias]]`, or `[[Note#Heading]]` even if the note doesn't exist yet. Clicking a link opens the note, not a specific heading.
+Type `[[` in the editor to search active notes by name or path. Click a suggestion, or use ↑/↓ and Enter or Tab. Escape dismisses suggestions without deleting what you typed. Finish typing `[[My Note]]`, `[[Note|alias]]`, or `[[Note#Heading]]` even if the note doesn't exist yet.
 
 Slate inserts the note name when possible. For duplicate names, it includes just enough folders to distinguish the note. An exact vault-relative path wins over a longer path with the same ending. Backlinks use the same rule.
+
+Markdown links like `[Other](Folder/Other%20Note.md)` use the current note's folder. Start the path with `/` for the vault root. Slate opens only the exact indexed path. Missing notes and paths outside the vault show “Note not found.” Web links and other files still open through macOS.
+
+Use `[[Roadmap#Next Steps|Plan]]` or `[Plan](Roadmap.md#next-steps)` to jump to a heading. Both accept heading text or a GitHub-style slug. If they match different headings, Markdown links prefer the slug and wiki links prefer the text. Use `[[#Next Steps]]` or `[Plan](#Next%20Steps)` within the current note. If the heading is missing, Slate shows the top of the note.
 
 ## Image embeds
 

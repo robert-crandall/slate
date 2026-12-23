@@ -113,6 +113,279 @@ final class VaultStoreFileActionsTests: XCTestCase {
         };
         """
 
+    private static let mouseScript = """
+        const clickLink = (link, detail = 1, drag = false) => {
+          const {left, width, top, height} = link.getBoundingClientRect();
+          const send = (type, offset, buttons) => link.dispatchEvent(new MouseEvent(type, {
+            bubbles: true, cancelable: true, view: window, detail, buttons,
+            clientX: left + offset, clientY: top + height / 2
+          }));
+          send('mousedown', width / 4, 1);
+          const end = drag ? width * 3 / 4 : width / 4;
+          if (drag) send('mousemove', end, 1);
+          send('mouseup', end, 0);
+          return !send('click', end, 0);
+        };
+        """
+
+    private func assertEditorScroll(_ web: WKWebView, at selector: String?, line: UInt = #line) async throws {
+        let condition = selector.map {
+            "scrollY > 0 && Math.abs(document.querySelector('\($0)')?.getBoundingClientRect().top) < 2"
+        } ?? "scrollY === 0"
+        for _ in 0..<100 {
+            if try await web.evaluateJavaScript(condition) as? Bool == true { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTFail("Editor didn't scroll to \(selector ?? "top")", line: line)
+    }
+
+    func testMarkdownLinksResolveOnlyExactVaultPaths() throws {
+        try writeNote("Docs/Start.md")
+        try writeNote("Docs/Café #1.md")
+        try writeNote("Root.md")
+        try writeNote("Elsewhere/Docs/Missing.md")
+        let store = makeStore()
+        store.openWikiLink("Docs/Start")
+        var external: [String] = []
+        func click(_ href: String) {
+            store.openMarkdownLink(href) { external.append($0.absoluteString) }
+        }
+        for target in ["Missing.md", "Root.md", "../../Root.md", "%2e%2e/../Root.md", "/../Root.md"] {
+            store.toast = nil
+            click(target)
+            XCTAssertEqual(store.selectedNoteID, "Docs/Start.md")
+            let decoded = try XCTUnwrap(target.removingPercentEncoding)
+            XCTAssertEqual(store.toast?.text, "Note not found: \"\(decoded)\"")
+        }
+        click("./Café%20%231.md#Heading%20One")
+        XCTAssertEqual(store.selectedNoteID, "Docs/Café #1.md")
+        click("../Root.md")
+        XCTAssertEqual(store.selectedNoteID, "Root.md")
+        click("Docs/Start.md")
+        XCTAssertEqual(store.selectedNoteID, "Docs/Start.md")
+        click("/Root.md")
+        XCTAssertEqual(store.selectedNoteID, "Root.md")
+        let urls = ["https://example.com/Root.md#notes", "//example.org/Root.md", "file.pdf#page=4"]
+        urls.forEach(click)
+        XCTAssertEqual(external, urls)
+    }
+
+    func testDeletedLinkTargetsShowToastButReadErrorsAndRowSelectionShowBanner() throws {
+        try writeNote("Start.md")
+        let target = try writeNote("Other Note.md")
+        let store = makeStore()
+        store.openWikiLink("Start")
+        let row = try XCTUnwrap(store.allNotes.first { $0.id == "Other Note.md" })
+        try FileManager.default.removeItem(at: target)
+
+        store.openMarkdownLink("Other%20Note.md#plan") { _ in XCTFail("Opened externally") }
+        XCTAssertEqual(store.toast?.text, "Note not found: \"Other Note.md\"")
+        XCTAssertNil(store.errorBanner)
+        store.openWikiLink("Other Note")
+        XCTAssertEqual(store.toast?.text, "Note not found: \"Other Note\"")
+        XCTAssertNil(store.errorBanner)
+        XCTAssertEqual(store.selectedNoteID, "Start.md")
+
+        store.toast = nil
+        store.selectNote(row)
+        XCTAssertNotNil(store.errorBanner)
+        XCTAssertNil(store.toast)
+        store.errorBanner = nil
+        try Data([0xff]).write(to: target)
+        store.openWikiLink("Other Note")
+        XCTAssertNotNil(store.errorBanner)
+        XCTAssertNil(store.toast)
+        XCTAssertEqual(store.selectedNoteID, "Start.md")
+    }
+
+    func testLinkTargetRemovedFromIndexDuringFlushShowsToast() throws {
+        try writeNote("Start.md")
+        let target = try writeNote("Other Note.md")
+        var finish: (@MainActor (Bool) -> Void)?
+        let store = makeStore { finish = $0 }
+        store.openWikiLink("Start")
+        store.reloadSelectedNoteFromDisk()
+        store.openMarkdownLink("Other%20Note.md#plan") { _ in XCTFail("Opened externally") }
+        try FileManager.default.removeItem(at: target)
+        store.reloadVault()
+        XCTAssertFalse(store.allNotes.contains { $0.id == "Other Note.md" })
+        try XCTUnwrap(finish)(true)
+        XCTAssertEqual(store.toast?.text, "Note not found: \"Other Note.md\"")
+        XCTAssertNil(store.errorBanner)
+        XCTAssertEqual(store.selectedNoteID, "Start.md")
+    }
+
+    func testRenderedLinksPreferMarkdownSlugsAndWikiTextAndSkipRawTags() async throws {
+        let filler = String(repeating: "Paragraph\n\n", count: 40)
+        try writeNote("Plan.md", content: """
+            [Duplicate](#foo-1) [[#foo-1]] [Key](#press-enter) [[#Press Enter]]
+            [Image](#-roadmap) [[#Badge Roadmap]] [HTML](#-co) [[#Plans]] [Reference](#read-more)
+
+            \(filler)## Foo
+
+            ## Foo
+
+            ## Foo-1
+
+            ### Press <kbd>Enter</kbd>
+
+            ## ![Badge](badge.png) Roadmap
+
+            ## <img src="badge.png"> CO²
+
+            ## %%draft%% Plans
+
+            ## [Read more][ref]
+
+            \(filler)
+            [ref]: Other.md
+            """)
+        let store = makeStore()
+        store.openWikiLink("Plan")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        for (link, index, selector) in [
+            ("a.md-link", 0, "h2:nth-of-type(2)"),
+            ("a.md-link", 1, "h3"),
+            ("a.md-link", 2, "h2:nth-of-type(4)"),
+            ("a.md-link", 3, "h2:nth-of-type(5)"),
+            ("a.md-link", 4, "h2:nth-of-type(7)"),
+            (".wiki-link", 0, "h2:nth-of-type(3)"),
+            (".wiki-link", 1, "h3"),
+            (".wiki-link", 2, "h2:nth-of-type(4)"),
+            (".wiki-link", 3, "h2:nth-of-type(6)")
+        ] {
+            _ = try await web.evaluateJavaScript("document.querySelectorAll('\(link)')[\(index)].click()")
+            try await assertEditorScroll(web, at: selector)
+        }
+        let text = try await web.evaluateJavaScript("document.querySelector('h3').textContent")
+        XCTAssertEqual(text as? String, "Press <kbd>Enter</kbd>")
+    }
+
+    func testRenderedLinksIgnoreDragsAndSecondClicks() async throws {
+        try writeNote("Plan.md", content: "[Select some text](#one) [[#Two|Wiki label]] [![Badge](badge.png)](#three)")
+        let store = makeStore()
+        store.openWikiLink("Plan")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        let result = try await web.callAsyncJavaScript("""
+            \(Self.mouseScript)
+            const opened = [];
+            window.webkit.messageHandlers.notesBridge.postMessage = msg => {
+              if (msg.type === 'openMarkdownLink') opened.push(msg.target);
+              if (msg.type === 'openWikiLink') opened.push(msg.heading);
+            };
+            const label = document.querySelector('a.md-link');
+            const wiki = document.querySelector('.wiki-link');
+            if (!clickLink(label, 1, true)) return ['uncanceled drag click'];
+            if (!getSelection().toString()) return ['no drag selection'];
+            for (const link of [label, wiki]) {
+              if (!clickLink(link) || !clickLink(link, 2)) return ['uncanceled click'];
+            }
+            if (!clickLink(document.querySelector('a.md-link img'))) return ['uncanceled image click'];
+            label.click();
+            return opened;
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(result as? [String], ["#one", "Two", "#three", "#one"])
+    }
+
+    func testRenderedNoteLinksFlushAndJumpAfterLoad() async throws {
+        let filler = String(repeating: "Paragraph\n\n", count: 40)
+        try writeNote("Folder/Other Note.md", content: "# Other\n\n\(filler)## Next **Steps!**\n\n\(filler)")
+        try writeNote("Folder/Other.md", content: "# Other\n")
+        for (link, destination) in [
+            ("[Other](Folder/Other.md)", "Folder/Other.md"),
+            ("[[Other Note#Next Steps!|Other]]", "Folder/Other Note.md"),
+            ("[Other](Folder/Other%20Note.md#next-steps)", "Folder/Other Note.md")
+        ] {
+            let source = try writeNote("Start.md", content: "\(link) [[Missing]]\n\nreplace\n")
+            let store = makeStore()
+            store.openWikiLink("Start")
+            let bridge = store.editorController
+            let web = try await bundledEditor(for: store)
+            defer { bridge.detach(webView: web) }
+            _ = try await web.callAsyncJavaScript("""
+                \(Self.pasteScript)
+                \(Self.mouseScript)
+                await replace('p:last-child', 'saved');
+                clickLink(editor.querySelector('.wiki-link, a.md-link'));
+                """, arguments: [:], in: nil, contentWorld: .page)
+            for _ in 0..<100 where store.selectedNoteID == "Start.md" { try await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertEqual(store.selectedNoteID, destination, link)
+            XCTAssertEqual(try NoteFile.read(source), "\(link) [[Missing]]\n\nsaved\n")
+            // The old document can still receive clicks before SwiftUI updates the editor.
+            _ = try await web.evaluateJavaScript("document.querySelector('[data-wiki-link=Missing]').click()")
+            // Supply the selected document as SwiftUI would on the next update.
+            bridge.loadDocument(markdown: store.editorText, path: try XCTUnwrap(store.selectedNoteID),
+                                readOnly: false, generation: store.editorLoadGeneration)
+            try await assertEditorScroll(web, at: link.contains("#") ? "h2" : nil)
+            XCTAssertNil(store.toast)
+        }
+    }
+
+    func testLinkedNoteTopJumpPreservesLeadingRuleOnPaste() async throws {
+        try writeNote("Start.md")
+        try writeNote("Plan.md", content: "***\n\n# Plan\n")
+        for link in ["Plan#missing", "Plan"] {
+            let store = makeStore()
+            store.openWikiLink("Start")
+            store.openWikiLink(link)
+            let web = try await bundledEditor(for: store)
+            defer { store.editorController.detach(webView: web) }
+            for _ in 0..<100 where store.headings.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+            let title = try await web.callAsyncJavaScript("""
+                \(Self.pasteScript)
+                paste('New ');
+                return editor.querySelector('hr:first-child + h1')?.textContent;
+                """, arguments: [:], in: nil, contentWorld: .page)
+            XCTAssertEqual(title as? String, "New Plan", link)
+        }
+    }
+
+    func testRenderedSameNoteLinksUseLiveHeadingsAndPreserveUndo() async throws {
+        let filler = String(repeating: "Paragraph\n\n", count: 40)
+        try writeNote("Plan.md", content: """
+            [Next](#New%20Étape) [[Plan#missing]] [[#new-étape|Next]]
+
+            \(filler)## Old
+
+            \(filler)
+            """)
+        let store = makeStore()
+        store.openWikiLink("Plan")
+        let generation = store.editorLoadGeneration
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        _ = try await web.callAsyncJavaScript("""
+            \(Self.pasteScript)
+            await replace('h2', 'New Étape');
+            editor.querySelector('a.md-link').click();
+            """, arguments: [:], in: nil, contentWorld: .page)
+        try await assertEditorScroll(web, at: "h2")
+        _ = try await web.evaluateJavaScript("document.querySelector('.wiki-link').click()")
+        try await assertEditorScroll(web, at: nil)
+        _ = try await web.callAsyncJavaScript("""
+            \(Self.mouseScript)
+            clickLink(document.querySelectorAll('.wiki-link')[1]);
+            """, arguments: [:], in: nil, contentWorld: .page)
+        try await assertEditorScroll(web, at: "h2")
+        XCTAssertNil(store.toast)
+        XCTAssertEqual(store.editorLoadGeneration, generation)
+        let edits = try await web.callAsyncJavaScript("""
+            \(Self.pasteScript)
+            paste('Here ');
+            const result = [editor.querySelector('h2').textContent, editor.querySelectorAll('.wiki-link').length.toString()];
+            const undo = () => editor.dispatchEvent(new KeyboardEvent('keydown',
+              {key:'z', metaKey:true, bubbles:true, cancelable:true}));
+            undo();
+            result.push(editor.querySelector('h2').textContent);
+            undo();
+            result.push(editor.querySelector('h2').textContent);
+            return result;
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(edits as? [String], ["Here New Étape", "2", "New Étape", "Old"])
+    }
+
     func testMarkdownPasteInBundledEditor() async throws {
         let note = try writeNote("Draft.md", content: "*  untouched\n\nreplace\n")
         let png = try XCTUnwrap(Data(base64Encoded:

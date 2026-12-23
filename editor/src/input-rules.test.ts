@@ -13,8 +13,6 @@ function createEditor(source = "") {
   const editor = new Editor({
     element: null,
     extensions: buildExtensions({
-      onOpenWikiLink() {},
-      onOpenExternalLink() {},
       onCopyText() {},
       resolveImageSrc: (src) => src,
     }),
@@ -342,7 +340,7 @@ test("typing unknown links in the middle of a task saves literal wiki syntax and
   editor.state.doc.descendants((node, pos) => {
     if (node.text === "before after") editor.commands.setTextSelection(pos + "before ".length);
   });
-  const links = "[[My Note]] [[Note|alias]] [[Note#Heading]]";
+  const links = "[[My Note]] [[Note|alias]] [[Note#Heading]] [[#Next Steps]]";
   type(editor, links + " ");
   const expected = source.replace("before after", "before " + links + " after");
   expect(editor.getJSON()).toEqual(parse(expected).doc.toJSON());

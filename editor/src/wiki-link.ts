@@ -51,7 +51,7 @@ export function preventWikiAutolink(tr: Transaction) {
 function replaceWikiText(state: EditorState, range: Range, value: string) {
   const attrs = parseWikiTarget(value);
   const text = wikiText(state.doc, range, attrs.alias);
-  if (!text || !attrs.target.trim()) return null;
+  if (!text || (!attrs.target.trim() && !attrs.heading?.trim())) return null;
   const link = state.schema.nodes.wikiLink.create(attrs, null, text.marks);
   return closeHistory(state.tr.replaceWith(range.from, range.to, link));
 }
