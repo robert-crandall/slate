@@ -2629,14 +2629,16 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(try NoteFile.read(source), original)
     }
 
-    func testMovedLinksEscapeLeadingScheme() throws {
-        let original = "[colon](Docs/part:one.md)"
+    func testMovedLinksKeepRebasedPathsRelativeAfterDecoding() throws {
+        let original = "[colon](Docs/part:one.md) [B](Docs/%2FB.md)"
         let source = try writeNote("A.md", content: original)
         try writeNote("Docs/part:one.md")
+        try writeNote("Docs/B.md")
+        try writeNote("B.md")
         let store = makeStore()
         store.openWikiLink("A")
         store.moveNote(try XCTUnwrap(store.selectedNote), toFolder: "Docs")
-        XCTAssertEqual(store.editorText, "[colon](part%3Aone.md)")
+        XCTAssertEqual(store.editorText, "[colon](part%3Aone.md) [B](B.md)")
         try XCTUnwrap(store.toast?.undoAction)()
         XCTAssertEqual(try NoteFile.read(source), original)
     }

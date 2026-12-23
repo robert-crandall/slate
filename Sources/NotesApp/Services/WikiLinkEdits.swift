@@ -95,8 +95,8 @@ struct WikiLinkEdits {
             guard angle == true || Self.balanced(raw[...]) else { return nil }
             // Keep original escapes in unchanged path components, including
             // backslash-escaped parentheses and the author's percent escapes.
-            let original = path.split(separator: "/")
-            let spelling = raw.split(separator: "/")
+            let original = path.split(separator: "/", omittingEmptySubsequences: false)
+            let spelling = raw.split(separator: "/", omittingEmptySubsequences: false)
             // One literal percent disables decoding of the entire new path.
             let reuse = original.count == spelling.count && target.removingPercentEncoding != nil && !raw.contains("\\/")
             let literal = angle == true && !raw.contains("%20")
