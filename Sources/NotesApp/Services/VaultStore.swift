@@ -60,6 +60,7 @@ final class VaultStore {
             allNotes.removeAll()
             failedSaveDrafts.removeAll()
             externalChangeNotice = nil
+            errorBanner = nil
             clearSelectedNote()
         }
     }
@@ -350,6 +351,7 @@ final class VaultStore {
         let fm = FileManager.default
 
         var loaded: [NoteItem] = []
+        var selectedReadFailed = false
         var activeDirectories: [String] = []
         var archivedDirectories: [String] = []
 
@@ -408,6 +410,8 @@ final class VaultStore {
                 do {
                     content = try NoteFile.read(fileURL)
                 } catch {
+                    // A cached row may predate the editor's direct read.
+                    if rel == selectedNoteID { selectedReadFailed = true }
                     if let previous = allNotes.first(where: { $0.id == rel }) {
                         loaded.append(previous)
                     }
@@ -437,7 +441,8 @@ final class VaultStore {
         }
 
         // Do not detach or replace the web view before it has sent its pending edit.
-        if checkEditor, let id = selectedNoteID, let session = sessions[id], session.generation == editorLoadGeneration,
+        if checkEditor, !selectedReadFailed, let id = selectedNoteID, let session = sessions[id],
+           session.generation == editorLoadGeneration,
            failedSaveDrafts[id] == nil,
            loaded.first(where: { $0.id == id })?.content.utf8.elementsEqual(session.baseline) != true {
             reloadSelectedNoteFromDisk(autoSelectFallback: autoSelectFallback)
@@ -471,9 +476,9 @@ final class VaultStore {
         // Preserve selection if still valid, otherwise optionally fall back to the first sensible note
         if let currentID = selectedNoteID, let match = allNotes.first(where: { $0.id == currentID }) {
             let session = sessions[currentID]
-            if session?.generation != editorLoadGeneration {
+            if !selectedReadFailed, session?.generation != editorLoadGeneration {
                 loadEditor(currentID, text: failedSaveDrafts[currentID] ?? match.content)
-            } else if failedSaveDrafts[currentID] == nil,
+            } else if !selectedReadFailed, failedSaveDrafts[currentID] == nil,
                       session?.baseline.elementsEqual(editorText.utf8) == true,
                       session?.baseline.elementsEqual(match.content.utf8) != true {
                 loadEditor(currentID, text: match.content)
@@ -645,6 +650,16 @@ final class VaultStore {
         liveLineCount = text.isEmpty ? 0 : text.components(separatedBy: .newlines).count
     }
 
+    private func readIndexedNote(_ id: String) throws -> String {
+        let file = vaultURL.appendingPathComponent(id)
+        guard file.pathExtension.lowercased() == "md", allNotes.contains(where: { $0.id == id }) else {
+            throw FolderMoveError.invalidPath(id)
+        }
+        let url = try FolderMover.validateExistingAncestors(of: file, inside: vaultURL)
+        guard FolderMover.isRegularFile(at: url) else { throw FolderMoveError.sourceNotRegularFile(id) }
+        return try NoteFile.read(url)
+    }
+
     private func openNote(
         _ note: NoteItem,
         expandAncestors shouldExpandAncestors: Bool = true,
@@ -653,7 +668,7 @@ final class VaultStore {
         // Reselecting the active row should not reload the editor and clear undo history.
         if selectedNoteID != note.id {
             do {
-                let text = try failedSaveDrafts[note.id] ?? NoteFile.read(FolderMover.validateNotePath(note.id, in: vaultURL))
+                let text = try failedSaveDrafts[note.id] ?? readIndexedNote(note.id)
                 loadEditor(note.id, text: text)
             } catch {
                 errorBanner = ErrorBanner(summary: "Could not open \(note.id)", details: error.localizedDescription, retryAction: nil)
@@ -1021,16 +1036,20 @@ final class VaultStore {
                 guard path.deletingLastPathComponent.caseInsensitiveCompare(folder) == .orderedSame else { return nil }
                 return path.lastPathComponent.lowercased()
             }
-            let copy = try NoteFile.create(data, at: directory.appendingPathComponent(name), reservedNames: Set(names))
+            let copy = try NoteFile.create(
+                data, at: directory.appendingPathComponent(name), reservedNames: Set(names), isRecoveryCopy: true
+            )
             return folder.isEmpty ? copy.lastPathComponent : "\(folder)/\(copy.lastPathComponent)"
         }
 
         let folder = (noteID as NSString).deletingLastPathComponent
         if !folder.isEmpty {
-            let parent = try FolderMover.validateNoteDestinationFolder(folder, in: vaultURL)
+            let parent = try FolderMover.validateExistingAncestors(of: url.deletingLastPathComponent(), inside: vaultURL)
             if FolderMover.isRealDirectory(at: parent) {
                 do {
                     return try create(in: parent, folder: folder)
+                } catch let error as POSIXError where [.EACCES, .EPERM, .EROFS, .ENOENT].contains(error.code) {
+                    // Exclusive creation failed; try the vault root instead.
                 } catch let error as CocoaError where error.code == .fileWriteNoPermission ||
                     error.code == .fileWriteVolumeReadOnly || error.code == .fileNoSuchFile {
                     // The folder is no longer writable. Try the vault root without recreating it.

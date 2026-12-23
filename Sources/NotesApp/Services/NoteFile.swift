@@ -29,12 +29,42 @@ enum NoteFile {
         return text
     }
 
-    static func create(_ data: Data, at desired: URL, reservedNames: Set<String> = []) throws -> URL {
+    private static func writePrivate(_ data: Data, to url: URL, preservingMode mode: mode_t? = nil) throws {
+        let fd = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        do {
+            try file.write(contentsOf: data)
+            if let mode, fchmod(fd, mode) != 0 {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+        } catch {
+            var created = stat(), current = stat()
+            if fstat(fd, &created) == 0, lstat(url.path, &current) == 0,
+               created.st_dev == current.st_dev, created.st_ino == current.st_ino,
+               unlink(url.path) != 0, errno != ENOENT {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            try file.close()
+            throw error
+        }
+        try file.close()
+    }
+
+    static func create(
+        _ data: Data, at desired: URL, reservedNames: Set<String> = [], isRecoveryCopy: Bool = false
+    ) throws -> URL {
         while true {
             let candidate = FolderMover.uniqueURL(for: desired, isDirectory: false, reservedNames: reservedNames)
             do {
-                try data.write(to: candidate, options: .withoutOverwriting)
+                if isRecoveryCopy {
+                    try writePrivate(data, to: candidate)
+                } else {
+                    try data.write(to: candidate, options: .withoutOverwriting)
+                }
                 return candidate
+            } catch let error as POSIXError where error.code == .EEXIST {
+                continue
             } catch let error as CocoaError where error.code == .fileWriteFileExists {
                 continue
             }
@@ -61,11 +91,9 @@ enum NoteFile {
         guard current == expected else { return .conflict }
 
         let staged = url.deletingLastPathComponent().appendingPathComponent(".slate-save-\(UUID().uuidString)")
-        try data.write(to: staged, options: .withoutOverwriting)
+        let mode = (attributes[.posixPermissions] as? NSNumber)?.uint16Value
+        try writePrivate(data, to: staged, preservingMode: mode)
         do {
-            if let mode = attributes[.posixPermissions] {
-                try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: staged.path)
-            }
             return try exchange(staged, url, expected)
         } catch {
             guard unlink(staged.path) == 0 || errno == ENOENT else {
@@ -87,7 +115,7 @@ enum NoteFile {
             .appendingPathComponent("Slate recovery \(UUID().uuidString).bak")
         try FileManager.default.moveItem(at: url, to: backup)
         do {
-            try data.write(to: url, options: .withoutOverwriting)
+            try writePrivate(data, to: url)
         } catch {
             throw NSError(domain: NSCocoaErrorDomain, code: CocoaError.fileWriteUnknown.rawValue, userInfo: [
                 NSLocalizedDescriptionKey: "\(error.localizedDescription) Previous version kept at \(backup.path).",

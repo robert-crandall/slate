@@ -122,6 +122,59 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "new edit")
     }
 
+    func testUnreadableRefreshKeepsFreshOpenAndItsSaveBaseline() throws {
+        let url = try writeNote("A.md", content: "indexed")
+        try writeNote("B.md")
+        let store = makeStore()
+        store.selectNote(try XCTUnwrap(store.allNotes.first { $0.id == "B.md" }))
+        try writeNote("A.md", content: "fresh")
+        store.selectNote(try XCTUnwrap(store.allNotes.first { $0.id == "A.md" }))
+        let generation = store.editorLoadGeneration
+        try Data([0xff]).write(to: url)
+        store.reloadVault()
+        store.reloadSelectedNoteFromDisk()
+        XCTAssertTrue(store.errorBanner?.summary.contains("A.md") == true)
+        XCTAssertEqual(store.editorText, "fresh")
+        XCTAssertEqual(store.editorLoadGeneration, generation)
+
+        try writeNote("A.md", content: "fresh")
+        store.updateEditorText("edited")
+        XCTAssertTrue(store.flushPendingSave())
+        XCTAssertEqual(try NoteFile.read(url), "edited")
+        XCTAssertFalse(store.externalChangeDetected)
+    }
+
+    func testIndexedMixedCaseArchiveOpensAndKeepsConflictBesideOriginal() throws {
+        let url = try writeNote("_Archive/A.md", content: "original")
+        try writeNote("B.md")
+        let store = makeStore()
+        store.selectNote(try XCTUnwrap(store.allNotes.first { $0.id == "B.md" }))
+        store.selectNote(try XCTUnwrap(store.allNotes.first { $0.id == "_Archive/A.md" }))
+        XCTAssertEqual(store.editorText, "original")
+        try writeNote("_Archive/A.md", content: "external")
+        store.updateEditorText("mine")
+        XCTAssertTrue(store.flushPendingSave())
+        XCTAssertEqual(try NoteFile.read(url), "external")
+        XCTAssertEqual(store.selectedNoteID, "_Archive/A (Slate conflict).md")
+        XCTAssertEqual(store.selectedNote?.content, "mine")
+        XCTAssertNil(store.errorBanner)
+    }
+
+    func testOpeningIndexedNoteRejectsReplacementSymlinkAncestor() throws {
+        let url = try writeNote("Work/A.md")
+        try writeNote("B.md", content: "safe")
+        let store = makeStore()
+        store.selectNote(try XCTUnwrap(store.allNotes.first { $0.id == "B.md" }))
+        let outside = tempRoot.appendingPathComponent("outside")
+        try writeNote("A.md", content: "outside", in: outside)
+        let folder = url.deletingLastPathComponent()
+        try FileManager.default.removeItem(at: folder)
+        try FileManager.default.createSymbolicLink(at: folder, withDestinationURL: outside)
+        store.selectNote(try XCTUnwrap(store.allNotes.first { $0.id == "Work/A.md" }))
+        XCTAssertEqual(store.editorText, "safe")
+        XCTAssertTrue(store.errorBanner?.summary.contains("Work/A.md") == true)
+    }
+
     func testExternalByteChangeKeepsBothVersionsAndContinuesInOneCopy() throws {
         let url = try writeNote("A.md", content: "caf\u{e9}")
         let store = makeStore()
@@ -399,6 +452,17 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertTrue(notice?.contains(copy.id) == true)
     }
 
+    func testSwitchingVaultClearsPreviousReadError() throws {
+        try Data([0xff]).write(to: vaultRoot.appendingPathComponent("Bad.md"))
+        let store = makeStore()
+        XCTAssertNotNil(store.errorBanner)
+        let destination = tempRoot.appendingPathComponent("other")
+        try writeNote("Other.md", in: destination)
+        store.switchVault(to: destination)
+        XCTAssertEqual(store.selectedNoteID, "Other.md")
+        XCTAssertNil(store.errorBanner)
+    }
+
     func testUnreadableNoteInNewVaultDoesNotReuseOldVaultText() throws {
         try writeNote("A.md", content: "previous vault")
         let store = makeStore()
@@ -500,6 +564,26 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(store.selectedNote?.content, "pending")
     }
 
+    private func permissions(_ url: URL) throws -> Int {
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        return try XCTUnwrap(attributes[.posixPermissions] as? Int)
+    }
+
+    func testNormalSavePreservesModeButConflictCopyIsPrivate() throws {
+        let original = try writeNote("A.md")
+        try FileManager.default.setAttributes([.posixPermissions: 0o640], ofItemAtPath: original.path)
+        let store = makeStore()
+        store.updateEditorText("normal")
+        XCTAssertTrue(store.flushPendingSave())
+        XCTAssertEqual(try permissions(original), 0o640)
+        try writeNote("A.md", content: "external")
+        store.updateEditorText("mine")
+        XCTAssertTrue(store.flushPendingSave())
+        let copy = try XCTUnwrap(store.selectedNoteID)
+        XCTAssertNotEqual(copy, "A.md")
+        XCTAssertEqual(try permissions(vaultRoot.appendingPathComponent(copy)), 0o600)
+    }
+
     func testUnsupportedSwapLeavesOriginalAndUpdatesOneExplainedCopy() throws {
         let original = try writeNote("A.md", content: "original")
         let store = VaultStore(initialVaultURL: vaultRoot, defaults: testDefaults, startWatching: false,
@@ -511,10 +595,12 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertTrue(store.externalChangeNotice?.contains("atomic") == true)
         XCTAssertTrue(store.externalChangeNotice?.contains(copy) == true)
         XCTAssertEqual(try NoteFile.read(vaultRoot.appendingPathComponent(copy)), "first")
+        XCTAssertEqual(try permissions(vaultRoot.appendingPathComponent(copy)), 0o600)
         store.updateEditorText("latest")
         XCTAssertTrue(store.flushAllDrafts())
         XCTAssertEqual(try NoteFile.read(original), "original")
         XCTAssertEqual(try NoteFile.read(vaultRoot.appendingPathComponent(copy)), "latest")
+        XCTAssertEqual(try permissions(vaultRoot.appendingPathComponent(copy)), 0o600)
         XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: vaultRoot.path)), ["A.md", copy])
         try writeNote(copy, content: "external")
         store.updateEditorText("after conflict")
