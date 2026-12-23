@@ -53,6 +53,15 @@ describe("vendored @lydie/markdown round-trip guarantees", () => {
     expect(result.parse.doc.firstChild?.firstChild?.childCount).toBe(2);
   });
 
+  test("moving a standalone embed into a table cell keeps its source", () => {
+    const original = parse("| Left | Right |\n| --- | --- |\n| ok | hi |\n");
+    const doc = original.doc.toJSON();
+    doc.content[0].content[1].content[0].content = parse("![[photo.png|300]]").doc.toJSON().content;
+    const result = save({ original, doc });
+    expect(result.verified).toBe(true);
+    expect(result.source).toContain("| ![[photo.png\\|300]] | hi |");
+  });
+
   test("extracts headings and wikilinks for the Inspector", () => {
     const md = "# Main\n\nSee [[Projects/Roadmap]] and [[Recipes/Chili|Chili]].\n\n## Details\n\nBody.\n";
     const info = extract(md);

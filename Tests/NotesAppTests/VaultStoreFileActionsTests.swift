@@ -129,6 +129,36 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(try NoteFile.read(note), source.replacingOccurrences(of: "Before", with: "Before!"))
     }
 
+    func testWatcherRefreshesMountedImageWithoutReloadingNote() async throws {
+        try writeNote("Draft.md", content: "Before\n\n![[photo.svg]]\n")
+        let url = try writeNote("photo.svg", content: #"<svg xmlns="http://www.w3.org/2000/svg" width="3" height="1"/>"#)
+        let store = VaultStore(initialVaultURL: vaultRoot, defaults: testDefaults)
+        store.openWikiLink("Draft")
+        let generation = store.editorLoadGeneration
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        let initial = try await web.callAsyncJavaScript("""
+            const img = document.querySelector('.ProseMirror img');
+            await img.decode();
+            return img.naturalWidth;
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(initial as? Int, 3)
+        // Let startup events drain so only the file write can trigger this refresh.
+        try await Task.sleep(for: .seconds(1))
+        try #"<svg xmlns="http://www.w3.org/2000/svg" width="7" height="1"/>"#
+            .write(to: url, atomically: false, encoding: .utf8)
+        let deadline = ContinuousClock.now + .seconds(4)
+        while ContinuousClock.now < deadline {
+            let width = try await web.evaluateJavaScript("document.querySelector('.ProseMirror img')?.naturalWidth")
+            if width as? Int == 7 {
+                XCTAssertEqual(store.editorLoadGeneration, generation)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTFail("The mounted preview did not pick up the image write")
+    }
+
     func testImageLookupAndFallbackAcrossDocuments() async throws {
         func image(_ path: String, width: Int, in root: URL? = nil) throws {
             try writeNote(path, content: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"\(width)\" height=\"1\"/>", in: root)

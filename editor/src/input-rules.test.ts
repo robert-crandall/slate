@@ -236,6 +236,22 @@ test("inline code shows and saves an image embed as literal text", () => {
   expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe("`" + source + "`");
 });
 
+for (const row of ["header", "body"]) {
+  test("inline code escapes the sized embed once in a table " + row, () => {
+    const image = "![[photo.png\\|300]]";
+    const source = `| ${row === "header" ? image : "Left"} | Right |\n| --- | --- |\n| ${row === "body" ? image : "ok"} | hi |\n`;
+    const { editor, original } = createEditor(source);
+    editor.state.doc.descendants((node, pos) => {
+      if (node.type.name === "rawInline") editor.commands.setTextSelection({ from: pos, to: pos + 1 });
+    });
+    editor.commands.toggleCode();
+    const result = save({ original, doc: editor.getJSON() });
+    expect(result.verified).toBe(true);
+    expect(result.source).toBe(source.replace(image, "`" + image + "`"));
+    expect(result.parse.doc.firstChild?.child(row === "header" ? 0 : 1).childCount).toBe(2);
+  });
+}
+
 test("prepending a list marker in a table preserves inline image syntax", () => {
   const source = "| Header |\n| --- |\n| See ![[photo.png\\|300]] here |\n";
   const { editor, original } = createEditor(source);

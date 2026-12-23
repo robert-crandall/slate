@@ -82,11 +82,14 @@ function normalizeNode(node: Node, parent: Node | null): Node {
       else if (child.isInline) inline.push(child);
       else {
         const start = inline.length;
-        child.descendants((leaf) => {
+        const flatten = (leaf: Node) => {
           if (leaf.isText) inline.push(leaf.mark([]));
           else if (leaf.type === schema.nodes.wikiLink) inline.push(schema.text(wikiSyntax(leaf)));
+          else if (leaf.type === schema.nodes.embed) inline.push(schema.nodes.rawInline.create({ source: "!" + wikiSyntax(leaf, true) }));
           else if (leaf.type === schema.nodes.rawInline && leaf.attrs.source.startsWith("![[")) inline.push(leaf);
-        });
+        };
+        if (child.isLeaf) flatten(child);
+        else child.descendants(flatten);
         if (inline.length === start) inline.push(schema.text(" "));
       }
     });

@@ -433,10 +433,17 @@ function createCodeBlockChromeExtension(callbacks: EditorCallbacks) {
             if (!end || end.b <= from) return null;
             const tr = state.tr;
             doc.nodesBetween(from, end.b, (node, pos, parent) => {
-              if (node.type === schema.nodes.rawInline &&
-                  (parent?.type.spec.code || (node.attrs.source.startsWith("![[") && schema.marks.code.isInSet(node.marks)))) {
+              if (node.type === schema.nodes.rawInline) {
+                let source = String(node.attrs.source);
+                if (!parent?.type.spec.code) {
+                  if (!source.startsWith("![[") || !schema.marks.code.isInSet(node.marks)) return;
+                  // The code span serializer adds the table escape back on save.
+                  if (findParentNodeClosestToPos(doc.resolve(pos), ancestor => ancestor.type === schema.nodes.table)) {
+                    source = source.replace(/\\\|/g, "|");
+                  }
+                }
                 const start = tr.mapping.map(pos);
-                tr.replaceWith(start, start + node.nodeSize, schema.text(node.attrs.source, node.marks));
+                tr.replaceWith(start, start + node.nodeSize, schema.text(source, node.marks));
                 return;
               }
               if (node.type !== schema.nodes.wikiLink) return;
