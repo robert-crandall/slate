@@ -1177,7 +1177,7 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertGreaterThan(pdf.pageCount, 1)
         let text = try XCTUnwrap(pdf.string)
         XCTAssertTrue(text.contains("StartHere"))
-        XCTAssertTrue(text.contains("EndHere"))
+        XCTAssertTrue(pdf.page(at: pdf.pageCount - 1)?.string?.contains("EndHere") == true)
         XCTAssertTrue(text.contains("Hello"))
         XCTAssertTrue(text.contains("MissingChart"))
         XCTAssertTrue(text.contains("missing.png"))
