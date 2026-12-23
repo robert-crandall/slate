@@ -2028,6 +2028,127 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertTrue(makeStore().allNotes.contains { $0.content == "late" })
     }
 
+    func testQueuedWebSaveFollowsTwoConflictsOnlyWhileSessionIsActive() throws {
+        let original = try writeNote("A.md")
+        let store = makeStore()
+        let generation = store.editorLoadGeneration
+        func send(_ text: String) {
+            store.handleWebEditorContentChanged(
+                path: "A.md", markdown: text, headings: [], wordCount: nil, lineCount: nil, generation: generation
+            )
+        }
+        func files() throws -> [String: Data] {
+            let names = try FileManager.default.contentsOfDirectory(atPath: vaultRoot.path)
+            return try Dictionary(uniqueKeysWithValues: names.map {
+                ($0, try Data(contentsOf: vaultRoot.appendingPathComponent($0)))
+            })
+        }
+
+        let externalA = Data("external A\r\n".utf8)
+        let externalB = Data("Cafe\u{301}\n".utf8)
+        try externalA.write(to: original)
+        send("Caf\u{e9}\n")
+        let first = try XCTUnwrap(store.selectedNoteID)
+        guard first != "A.md" else { return XCTFail("Expected a conflict copy") }
+        try externalB.write(to: vaultRoot.appendingPathComponent(first))
+        send("second")
+        let latest = try XCTUnwrap(store.selectedNote)
+        guard latest.id != first, latest.id != "A.md" else { return XCTFail("Expected a second conflict copy") }
+        XCTAssertEqual(store.editorLoadGeneration, generation)
+
+        send("queued")
+        XCTAssertEqual(store.selectedNoteID, latest.id)
+        XCTAssertEqual(store.editorText, "queued")
+        XCTAssertEqual(store.editorLoadGeneration, generation)
+        XCTAssertEqual(try files(), ["A.md": externalA, first: externalB, latest.id: Data("queued".utf8)])
+
+        try writeNote("Other.md")
+        store.reloadVault()
+        store.selectNote(try XCTUnwrap(store.allNotes.first { $0.id == "Other.md" }))
+        let before = try files()
+        send("late")
+        store.handleWebEditorContentChanged(
+            path: latest.id, markdown: "late copy", headings: [], wordCount: nil, lineCount: nil, generation: generation
+        )
+        XCTAssertEqual(store.selectedNoteID, "Other.md")
+        XCTAssertEqual(store.editorText, "# Note\n")
+        XCTAssertEqual(try files(), before)
+        store.selectNote(latest)
+        XCTAssertNotEqual(store.editorLoadGeneration, generation)
+        send("stale")
+        XCTAssertEqual(try files(), before)
+        XCTAssertEqual(store.editorText, "queued")
+    }
+
+    func testQueuedWebUndoAfterRecoveryRenamePreservesTextWithoutOverwriting() throws {
+        let path = "Work/A.md"
+        let original = try writeNote(path, content: "baseline")
+        let store = makeStore()
+        let generation = store.editorLoadGeneration
+        func send(_ text: String) {
+            store.handleWebEditorContentChanged(
+                path: path, markdown: text, headings: [], wordCount: nil, lineCount: nil, generation: generation
+            )
+        }
+        let external = Data("external\r\n".utf8)
+        try external.write(to: original)
+        send("first")
+        let first = try XCTUnwrap(store.selectedNoteID)
+        store.renameSelectedNote(to: "Renamed")
+        XCTAssertEqual(store.selectedNoteID, "Work/Renamed.md")
+        XCTAssertEqual(store.editorLoadGeneration, generation)
+        let replacement = try writeNote(first, content: "replacement")
+        send("baseline")
+        let copy = try XCTUnwrap(store.selectedNote)
+        XCTAssertEqual(copy.folderPath, "Work")
+        XCTAssertEqual(copy.content, "baseline")
+        XCTAssertEqual(try NoteFile.read(vaultRoot.appendingPathComponent(copy.id)), "baseline")
+        XCTAssertEqual(store.editorText, "baseline")
+        XCTAssertEqual(store.editorLoadGeneration, generation)
+        send("latest")
+        XCTAssertTrue(store.flushAllDrafts())
+        XCTAssertEqual(store.selectedNoteID, copy.id)
+        XCTAssertEqual(store.editorText, "latest")
+        XCTAssertEqual(try NoteFile.read(vaultRoot.appendingPathComponent(copy.id)), "latest")
+        XCTAssertEqual(try Data(contentsOf: original), external)
+        XCTAssertEqual(try NoteFile.read(replacement), "replacement")
+        XCTAssertEqual(try NoteFile.read(vaultRoot.appendingPathComponent("Work/Renamed.md")), "first")
+        XCTAssertEqual(makeStore().allNotes.count, 4)
+    }
+
+    func testReopenedFailedRecoveryDraftFlushesLatestWebEdit() throws {
+        let original = try writeNote("A.md", content: "baseline")
+        let store = makeStore()
+        let generation = store.editorLoadGeneration
+        try writeNote("A.md", content: "external")
+        store.handleWebEditorContentChanged(
+            path: "A.md", markdown: "first", headings: [], wordCount: nil, lineCount: nil, generation: generation
+        )
+        store.renameSelectedNote(to: "Renamed")
+        let renamed = try XCTUnwrap(store.selectedNote)
+        let source = try XCTUnwrap(store.allNotes.first { $0.id == "A.md" })
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: vaultRoot.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: vaultRoot.path) }
+        store.handleWebEditorContentChanged(
+            path: "A.md", markdown: "draft", headings: [], wordCount: nil, lineCount: nil, generation: generation
+        )
+        XCTAssertNotNil(store.errorBanner)
+        store.selectNote(renamed)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: vaultRoot.path)
+        store.selectNote(source)
+        XCTAssertEqual(store.editorText, "draft")
+        store.handleWebEditorContentChanged(
+            path: "A.md", markdown: "edited", headings: [], wordCount: nil, lineCount: nil,
+            generation: store.editorLoadGeneration
+        )
+        XCTAssertTrue(store.flushAllDrafts())
+        XCTAssertEqual(store.editorText, "edited")
+        XCTAssertEqual(store.selectedNote?.content, "edited")
+        XCTAssertEqual(try NoteFile.read(original), "external")
+        XCTAssertEqual(try NoteFile.read(vaultRoot.appendingPathComponent("Renamed.md")), "first")
+        XCTAssertEqual(makeStore().allNotes.map(\.content).sorted(), ["edited", "external", "first"])
+    }
+
     func testExternalReloadWaitsForPendingWebEdit() throws {
         let url = try writeNote("A.md")
         var finish: (@MainActor (Bool) -> Void)?
@@ -2335,10 +2456,12 @@ final class VaultStoreFileActionsTests: XCTestCase {
         let created = vaultRoot.appendingPathComponent("inbox/New.md")
         XCTAssertFalse(FileManager.default.fileExists(atPath: created.path))
         store.handleWebEditorContentChanged(path: "A.md", markdown: "pending", headings: [], wordCount: nil, lineCount: nil)
+        try writeNote(XCTUnwrap(store.selectedNoteID), content: "external copy")
+        store.handleWebEditorContentChanged(path: "A.md", markdown: "latest", headings: [], wordCount: nil, lineCount: nil)
         try XCTUnwrap(finish)(true)
         XCTAssertEqual(store.selectedNoteID, "inbox/New.md")
         XCTAssertEqual(store.editorText, try NoteFile.read(created))
-        XCTAssertTrue(store.allNotes.contains { $0.content == "pending" })
+        XCTAssertTrue(store.allNotes.contains { $0.content == "latest" })
     }
 
     func testExistingFolderCreationContinuesAfterLocalDraftRecovery() throws {
@@ -2359,10 +2482,13 @@ final class VaultStoreFileActionsTests: XCTestCase {
         store.renameSelectedNote(to: "Renamed")
         try writeNote("A.md", content: "external")
         store.handleWebEditorContentChanged(path: "A.md", markdown: "pending", headings: [], wordCount: nil, lineCount: nil)
+        try writeNote(XCTUnwrap(store.selectedNoteID), content: "external copy")
+        store.handleWebEditorContentChanged(path: "A.md", markdown: "latest", headings: [], wordCount: nil, lineCount: nil)
         try XCTUnwrap(finish)(true)
+        XCTAssertNil(store.errorBanner)
         XCTAssertEqual(try NoteFile.read(original), "external")
         XCTAssertFalse(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Renamed.md")))
-        XCTAssertEqual(store.selectedNote?.content, "pending")
+        XCTAssertEqual(store.selectedNote?.content, "latest")
     }
 
     private func permissions(_ url: URL) throws -> Int {
