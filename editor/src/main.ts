@@ -299,7 +299,9 @@ window.notesBridge = {
     document.documentElement.dataset.mode = "light";
     document.documentElement.dataset.print = "";
     const doc = "doc" in payload ? payload.doc : parse(payload.markdown).doc.toJSON();
-    editor.commands.setContent(doc, { emitUpdate: false, errorOnInvalidContent: true });
+    // A rich snapshot already records which URLs the author left unlinked.
+    editor.chain().setMeta("preventAutolink", "doc" in payload)
+      .setContent(doc, { emitUpdate: false, errorOnInvalidContent: true }).run();
     refreshCodeSyntax(editor.view);
 
     // Broken images reject individually. A stalled remote image must not hold the dialog open.

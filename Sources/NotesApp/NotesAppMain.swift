@@ -345,6 +345,7 @@ private struct MainWindowRootView: View {
 
     var body: some View {
         ContentView(store: store)
+            .focusedSceneValue(store)
             .frame(minWidth: store.isThreePaneVisible ? 1108 : 960, minHeight: 640)
             .background(
                 MainWindowAccessor { window in
@@ -387,6 +388,7 @@ private struct MainWindowAccessor: NSViewRepresentable {
 private struct SlateFileCommands: Commands {
     let store: VaultStore
     let appDelegate: NotesAppDelegate
+    @FocusedValue(VaultStore.self) private var focusedStore
     @Environment(\.openWindow) private var openWindow
 
     private var openMain: () -> Void {
@@ -446,7 +448,7 @@ private struct SlateFileCommands: Commands {
                 store.printNote(in: window)
             }
             .keyboardShortcut("p", modifiers: .command)
-            .disabled(!store.canPrintNote)
+            .disabled(focusedStore !== store || !store.canPrintNote)
         }
     }
 }

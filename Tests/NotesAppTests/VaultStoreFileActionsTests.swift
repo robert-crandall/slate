@@ -1049,7 +1049,7 @@ final class VaultStoreFileActionsTests: XCTestCase {
     }
 
     func testPrintCapturesLiveEditsWithoutChangingTheEditor() async throws {
-        try writeNote("Plan.md", content: "# Old\n\nA short paragraph\n")
+        try writeNote("Plan.md", content: "# Old\n\n[Keep](https://example.org/)\n")
         let store = makeStore()
         store.openWikiLink("Plan")
         let web = try await bundledEditor(for: store)
@@ -1058,7 +1058,8 @@ final class VaultStoreFileActionsTests: XCTestCase {
         let job = NotePrintJob(store: store)
         _ = try await web.callAsyncJavaScript("""
             \(Self.pasteScript)
-            await replace('h1', 'Unsaved');
+            await replace('h1', 'Unsaved example.com');
+            editor.editor.chain().setTextSelection(12).unsetLink({extendEmptyMarkRange: true}).run();
             getSelection().setBaseAndExtent(editor.querySelector('h1').firstChild, 0,
                                             editor.querySelector('h1').firstChild, 3);
             """, arguments: [:], in: nil, contentWorld: .page)
@@ -1067,14 +1068,18 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(operation.jobTitle, "Plan")
         let printed = try await job.webView.evaluateJavaScript("document.body.innerText")
         XCTAssertEqual((printed as? String)?.components(separatedBy: .newlines).filter { !$0.isEmpty },
-                       ["Unsaved", "A short paragraph"])
+                       ["Unsaved example.com", "Keep"])
+        let links = try await job.webView.evaluateJavaScript("Array.from(document.links, link => link.href)")
+        XCTAssertEqual(links as? [String], ["https://example.org/"])
         let state = try await web.callAsyncJavaScript("""
             const editor = document.querySelector('.ProseMirror');
             const result = [document.documentElement.dataset.mode, getSelection().toString()];
-            editor.dispatchEvent(new KeyboardEvent('keydown', {key:'z', metaKey:true, bubbles:true, cancelable:true}));
+            editor.editor.commands.undo();
+            result.push(editor.querySelector('h1 a')?.textContent);
+            editor.editor.commands.undo();
             return [...result, editor.querySelector('h1').textContent];
             """, arguments: [:], in: nil, contentWorld: .page)
-        XCTAssertEqual(state as? [String], ["dark", "Uns", "Old"])
+        XCTAssertEqual(state as? [String], ["dark", "Uns", "example.com", "Old"])
         store.editorController.setReadOnly(true)
         XCTAssertTrue(store.canPrintNote)
         store.editorLoadGeneration += 1
