@@ -14,6 +14,8 @@ struct WikiLinkEdits {
     }
 
     var files: [String: Receipt] = [:]
+    var moves: [String: String] = [:]
+    var unchanged: [String: [String: Int]] = [:]
     var skipped = 0
 
     var suffix: String {
@@ -78,8 +80,11 @@ struct WikiLinkEdits {
         return try Self.links(in: source).compactMap { link in
             let target = link.trimmed
             guard !link.embed || !WikiLinkIndex.isImage(target),
-                  let old = before.resolve(target, strict: true), let destination = moves[old],
-                  after.resolve(target) != destination else { return nil }
+                  let old = before.resolve(target, strict: true), let destination = moves[old] else { return nil }
+            if after.resolve(target) == destination {
+                unchanged[destination, default: [:]][target, default: 0] += 1
+                return nil
+            }
             guard let replacement = after.replacement(for: destination, embed: link.embed) else {
                 skipped += 1
                 return nil
@@ -101,31 +106,34 @@ struct WikiLinkEdits {
         return Receipt(written: output as String, inverse: inverse)
     }
 
-    // Match targets, not aliases or headings. For mixed or newly duplicated
-    // occurrences only accept a unique context, never guess by ordinal.
+    // Alias, heading and Unicode normalization edits don't change the sequence
+    // of destinations. A retargeted link can keep the same per-target count.
     @MainActor static func match(_ receipt: Receipt, in source: String) throws -> [Edit] {
         if source.utf8.elementsEqual(receipt.written.utf8) { return receipt.inverse }
         let original = try links(in: receipt.written)
-        let candidates = Dictionary(grouping: try links(in: source), by: \.key)
-        let edits = Dictionary(uniqueKeysWithValues: receipt.inverse.map { ($0.range.location, $0) })
+        let live = try links(in: source)
         let old = receipt.written as NSString
         let current = source as NSString
+        let edits = Dictionary(uniqueKeysWithValues: receipt.inverse.map { ($0.range.location, $0) })
+        if original.count == live.count {
+            let sameTargets = original.elementsEqual(live, by: { $0.key == $1.key })
+            return zip(original, live).compactMap { link, match in
+                guard link.key == match.key, let edit = edits[link.range.location],
+                      sameTargets || link.context(in: old) == match.context(in: current) else { return nil }
+                return Edit(range: match.range, text: edit.text, destination: edit.destination)
+            }
+        }
+        // With inserted or deleted links, require unique context on both sides.
+        let candidates = Dictionary(grouping: live, by: \.key)
         var result: [Edit] = []
-        let sameText = receipt.written == source
         for (key, prior) in Dictionary(grouping: original, by: \.key) {
             guard let possible = candidates[key] else { continue }
-            let allChanged = prior.allSatisfy { edits[$0.range.location] != nil }
-            for (index, link) in prior.enumerated() {
+            for link in prior {
                 guard let edit = edits[link.range.location] else { continue }
-                let match: Link
-                if prior.count == possible.count && (allChanged || sameText) {
-                    match = possible[index]
-                } else {
-                    let context = link.context(in: old)
-                    let matches = possible.filter { $0.context(in: current) == context }
-                    guard matches.count == 1, prior.filter({ $0.context(in: old) == context }).count == 1 else { continue }
-                    match = matches[0]
-                }
+                let context = link.context(in: old)
+                let matches = possible.filter { $0.context(in: current) == context }
+                guard matches.count == 1, prior.filter({ $0.context(in: old) == context }).count == 1 else { continue }
+                let match = matches[0]
                 result.append(Edit(range: match.range, text: edit.text, destination: edit.destination))
             }
         }

@@ -95,7 +95,10 @@ struct MarkdownEditorView: NSViewRepresentable {
             self.parent = parent
         }
 
-        func undoManager(for view: NSTextView) -> UndoManager? { history }
+        func undoManager(for view: NSTextView) -> UndoManager? {
+            history.view = view
+            return history
+        }
 
         func textDidChange(_ notification: Notification) {
             guard !history.replaying, let textView = notification.object as? NSTextView else { return }
@@ -109,65 +112,64 @@ struct MarkdownEditorView: NSViewRepresentable {
 @MainActor
 private final class SourceHistory: UndoManager {
     weak var view: NSTextView?
-    private var depth = 0
-    private var patches: [(depth: Int, before: WikiLinkEdits.Receipt, after: WikiLinkEdits.Receipt)] = []
+    // A native group and its redo both use the coordinates it was recorded in.
+    private var undoVersions: [Int] = []
+    private var redoVersions: [Int] = []
+    private var patches: [(before: WikiLinkEdits.Receipt, after: WikiLinkEdits.Receipt)] = []
     private(set) var replaying = false
 
     override func beginUndoGrouping() {
-        if groupingLevel == 0 && !isUndoing && !isRedoing {
-            for i in patches.indices { patches[i].depth = min(depth, patches[i].depth) }
-            depth += 1
+        if groupingLevel == 0 && !replaying && !isUndoing && !isRedoing {
+            undoVersions.append(patches.count)
+            redoVersions.removeAll()
         }
         super.beginUndoGrouping()
     }
 
     func record(_ edits: [WikiLinkEdits.Edit], in view: NSTextView) {
         guard canUndo || canRedo else { return }
-        self.view = view
         let before = WikiLinkEdits.Receipt(written: view.string, inverse: edits)
         let after = WikiLinkEdits.apply(edits, to: view.string)
-        if let last = patches.last, last.depth == depth, last.after.written.utf8.elementsEqual(view.string.utf8),
-           last.before.written.utf8.elementsEqual(after.written.utf8) {
-            patches.removeLast()
-            return
-        }
-        patches.append((depth, before, after))
+        patches.append((before, after))
     }
 
     override func undo() {
-        guard canUndo else { return }
-        replay(at: depth) {
+        guard canUndo, let version = undoVersions.last else { return }
+        replay(from: version) {
             super.undo()
-            depth -= 1
+            undoVersions.removeLast()
+            redoVersions.append(version)
         }
     }
 
     override func redo() {
-        guard canRedo else { return }
-        replay(at: depth + 1) {
+        guard canRedo, let version = redoVersions.last else { return }
+        replay(from: version) {
             super.redo()
-            depth += 1
+            redoVersions.removeLast()
+            undoVersions.append(version)
         }
     }
 
-    private func replay(at level: Int, _ action: () -> Void) {
-        let active = patches.filter { $0.depth >= level }
-        guard let view, !active.isEmpty else { return action() }
+    private func replay(from version: Int, _ action: () -> Void) {
+        guard let view else { return action() }
+        let active = version..<patches.count
         var original = view.string
-        var reverse: [[WikiLinkEdits.Edit]] = []
-        // Never run an offset-based action on a partially reverted document.
+        for i in active.reversed() {
+            let receipt = patches[i].after
+            guard receipt.written.utf8.elementsEqual(original.utf8) else { NSSound.beep(); return }
+            original = WikiLinkEdits.apply(receipt.inverse, to: original).written
+        }
+        replaying = true
+        for i in active.reversed() { view.spliceTargets(patches[i].after.inverse) }
+        action()
         do {
-            for patch in active.reversed() {
-                let edits = try WikiLinkEdits.match(patch.after, in: original)
-                guard edits.count == patch.after.inverse.count else { NSSound.beep(); return }
-                reverse.append(edits)
-                original = WikiLinkEdits.apply(edits, to: original).written
-            }
-            replaying = true
-            for edits in reverse { view.spliceTargets(edits) }
-            action()
-            for patch in active {
-                view.spliceTargets(try WikiLinkEdits.match(patch.before, in: view.string))
+            for i in active {
+                let edits = try WikiLinkEdits.match(patches[i].before, in: view.string)
+                // Undoing a paste can remove the entire link. Redo must only
+                // reverse splices we actually applied in this state.
+                patches[i].after = WikiLinkEdits.apply(edits, to: view.string)
+                view.spliceTargets(edits)
             }
         } catch {
             NSApp.presentError(error)

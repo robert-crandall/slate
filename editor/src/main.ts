@@ -288,7 +288,7 @@ window.notesBridge = {
     isLoading = true;
     try {
       currentPath = path;
-      applyLinkEdits(editor, parsed);
+      if (lastParse) applyLinkEdits(editor, lastParse, parsed);
       lastParse = parsed;
     } finally {
       isLoading = false;
