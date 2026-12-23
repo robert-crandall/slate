@@ -15,7 +15,7 @@ extension VaultStore {
             let job = NotePrintJob(store: self)
             do {
                 let operation = try await job.prepare()
-                guard window.isVisible else { return }
+                guard window.isVisible, !window.isMiniaturized, window.isKeyWindow else { return }
                 await job.present(operation, in: window)
             } catch is CancellationError {
                 // The user left the note while its snapshot was loading.

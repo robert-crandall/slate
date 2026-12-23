@@ -305,8 +305,14 @@ window.notesBridge = {
 
     // Broken images reject individually. A stalled remote image must not hold the dialog open.
     const pending = new Set(surface.querySelectorAll<HTMLImageElement>("img[src]"));
+    const decodes = Array.from(pending, async image => {
+      // Use alt text instead of the editor's editable wiki embed fallback.
+      image.onerror = null;
+      await image.decode();
+      pending.delete(image);
+    });
     await Promise.race([
-      Promise.allSettled(Array.from(pending, image => image.decode().then(() => pending.delete(image)))),
+      Promise.allSettled(decodes),
       new Promise(resolve => setTimeout(resolve, 5000)),
     ]);
     for (const image of pending) image.replaceWith(image.alt);

@@ -1056,6 +1056,8 @@ final class VaultStoreFileActionsTests: XCTestCase {
         store.openWikiLink("Plan")
         let web = try await bundledEditor(for: store)
         defer { store.editorController.detach(webView: web) }
+        // Keep the native draft stale regardless of how long WebKit takes to return.
+        web.configuration.userContentController.removeScriptMessageHandler(forName: "notesBridge")
         store.editorController.setTheme(style: .quietStudio, scheme: .dark)
         let job = NotePrintJob(store: store)
         _ = try await web.callAsyncJavaScript("""
@@ -1163,6 +1165,8 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertTrue(text.contains("EndHere"))
         XCTAssertTrue(text.contains("Hello"))
         XCTAssertTrue(text.contains("MissingChart"))
+        XCTAssertTrue(text.contains("missing.png"))
+        XCTAssertFalse(text.contains("![[missing.png]]"))
         XCTAssertTrue(text.contains("Undecodable"))
         for excluded in ["Copy", "PrivateProperty", "Properties", "**", "# StartHere"] {
             XCTAssertFalse(text.contains(excluded), excluded)
