@@ -8,6 +8,16 @@ A fast, native macOS SwiftUI + AppKit Markdown notes app for a Git-backed plain-
 - **WYSIWYG + `/` editor (`WKWebView` + TipTap 3 + vendored MIT `@lydie/markdown`):** Bundled locally via Vite into app resources (zero network calls at runtime). Uses `@lydie/markdown`'s splice-preserving serializer so untouched Markdown lines stay byte-for-byte identical in Git diffs and no YAML frontmatter is ever injected. Includes `/` slash commands, in-editor Find (`⌘F`), code-block language headers with 1-click Copy, interactive checklists, Markdown callout alerts, tables, clickable `[[wikilinks]]`, and raw Markdown toggle (`⌥⌘M`).
 - **Themes:** Shared semantic tokens synced across SwiftUI and the editor (Quiet Studio Light / Ocean Dark, Structured Workbench, and Soft Wells).
 
+## Changes outside Slate
+
+Slate watches the vault for added, changed, and deleted Markdown files. It reloads clean notes automatically and reads each note from disk when you open it. Selecting the active note again keeps its undo history.
+
+If another app changes, deletes, or replaces a note with a symlink while you're editing, Slate leaves that change in place and saves your edits in a separate `(Slate conflict).md` note. It saves the copy beside the original so relative links still work, or at the vault root if the folder is missing, unwritable, or replaced by a file or symlink. The notice shows the copy's path relative to the vault. Keep editing that copy or compare it with the original.
+
+If another write races the final file swap, Slate keeps the displaced file beside the original as `Slate recovery <id>.md`.
+
+If the volume doesn't support atomic file swaps, Slate leaves the original alone and saves your edits in a conflict copy. Further edits in that session update the same file, even if you rename it or move it within the vault. During that update, Slate temporarily moves the previous copy to a `Slate recovery <id>.bak` file. If the update fails, Slate restores the backup without overwriting another file or shows you where it kept the backup. If you switch vaults or quit, Slate shows any undismissed recovery locations first.
+
 ## Development
 
 ```bash

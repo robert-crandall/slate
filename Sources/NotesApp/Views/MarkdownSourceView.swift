@@ -7,7 +7,6 @@ struct MarkdownEditorView: NSViewRepresentable {
     @Binding var text: String
     let palette: Palette
     let isEditable: Bool
-    let onTextChange: (String) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -77,7 +76,7 @@ struct MarkdownEditorView: NSViewRepresentable {
             .paragraphStyle: paragraphStyle
         ]
 
-        if textView.string != text {
+        if !textView.string.utf8.elementsEqual(text.utf8) {
             let selected = textView.selectedRange()
             textView.string = text
             let clamped = NSRange(location: min(selected.location, text.utf16.count), length: 0)
@@ -85,20 +84,20 @@ struct MarkdownEditorView: NSViewRepresentable {
         }
     }
 
+    @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: MarkdownEditorView
+        private let history = UndoManager()
 
         init(_ parent: MarkdownEditorView) {
             self.parent = parent
         }
 
+        func undoManager(for view: NSTextView) -> UndoManager? { history }
+
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView else { return }
-            let updated = textView.string
-            if parent.text != updated {
-                parent.text = updated
-                parent.onTextChange(updated)
-            }
+            parent.text = textView.string
         }
     }
 }

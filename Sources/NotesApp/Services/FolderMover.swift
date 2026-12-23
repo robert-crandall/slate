@@ -180,7 +180,8 @@ enum FolderMover {
     static func validateExistingAncestors(
         of targetURL: URL,
         inside vaultRoot: URL,
-        allowSymlinkLeaf: Bool = false
+        allowSymlinkLeaf: Bool = false,
+        forIndexedNote: Bool = false
     ) throws -> URL {
         let canonicalVault = canonicalVaultRoot(vaultRoot)
         let candidate = canonicalizedCandidate(targetURL, vaultRoot: vaultRoot, canonicalVault: canonicalVault)
@@ -194,21 +195,26 @@ enum FolderMover {
               components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
             throw FolderMoveError.invalidPath(targetURL.path)
         }
-        return try validateRelativeComponents(components, inside: canonicalVault, allowSymlinkLeaf: allowSymlinkLeaf)
+        return try validateRelativeComponents(
+            components, inside: canonicalVault, allowSymlinkLeaf: allowSymlinkLeaf, forIndexedNote: forIndexedNote
+        )
     }
 
     /// Returns a non-colliding URL using `lstat` (so broken symlinks are not overwritten).
     /// Directories append `" 2"` directly to the folder name (preserving dotted names like `"v1.2"` -> `"v1.2 2"`).
     /// Extensionless files omit the trailing dot (`"README"` -> `"README 2"`).
-    static func uniqueURL(for url: URL, isDirectory: Bool) -> URL {
-        if !itemExists(at: url) { return url }
+    static func uniqueURL(for url: URL, isDirectory: Bool, reservedNames: Set<String> = []) -> URL {
+        func available(_ candidate: URL) -> Bool {
+            !reservedNames.contains(candidate.lastPathComponent.lowercased()) && !itemExists(at: candidate)
+        }
+        if available(url) { return url }
         let dir = url.deletingLastPathComponent()
         var counter = 2
         if isDirectory {
             let base = url.lastPathComponent
             while true {
                 let candidate = dir.appendingPathComponent("\(base) \(counter)")
-                if !itemExists(at: candidate) { return candidate }
+                if available(candidate) { return candidate }
                 counter += 1
             }
         } else {
@@ -217,7 +223,7 @@ enum FolderMover {
             while true {
                 let name = ext.isEmpty ? "\(base) \(counter)" : "\(base) \(counter).\(ext)"
                 let candidate = dir.appendingPathComponent(name)
-                if !itemExists(at: candidate) { return candidate }
+                if available(candidate) { return candidate }
                 counter += 1
             }
         }
@@ -997,10 +1003,12 @@ enum FolderMover {
     private static func validateRelativeComponents(
         _ components: [String],
         inside vaultRoot: URL,
-        allowSymlinkLeaf: Bool
+        allowSymlinkLeaf: Bool,
+        forIndexedNote: Bool = false
     ) throws -> URL {
         let canonicalVault = canonicalVaultRoot(vaultRoot)
-        if components.first == "_archive" {
+        // An indexed note already has an exact spelling. Moves and creates must still reject ambiguous roots.
+        if !forIndexedNote && components.first == "_archive" {
             try verifyArchiveRootCasing(in: canonicalVault)
         }
         let vaultPrefix = canonicalVault.path.hasSuffix("/") ? canonicalVault.path : canonicalVault.path + "/"
