@@ -2279,6 +2279,17 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: other), Data([0xff]))
     }
 
+    func testMovedLinksFolderScanFindsLateTargetsAfterUnrelatedLinks() throws {
+        try writeNote("Work/A.md")
+        try writeNote("Work/Plan.md")
+        try writeNote("Other/Plan.md")
+        let prefix = "[[Missing]] [[Plan]] `code` "
+        let ref = try writeNote("Ref.md", content: prefix + "![[work/plan.md#Part\\|see\\]this]]")
+        let store = makeStore()
+        store.renameFolder("Work", to: "Projects")
+        XCTAssertEqual(try NoteFile.read(ref), prefix + "![[Projects/Plan#Part\\|see\\]this]]")
+    }
+
     func testMovedLinksIncludeNewDescendantsAndExistingArchiveCasing() throws {
         try writeNote("Work/A.md")
         try writeNote("_archive/work/Existing.md")

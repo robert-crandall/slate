@@ -104,6 +104,10 @@ final class WikiLinkIndex {
     }
 
     func links(to id: String, in content: String) -> Bool {
+        containsLink(in: content) { $0 == id }
+    }
+
+    func containsLink(in content: String, matching matches: (String) -> Bool) -> Bool {
         guard content.contains("[[") else { return false }
         let link = #/\[\[((?:\\[^\[\r\n]|[^\[\]\\\r\n])+)\]\]/#
         return content.matches(of: link).contains { match in
@@ -111,7 +115,8 @@ final class WikiLinkIndex {
             guard escapes.count.isMultiple(of: 2) else { return false }
             let value = match.1
             let separator = value.firstRange(of: #/\\?\||#/#)
-            return resolve(String(value[..<(separator?.lowerBound ?? value.endIndex)])) == id
+            guard let id = resolve(String(value[..<(separator?.lowerBound ?? value.endIndex)])) else { return false }
+            return matches(id)
         }
     }
 }

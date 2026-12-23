@@ -1340,7 +1340,6 @@ final class VaultStore {
                     }
                 }
             }
-            let titles = Set(moves.keys.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent })
             let before = WikiLinkIndex(notes, previousPaths: previousPaths, unreadable: unreadable)
             var pending = undo?.files ?? [:]
             for i in notes.indices {
@@ -1355,11 +1354,9 @@ final class VaultStore {
                 } else {
                     changes.untouched[id] = note.content
                 }
-                if receipt == nil {
-                    guard note.content.contains("[["), titles.contains(where: {
-                        note.content.range(of: $0, options: .caseInsensitive) != nil
-                    }) else { continue }
-                }
+                // Scan candidates once, even for a whole folder. Only the
+                // Markdown parser can decide which ranges are safe to edit.
+                if receipt == nil && !before.containsLink(in: note.content, matching: { moves[$0] != nil }) { continue }
                 var count = receipt?.inverse.count ?? 0
                 do {
                     let edits = try changes.plan(note.content, before: before, after: after, undo: receipt)
