@@ -1,5 +1,5 @@
 import "./theme.css";
-import { Editor } from "@tiptap/core";
+import { Editor, type JSONContent } from "@tiptap/core";
 import { closeHistory } from "@tiptap/pm/history";
 import { Selection } from "@tiptap/pm/state";
 import { parse, save, extract, plainText } from "../vendor/lydie-markdown/src/index";
@@ -13,6 +13,7 @@ import type { WikiSuggestion } from "./wiki-link";
 import { FindBarController } from "./find-bar";
 import { closeLinkEditor, openLinkEditor } from "./link-editor";
 import { closeLanguagePicker } from "./code-language";
+import { refreshCodeSyntax } from "./code-syntax";
 import { imageFiles, insertImages, type DropPoint } from "./image-insertion";
 
 declare global {
@@ -38,6 +39,8 @@ interface HeadingPayload {
 }
 
 interface NotesBridgeAPI {
+  printSnapshot: (path: string, generation: number) => JSONContent | null;
+  renderPrint: (payload: { path: string; generation: number } & ({ doc: JSONContent } | { markdown: string })) => Promise<void>;
   dropImages: (drop: DropPoint & { token: string; path: string; generation: number }) => Promise<void>;
   loadDocument: (payload: { markdown: string; path: string; readOnly: boolean; generation: number; propertiesExpanded: boolean }) => void;
   applyLinkEdits: (payload: { markdown: string; path: string; generation: number }) => void;
@@ -284,6 +287,41 @@ function linkedHeadingIndex(heading: string, preferSlug: boolean) {
 }
 
 window.notesBridge = {
+  printSnapshot(path, generation) {
+    if (isLoading || path !== currentPath || generation !== currentGeneration) return null;
+    return editor.getJSON();
+  },
+  async renderPrint(payload) {
+    if (location.search !== "?print") throw new Error("Expected an isolated print view");
+    currentPath = payload.path;
+    currentGeneration = payload.generation;
+    document.documentElement.dataset.mode = "light";
+    document.documentElement.dataset.print = "";
+    const doc: JSONContent = "doc" in payload ? payload.doc : parse(payload.markdown).doc.toJSON();
+    // A rich snapshot can already include an empty paragraph for typing after the last block.
+    const last = doc.content?.at(-1);
+    if (doc.content && doc.content.length > 1 && last?.type === "paragraph" && !last.content?.length) {
+      doc.content.pop();
+    }
+    // Don't auto-link text or add an empty typing paragraph on a new page.
+    editor.chain().setMeta("preventAutolink", true).setMeta("skipTrailingNode", true)
+      .setContent(doc, { emitUpdate: false, errorOnInvalidContent: true }).run();
+    refreshCodeSyntax(editor.view);
+
+    // Broken images reject individually. A stalled remote image must not hold the dialog open.
+    const pending = new Set(surface.querySelectorAll<HTMLImageElement>("img[src]"));
+    const decodes = Array.from(pending, async image => {
+      // Use alt text instead of the editor's editable wiki embed fallback.
+      image.onerror = null;
+      await image.decode();
+      pending.delete(image);
+    });
+    await Promise.race([
+      Promise.allSettled(decodes),
+      new Promise(resolve => setTimeout(resolve, 5000)),
+    ]);
+    for (const image of pending) image.replaceWith(image.alt);
+  },
   async dropImages(drop) {
     if (drop.path !== currentPath || drop.generation !== currentGeneration) return;
     await saveImages(drop.token, drop);

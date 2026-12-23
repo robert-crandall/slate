@@ -1,7 +1,7 @@
 import type { Node } from "@tiptap/pm/model";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { AttrStep } from "@tiptap/pm/transform";
-import { Decoration, DecorationSet } from "@tiptap/pm/view";
+import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 import { decodeString } from "micromark-util-decode-string";
 import { refractor, type Syntax } from "refractor/core";
 import bash from "refractor/bash";
@@ -125,6 +125,28 @@ function tokens(node: Node): Token[] {
 
 export const syntaxKey = new PluginKey<DecorationSet>("codeSyntax");
 
+export function refreshCodeSyntax(view: EditorView, cache = new WeakMap<Node, Token[]>()) {
+  const { state } = view;
+  const decorations: Decoration[] = [];
+  state.doc.descendants((node, pos) => {
+    if (node.type !== state.schema.nodes.codeBlock) return !node.isTextblock;
+    let ranges = cache.get(node);
+    if (!ranges) {
+      ranges = tokens(node);
+      cache.set(node, ranges);
+    }
+    for (const { from, to, style } of ranges) {
+      decorations.push(Decoration.inline(pos + 1 + from, pos + 1 + to, { class: style }));
+    }
+    return false;
+  });
+  const next = DecorationSet.create(state.doc, decorations);
+  if (next !== DecorationSet.empty || syntaxKey.getState(state) !== DecorationSet.empty) {
+    // StarterKit can otherwise append a paragraph to a note ending in code.
+    view.dispatch(state.tr.setMeta(syntaxKey, next).setMeta("skipTrailingNode", true).setMeta("addToHistory", false));
+  }
+}
+
 export function codeSyntaxPlugin() {
   return new Plugin<DecorationSet>({
     key: syntaxKey,
@@ -152,27 +174,7 @@ export function codeSyntaxPlugin() {
     view(view) {
       // Immutable nodes keep their tokens when typing elsewhere shifts their positions.
       const cache = new WeakMap<Node, Token[]>();
-      function refresh() {
-        const { state } = view;
-        const decorations: Decoration[] = [];
-        state.doc.descendants((node, pos) => {
-          if (node.type !== state.schema.nodes.codeBlock) return !node.isTextblock;
-          let ranges = cache.get(node);
-          if (!ranges) {
-            ranges = tokens(node);
-            cache.set(node, ranges);
-          }
-          for (const { from, to, style } of ranges) {
-            decorations.push(Decoration.inline(pos + 1 + from, pos + 1 + to, { class: style }));
-          }
-          return false;
-        });
-        const next = DecorationSet.create(state.doc, decorations);
-        if (next !== DecorationSet.empty || syntaxKey.getState(state) !== DecorationSet.empty) {
-          // StarterKit can otherwise append a paragraph to a note ending in code.
-          view.dispatch(state.tr.setMeta(syntaxKey, next).setMeta("skipTrailingNode", true).setMeta("addToHistory", false));
-        }
-      }
+      const refresh = () => refreshCodeSyntax(view, cache);
       let timer = setTimeout(refresh, 0);
       return {
         update(view, previous) {

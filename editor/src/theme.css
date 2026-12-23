@@ -847,3 +847,61 @@ body:has(.find-bar:not([hidden]) #replace-row + [role="status"]:not(:empty)) #ap
   color: #111827;
   border-radius: 2px;
 }
+
+/* Lay out the offscreen document the same way before and during pagination. */
+html[data-print], html[data-print] body {
+  color-scheme: light;
+  -webkit-print-color-adjust: exact;
+  background: white;
+  overflow: visible;
+  font-size: 11pt;
+  line-height: 1.5;
+}
+
+[data-print] #app {
+  display: block;
+  min-height: 0;
+  padding: 0;
+}
+
+[data-print] #editor-surface { max-width: none; }
+[data-print] .ProseMirror {
+  min-height: 0;
+  margin-trim: block-end;
+  overflow-wrap: anywhere;
+  caret-color: transparent;
+}
+
+[data-print] :is([data-code-controls], .find-bar, .slash-menu, dialog, .ProseMirror-gapcursor),
+[data-print] .ProseMirror p.is-editor-empty:first-child::before { display: none; }
+
+[data-print] :is(h1, h2, h3, h4, h5, h6, .callout-title) { break-after: avoid; }
+[data-print] :is(img, tr) { break-inside: avoid; }
+[data-print] .ProseMirror img {
+  max-height: 85vh;
+  object-fit: contain;
+}
+
+[data-print] .ProseMirror :is(.code-block-wrap, pre, table) { overflow: visible; }
+/* WebKit can put just the bottom edge of a code block on a new sheet. */
+[data-print] .ProseMirror .code-block-wrap {
+  border: none;
+  border-radius: 0;
+}
+[data-print] .ProseMirror pre {
+  padding-block: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+[data-print] .ProseMirror table {
+  table-layout: fixed;
+  width: 100% !important;
+  min-width: 0 !important;
+}
+[data-print] .ProseMirror col { width: auto !important; min-width: 0 !important; }
+[data-print] .ProseMirror :is(td, th) { padding: 0.3em 0.4em; }
+
+[data-print] li[data-checked] > label input { display: none; }
+[data-print] li[data-checked] > label::before { content: "\2610"; }
+[data-print] li[data-checked="true"] > label::before { content: "\2611"; }

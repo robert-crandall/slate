@@ -81,6 +81,7 @@ final class VaultStore {
     var selectedNoteID: String?
     var editorText: String = ""
     var editorSurfaceMode: EditorSurfaceMode = .wysiwyg
+    var isPrintingNote = false
     var editorLoadGeneration: Int = 0
     var editorZoom: Double = 1.0 {
         didSet { defaults.set(editorZoom, forKey: "notesapp.editorZoom") }
