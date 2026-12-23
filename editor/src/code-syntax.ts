@@ -1,5 +1,6 @@
 import type { Node } from "@tiptap/pm/model";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
+import { AttrStep } from "@tiptap/pm/transform";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { decodeString } from "micromark-util-decode-string";
 import { refractor, type Syntax } from "refractor/core";
@@ -66,11 +67,13 @@ export const languages = [
 ];
 
 export function codeTag(info: string | null) {
-  return info?.match(/[^ \t]+/)?.[0] ?? "";
+  const raw = info?.match(/[^ \t]+/)?.[0] ?? "";
+  const tag = decodeString(raw);
+  return /\s/.test(tag) ? raw : tag;
 }
 
 export function languageFor(info: string | null) {
-  const tag = decodeString(codeTag(info)).toLowerCase();
+  const tag = codeTag(info).toLowerCase();
   return languages.find(language => language.aliases.includes(tag));
 }
 
@@ -128,7 +131,19 @@ export function codeSyntaxPlugin() {
     state: {
       init: () => DecorationSet.empty,
       apply(tr, previous) {
-        return tr.getMeta(syntaxKey) ?? previous.map(tr.mapping, tr.doc);
+        const refreshed = tr.getMeta(syntaxKey);
+        if (refreshed) return refreshed;
+        let next = previous.map(tr.mapping, tr.doc);
+        // Attribute changes (including undo) have empty maps. Drop the old colors now.
+        for (const [index, step] of tr.steps.entries()) {
+          if (!(step instanceof AttrStep) || step.attr !== "language") continue;
+          const pos = tr.mapping.slice(index + 1).map(step.pos);
+          const block = tr.doc.nodeAt(pos);
+          if (block?.type === tr.doc.type.schema.nodes.codeBlock) {
+            next = next.remove(next.find(pos + 1, pos + block.nodeSize - 1));
+          }
+        }
+        return next;
       },
     },
     props: {

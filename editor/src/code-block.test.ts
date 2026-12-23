@@ -110,6 +110,7 @@ test("a language choice targets the requested block, respects read-only and clea
   expect(saved()).toBe(source.replace("```\nreturn", "```python\nreturn"));
   expect(await highlight()).toContain("return");
   setCodeLanguage(editor, pos, "");
+  expect(syntaxKey.getState(editor.state)!.find()).toEqual([]);
   expect(await highlight()).toEqual([]);
   expect(saved()).toBe(source);
   expect(editor.commands.undo()).toBe(true);

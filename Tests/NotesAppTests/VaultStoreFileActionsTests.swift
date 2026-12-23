@@ -491,7 +491,7 @@ final class VaultStoreFileActionsTests: XCTestCase {
     }
 
     func testRichCodeBlockClipboardPreservesFenceInfo() async throws {
-        let block = "```  JS\t title=\"A&amp;B\" \\*  \nconst n = 1;\n```\n\n"
+        let block = "```  C&#35;\t title=\"A&amp;B\" \\*  \nconst n = 1;\n```\n\n"
         let note = try writeNote("Draft.md", content: block + "After\n")
         let store = makeStore()
         store.openWikiLink("Draft")
@@ -508,7 +508,7 @@ final class VaultStoreFileActionsTests: XCTestCase {
             template.innerHTML = html;
             return template.content.querySelector('pre code').className;
             """, arguments: [:], in: nil, contentWorld: .page)
-        XCTAssertEqual(codeClass as? String, "language-JS")
+        XCTAssertEqual(codeClass as? String, "language-C#")
         await flush(store.editorController)
         XCTAssertEqual(try NoteFile.read(note), block + block + "After\n")
     }
