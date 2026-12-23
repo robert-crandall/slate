@@ -78,15 +78,17 @@ const align: Attribute = {
   renderHTML: attrs => attrs.align ? { style: `text-align: ${attrs.align}` } : {},
 };
 
-// ProseMirror drops row groups, so resolve zero spans while the section is still available.
+// ProseMirror drops row groups, so bound spans while the section is still available.
 const rowspan: Attribute = {
   default: 1,
   parseHTML: el => {
     if (!(el instanceof HTMLTableCellElement)) return null;
-    if (el.rowSpan !== 0) return el.rowSpan;
+    if (el.rowSpan === 1) return 1;
     const row = el.closest("tr");
     const group = row?.parentElement;
-    return row && group instanceof HTMLTableSectionElement ? group.rows.length - row.sectionRowIndex : 0;
+    if (!row || !(group instanceof HTMLTableSectionElement)) return el.rowSpan;
+    const remaining = group.rows.length - row.sectionRowIndex;
+    return el.rowSpan === 0 ? remaining : Math.min(el.rowSpan, remaining);
   },
 };
 

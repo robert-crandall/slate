@@ -609,8 +609,18 @@ function table(ctx: Ctx, node: M.Table): Out {
         ),
       ),
     );
-    const markdownDelimiter = ctx.source.slice(from, to).split(/\r\n?|\n/, 2)[1];
-    return [[schema.nodes.table.create({ markdownDelimiter }, rows), { from, to, hints: inlineHints(ctx, node) }]];
+    // Cell positions include pipes and padding. Only the inline content moves with a column.
+    const children = node.children.map((row, r) => ({
+      from: start(ctx, row),
+      to: end(ctx, row),
+      children: rows[r]!.children.map((_, c) => {
+        const cell = row.children[c];
+        const first = cell?.children[0];
+        const to = end(ctx, cell?.children.at(-1) ?? cell ?? row);
+        return { from: first ? start(ctx, first) : to, to };
+      }),
+    }));
+    return [[schema.nodes.table.create(null, rows), { from, to, children, hints: inlineHints(ctx, node) }]];
   } finally {
     ctx.depth--;
   }

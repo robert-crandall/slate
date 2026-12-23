@@ -128,7 +128,7 @@ export function serializeBlock(node: Node, ctx: SerializeCtx): string {
     case "orderedList":
       return list(node, ctx);
     case "table":
-      return table(node, ctx);
+      return serializeTable(node, ctx);
     case "footnoteDefinition": {
       const inner = serializeChildren(node, { ...ctx, prefix: prefix + "    " });
       const head = `[^${node.attrs.label as string}]:`;
@@ -236,12 +236,17 @@ export function serializeListItem(
   return inner === "" ? head.trimEnd() : head + inner;
 }
 
-function table(node: Node, ctx: SerializeCtx): string {
+export function serializeTable(node: Node, ctx: SerializeCtx, originalCells?: ReadonlyMap<Node, string>): string {
   const lines: string[] = [];
   const cellCtx: SerializeCtx = { ...ctx, inTable: true };
   node.forEach((row, _, r) => {
     const cells: string[] = [];
     row.forEach((cell) => {
+      const original = originalCells?.get(cell);
+      if (original !== undefined) {
+        cells.push(original);
+        return;
+      }
       const p = cell.firstChild;
       // Image labels, destinations and titles can also contain table separators.
       cells.push(p ? escapeTablePipes(serializeInline(p, cellCtx).replace(/\n/g, " ")) : "");
@@ -426,14 +431,16 @@ export function serializeInline(node: Node, ctx: SerializeCtx): string {
     if (d[0] !== "_") return d;
     const prev = lastChar(before);
     const first = list[i]?.node.isText ? ((list[i]!.node.text ?? "")[0] ?? "") : "";
+    const stars = m.type.name === "italic" ? "*" : "**";
+    if (isAlnum(prev) || !first) return stars;
+    if (!ctx.inTable) return d;
     const end = i + runLength(list, i, m) - 1;
     const opensMark = list[end + 1]?.marks.some(mark => !mark.isInSet(list[end]!.marks));
     // Code fences separate runs, but adjacent closing and opening underscores merge.
-    const opensCode = ctx.inTable && list[end + 1]?.node.marks.some(mark => mark.type === schema.marks.code);
+    const opensCode = list[end + 1]?.node.marks.some(mark => mark.type === schema.marks.code);
     const next = opensMark || opensCode ? "" : nextChar(list, end);
-    const joinsClose = ctx.inTable && prev === "_" && list[i - 1]?.marks.some(mark => !mark.isInSet(list[i]!.marks));
-    if (joinsClose || isAlnum(prev) || isAlnum(next) || !first) return m.type.name === "italic" ? "*" : "**";
-    return d;
+    const joinsClose = prev === "_" && list[i - 1]?.marks.some(mark => !mark.isInSet(list[i]!.marks));
+    return joinsClose || isAlnum(next) ? stars : d;
   }
 }
 

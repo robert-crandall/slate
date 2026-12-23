@@ -5,7 +5,7 @@ import type { Node } from "prosemirror-model";
 import { align } from "./align";
 import { deepEqual, editYaml, serializeFrontmatter, splitFrontmatter } from "./frontmatter";
 import type { Properties } from "./frontmatter";
-import { fingerprint, importDoc, normalizeForMarkdown, tableSpellings } from "./normalize";
+import { fingerprint, importDoc, normalizeForMarkdown, rowSpellings } from "./normalize";
 import type { DocInput } from "./normalize";
 import { detectEol, parse, parseFragment, rememberParse } from "./parse";
 import type { Fallback, ParseResult, Span } from "./parse";
@@ -17,6 +17,8 @@ import {
   serializeBlock,
   serializeBody,
   serializeListItem,
+  serializeTable,
+  type SerializeCtx,
 } from "./serialize";
 
 export type SaveInput = {
@@ -404,17 +406,32 @@ function distinguishTableDuplicates(orig: Node, edited: Node, a: string[], b: st
     parent.forEach((node, _, i) => {
       if (!duplicates.has(keys[i]!)) return;
       keys[i] += node.type === schema.nodes.table
-        ? JSON.stringify([tableSpellings.get(node), ...node.children.map(row => tableSpellings.get(row))])
-        : tableSpellings.get(node) ?? "";
+        ? JSON.stringify(node.children.map(row => rowSpellings.get(row)))
+        : rowSpellings.get(node) ?? "";
     });
   }
 }
 
-// A table has no child spans. Match its physical rows by cell content: alignment
-// belongs to the delimiter line, and a promoted body row can keep its spelling.
-function spliceTable(edited: Node, orig: Node, fresh: string, source: string, prefix: string): string {
-  if (edited.firstChild!.childCount !== orig.firstChild!.childCount) return fresh;
-  const before = source.split(/(\r\n?|\n)/);
+function spliceTable(edited: Node, orig: Node, span: Span, source: string, ctx: SerializeCtx): string {
+  if (edited.firstChild!.childCount !== orig.firstChild!.childCount) {
+    // Column edits move cells. Table-wide emphasis hints may not be valid in every cell.
+    const cells = new Map<Node, string>();
+    const keys = (row: Node) => row.children.map(cell => fingerprint(cell.firstChild!));
+    edited.forEach((row, _, r) => {
+      const spans = span.children?.[r]?.children;
+      if (!spans) return;
+      const a = keys(orig.child(r)), b = keys(row);
+      for (const op of align(a, b, a.map(() => "cell"), b.map(() => "cell"))) {
+        if (op.kind !== "keep") continue;
+        const { from, to } = spans[op.a]!;
+        cells.set(row.child(op.b), source.slice(from, to));
+      }
+    });
+    return serializeTable(edited, ctx, cells);
+  }
+  // Alignment belongs to the delimiter line, and a promoted body row can keep its spelling.
+  const fresh = serializeTable(edited, ctx);
+  const before = source.slice(span.from, span.to).split(/(\r\n?|\n)/);
   const after = fresh.split(/(\r\n?|\n)/);
   if (before.length !== orig.childCount * 2 + 1 || after.length !== edited.childCount * 2 + 1) return fresh;
   const keys = (table: Node) => table.children.map(row =>
@@ -426,7 +443,7 @@ function spliceTable(edited: Node, orig: Node, fresh: string, source: string, pr
   const line = (row: number) => row === 0 ? 0 : 2 * (row + 1);
   for (const op of align(a, b, a.map(() => "row"), b.map(() => "row"))) {
     if (op.kind !== "keep") continue;
-    if (prefix && (op.a === 0) !== (op.b === 0)) continue;
+    if (ctx.prefix && (op.a === 0) !== (op.b === 0)) continue;
     const from = line(op.a), to = line(op.b);
     // A short body row is valid, but a header must match the delimiter's width.
     if (op.b === 0 && op.a !== 0 &&
@@ -565,6 +582,10 @@ function spliceContainer(edited: Node, orig: Node, span: Span, ctx: SpliceCtx): 
       avoidMarkers: avoid,
       atFileStart: ctx.fileStart && i === 0 && pre === "",
     };
+    if (ctx.recurse && p.node.type === schema.nodes.table && p.orig !== null && p.hintSpan) {
+      p.text = spliceTable(p.node, orig.child(p.orig), p.hintSpan, source, blockCtx);
+      continue;
+    }
     p.text = isListContainer
       ? serializeListItem(
           p.node,
@@ -573,9 +594,6 @@ function spliceContainer(edited: Node, orig: Node, span: Span, ctx: SpliceCtx): 
           span.hints?.check,
         )
       : serializeBlock(p.node, blockCtx);
-    if (ctx.recurse && p.node.type === schema.nodes.table && p.orig !== null && p.hintSpan) {
-      p.text = spliceTable(p.node, orig.child(p.orig), p.text, source.slice(p.hintSpan.from, p.hintSpan.to), childPrefix);
-    }
   }
   const changed = pieces.map(
     (p) => p.orig === null || p.text !== source.slice(kids[p.orig]!.from, kids[p.orig]!.to),

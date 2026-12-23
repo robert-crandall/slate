@@ -159,9 +159,6 @@ export function runTableCommand(editor: Editor, command: string, targetID?: stri
 }
 
 export const MarkdownTable = Table.extend({
-  addAttributes() {
-    return { ...this.parent?.(), markdownDelimiter: { default: null, rendered: false, parseHTML: () => null } };
-  },
   addKeyboardShortcuts() {
     return {
       ...this.parent?.(),

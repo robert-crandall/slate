@@ -80,10 +80,15 @@ test("column edits keep adjacent bold and italic delimiters separate", () => {
   expect(markdown()).toBe("| A |  | B |\n| --- | --- | --- |\n| __Status:__*open* |  | y |\n");
 });
 
-test.each(["__Status:__*open*", "**Status:**_open_`P1`"])("adding a column preserves %s despite header emphasis", cell => {
-  const { editor, markdown } = fixture(`_x_|B\n---|---\n${cell}|y\n`);
+test.each([
+  ["_x_", "__Status:__*open*"],
+  ["_x_", "**Status:**_open_`P1`"],
+  ["*x*", "**Status:**_open_`P1`"],
+  ["_x_", "*see*https://example.com"],
+])("adding a column preserves emphasis in %s and %s", (header, cell) => {
+  const { editor, markdown } = fixture(`${header}|B\n---|---\n${cell}|y\n`);
   runTableCommand(editor, "addColumnRight");
-  expect(markdown()).toBe(`| _x_ |  | B |\n| --- | --- | --- |\n| ${cell} |  | y |\n`);
+  expect(markdown()).toBe(`| ${header} |  | B |\n| --- | --- | --- |\n| ${cell} |  | y |\n`);
 });
 
 test("promoting a short row fills the header without rewriting the next row", () => {
@@ -115,17 +120,25 @@ test("deleting the first of two equivalent tables preserves the second table's s
   expect(markdown()).toBe(padded);
 });
 
-test("deleting a duplicate table preserves the surviving delimiter line", () => {
-  const second = "A|B\n----|----\nx|y\n";
-  const { editor, markdown } = fixture("A|B\n---|---\nx|y\n\n" + second);
+test("deleting the first table after an alignment autosave keeps the second header spelling", () => {
+  const source = "*A*|B\n---|---\nx|y\n\n_A_|B\n:---|---\nx|y\n";
+  const { editor, select } = fixture(source);
+  select(4);
+  runTableCommand(editor, "none");
+  const autosave = save({ original: source, doc: editor.getJSON() });
+  expect(autosave.verified).toBe(true);
+  select(0);
   runTableCommand(editor, "deleteTable");
-  expect(markdown()).toBe(second);
+  const result = save({ original: autosave.parse, doc: editor.getJSON() });
+  expect(result.verified).toBe(true);
+  expect(result.source).toBe(autosave.source.split("\n\n")[1]!);
+  expect(result.source).toStartWith("_A_|B\n");
 });
 
 test("inserting an equivalent table before the original keeps the original spelling in place", () => {
-  const original = "A|B\n----|----\nx|y\n";
+  const original = "A|B\n---|---\nx|y\n";
   const { editor, markdown } = fixture(original);
-  const duplicate = parse("A|B\n---|---\nx|y\n").doc.firstChild!;
+  const duplicate = parse("| A | B |\n---|---\nx|y\n").doc.firstChild!;
   editor.view.dispatch(editor.state.tr.insert(0, editor.schema.nodeFromJSON(duplicate.toJSON())));
   expect(markdown()).toBe("| A | B |\n| --- | --- |\n| x | y |\n\n" + original);
 });

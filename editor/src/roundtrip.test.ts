@@ -83,6 +83,15 @@ describe("vendored @lydie/markdown round-trip guarantees", () => {
     expect(result.source).toBe(source.replace("Save", "Save!"));
   });
 
+  test("editing trailing prose keeps adjacent bold, italic and code intact", () => {
+    const original = parse("**Status:**_open_`P1` today\n");
+    const doc = original.doc.toJSON();
+    doc.content[0].content.at(-1).text = " tomorrow";
+    const result = save({ original, doc });
+    expect(result.verified).toBe(true);
+    expect(result.source).toBe("**Status:**_open_`P1` tomorrow\n");
+  });
+
   test("moving a list with a sized embed into a header preserves both table columns", () => {
     const original = parse("| Left | Right |\n| --- | --- |\n| ok | hi |\n");
     const doc = original.doc.toJSON();

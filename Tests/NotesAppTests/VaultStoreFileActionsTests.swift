@@ -510,7 +510,7 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(try NoteFile.read(note), "| B | C |\n| --- | :---: |\n| D |  |\n| E | F |\n")
     }
 
-    func testPastedZeroRowspansStopAtRowGroupBoundaries() async throws {
+    func testPastedRowspansStopAtRowGroupBoundaries() async throws {
         let note = try writeNote("Draft.md", content: "H|I|J\n---|---|---\nx|y|one\nx|y|two\nx|y|three\nx|y|four\n")
         let store = makeStore()
         store.openWikiLink("Draft")
@@ -520,7 +520,7 @@ final class VaultStoreFileActionsTests: XCTestCase {
         _ = try await web.callAsyncJavaScript("""
             \(Self.pasteScript)
             await replace('td p', 'A\\tB\\nC\\tD\\nE\\nF\\tG',
-              '<table><thead><tr><th rowspan="0">A</th><th>B</th></tr></thead>' +
+              '<table><thead><tr><th rowspan="2">A</th><th rowspan="0">B</th></tr></thead>' +
               '<tbody><tr><td rowspan="0">C</td><td>D</td></tr><tr><td>E</td></tr></tbody>' +
               '<tbody><tr><td>F</td><td>G</td></tr></tbody></table>');
             """, arguments: [:], in: nil, contentWorld: .page)
