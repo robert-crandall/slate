@@ -5,9 +5,10 @@ import CoreServices
 /// Events are hints, not a reliable list of individual changed files.
 final class VaultWatcher {
     private var stream: FSEventStreamRef?
-    private let onChanged: @Sendable () -> Void
+    // nil means a directory change or lost events require a full rescan.
+    private let onChanged: @Sendable (Set<String>?) -> Void
 
-    init(url: URL, onChanged: @escaping @Sendable () -> Void) {
+    init(url: URL, onChanged: @escaping @Sendable (Set<String>?) -> Void) {
         self.onChanged = onChanged
         start(url: url)
     }
@@ -29,16 +30,17 @@ final class VaultWatcher {
         let callback: FSEventStreamCallback = { _, clientCallBackInfo, numEvents, eventPaths, flags, _ in
             guard let info = clientCallBackInfo else { return }
             let watcher = Unmanaged<VaultWatcher>.fromOpaque(info).takeUnretainedValue()
-            let paths = unsafeBitCast(eventPaths, to: NSArray.self) as? [String] ?? []
-            for (i, path) in paths.prefix(Int(numEvents)).enumerated() {
+            guard let paths = unsafeBitCast(eventPaths, to: NSArray.self) as? [String],
+                  paths.count == Int(numEvents) else { return watcher.onChanged(nil) }
+            var changed = Set<String>()
+            for (i, path) in paths.enumerated() {
                 let rescan = flags[i] & UInt32(kFSEventStreamEventFlagMustScanSubDirs) != 0
                 let directory = flags[i] & UInt32(kFSEventStreamEventFlagItemIsDir) != 0
                 let ignored = path.split(separator: "/").contains { $0 == ".git" || $0 == ".obsidian" }
-                if rescan || (!ignored && (directory || path.lowercased().hasSuffix(".md"))) {
-                    watcher.onChanged()
-                    break
-                }
+                if rescan || (!ignored && directory) { return watcher.onChanged(nil) }
+                if !ignored && path.lowercased().hasSuffix(".md") { changed.insert(path) }
             }
+            if !changed.isEmpty { watcher.onChanged(changed) }
         }
 
         let flags = FSEventStreamCreateFlags(

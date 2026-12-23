@@ -5,8 +5,11 @@ enum NoteFile {
     enum SaveResult {
         case saved
         case conflict
+        case unsupportedSwap
         case displaced(URL)
     }
+
+    typealias Exchange = (URL, URL, Data) throws -> SaveResult
 
     static func read(_ url: URL) throws -> String {
         let bytes = try Data(contentsOf: url)
@@ -18,9 +21,9 @@ enum NoteFile {
         return text
     }
 
-    static func create(_ data: Data, at desired: URL) throws -> URL {
+    static func create(_ data: Data, at desired: URL, reservedNames: Set<String> = []) throws -> URL {
         while true {
-            let candidate = FolderMover.uniqueURL(for: desired, isDirectory: false)
+            let candidate = FolderMover.uniqueURL(for: desired, isDirectory: false, reservedNames: reservedNames)
             do {
                 try data.write(to: candidate, options: .withoutOverwriting)
                 return candidate
@@ -31,7 +34,10 @@ enum NoteFile {
     }
 
     /// Compare against the bytes the caller edited, never against a refreshed index.
-    static func save(_ data: Data, to url: URL, expected: Data) throws -> SaveResult {
+    static func save(
+        _ data: Data, to url: URL, expected: Data, isRecoveryCopy: Bool = false,
+        exchange: Exchange = NoteFile.exchange
+    ) throws -> SaveResult {
         let attributes: [FileAttributeKey: Any]
         let current: Data
         do {
@@ -50,14 +56,38 @@ enum NoteFile {
             if let mode = attributes[.posixPermissions] {
                 try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: staged.path)
             }
-            return try exchange(staged, with: url, expected: expected)
+            return try exchange(staged, url, expected)
         } catch {
             guard unlink(staged.path) == 0 || errno == ENOENT else {
                 throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
             }
             if (error as? POSIXError)?.code == .ENOENT { return .conflict }
+            if (error as? POSIXError)?.code == .ENOTSUP {
+                guard isRecoveryCopy else { return .unsupportedSwap }
+                return try updateRecoveryCopy(data, at: url, expected: expected)
+            }
             throw error
         }
+    }
+
+    // Only for a copy Slate created. Keep the displaced file until exclusive
+    // creation succeeds and we've checked what actually moved out of the way.
+    private static func updateRecoveryCopy(_ data: Data, at url: URL, expected: Data) throws -> SaveResult {
+        let backup = url.deletingLastPathComponent()
+            .appendingPathComponent("Slate recovery \(UUID().uuidString).bak")
+        try FileManager.default.moveItem(at: url, to: backup)
+        do {
+            try data.write(to: url, options: .withoutOverwriting)
+        } catch {
+            throw NSError(domain: NSCocoaErrorDomain, code: CocoaError.fileWriteUnknown.rawValue, userInfo: [
+                NSLocalizedDescriptionKey: "\(error.localizedDescription) Previous version kept at \(backup.path).",
+                NSUnderlyingErrorKey: error
+            ])
+        }
+        guard FolderMover.isRegularFile(at: backup),
+              (try? Data(contentsOf: backup)) == expected,
+              unlink(backup.path) == 0 else { return .displaced(backup) }
+        return .saved
     }
 
     static func exchange(_ staged: URL, with url: URL, expected: Data) throws -> SaveResult {

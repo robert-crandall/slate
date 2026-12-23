@@ -1,3 +1,4 @@
+import WebKit
 import XCTest
 @testable import NotesApp
 
@@ -237,6 +238,163 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(makeStore().allNotes.filter { $0.id != other.id }.map(\.content), ["latest"])
     }
 
+    private func leaveDeletedDraft(_ id: String, selecting nextID: String, in store: VaultStore) throws {
+        store.selectNote(try XCTUnwrap(store.allNotes.first { $0.id == id }))
+        try FileManager.default.removeItem(at: vaultRoot.appendingPathComponent(id))
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: vaultRoot.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: vaultRoot.path) }
+        store.updateEditorText("draft for \(id)")
+        store.selectNote(try XCTUnwrap(store.allNotes.first { $0.id == nextID }))
+        XCTAssertNotNil(store.errorBanner)
+        XCTAssertEqual(store.selectedNoteID, nextID)
+    }
+
+    func testRenameIntoDeletedDraftRestoresDraftAndPreservesNewerTyping() throws {
+        let destination = try writeNote("A.md", content: "old A")
+        try writeNote("B.md", content: "B")
+        let store = makeStore()
+        try leaveDeletedDraft("A.md", selecting: "B.md", in: store)
+        store.renameSelectedNote(to: "A")
+        XCTAssertEqual(store.selectedNoteID, "A.md")
+        XCTAssertEqual(store.editorText, "draft for A.md")
+        store.updateEditorText("newer draft")
+        store.reloadVault()
+        XCTAssertEqual(store.editorText, "newer draft")
+        XCTAssertTrue(store.flushAllDrafts())
+        XCTAssertEqual(try NoteFile.read(destination), "B")
+        XCTAssertEqual(makeStore().allNotes.filter { $0.id != "A.md" }.map(\.content), ["newer draft"])
+    }
+
+    func testMoveIntoDeletedDraftDoesNotClearItWhenMovedBytesMatchItsBaseline() throws {
+        let destination = try writeNote("A.md")
+        try writeNote("Folder/A.md")
+        let store = makeStore()
+        try leaveDeletedDraft("A.md", selecting: "Folder/A.md", in: store)
+        store.moveNote(try XCTUnwrap(store.selectedNote), toFolder: "")
+        XCTAssertEqual(store.selectedNoteID, "A.md")
+        XCTAssertEqual(store.editorText, "draft for A.md")
+        XCTAssertTrue(store.flushAllDrafts())
+        XCTAssertEqual(try NoteFile.read(destination), "draft for A.md")
+    }
+
+    func testConflictCopySkipsMissingPathReservedByAnotherDraft() throws {
+        let reserved = "A (Slate conflict).md"
+        let missing = try writeNote(reserved)
+        try writeNote("A.md")
+        let store = makeStore()
+        try leaveDeletedDraft(reserved, selecting: "A.md", in: store)
+        try writeNote("A.md", content: "external")
+        store.updateEditorText("mine")
+        XCTAssertTrue(store.flushPendingSave())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: missing.path))
+        XCTAssertTrue(store.flushAllDrafts())
+        XCTAssertEqual(Set(makeStore().allNotes.map(\.content)), ["mine", "external", "draft for \(reserved)"])
+    }
+
+    func testQuitReportsInactiveConflictEvenIfAnotherInactiveDraftStillFails() throws {
+        let a = try writeNote("A.md")
+        let b = try writeNote("B.md")
+        try writeNote("C.md")
+        let store = VaultStore(initialVaultURL: vaultRoot, defaults: testDefaults, startWatching: false,
+                               exchangeNote: { _, _, _ in throw POSIXError(.EACCES) })
+        for id in ["A.md", "B.md", "C.md"] {
+            store.selectNote(try XCTUnwrap(store.allNotes.first { $0.id == id }))
+            if id != "C.md" { store.updateEditorText("draft for \(id)") }
+        }
+        try writeNote("A.md", content: "external")
+        let delegate = NotesAppDelegate()
+        delegate.store = store
+        var notices: [String] = []
+        store.presentRecoveryNotice = { notices.append($0) }
+        delegate.confirmQuitDespiteSaveFailure = { _ in false }
+        XCTAssertEqual(delegate.applicationShouldTerminate(.shared), .terminateCancel)
+        XCTAssertEqual(try NoteFile.read(a), "external")
+        let copy = try XCTUnwrap(makeStore().allNotes.first { $0.content == "draft for A.md" })
+        XCTAssertTrue(notices.first?.contains(copy.id) == true)
+        try FileManager.default.removeItem(at: b)
+        XCTAssertEqual(delegate.applicationShouldTerminate(.shared), .terminateNow)
+        let second = try XCTUnwrap(makeStore().allNotes.first { $0.content == "draft for B.md" })
+        XCTAssertTrue(notices.last?.contains(second.id) == true)
+    }
+
+    func testVaultSwitchReportsWebConflictBeforeChangingVaults() throws {
+        try writeNote("A.md")
+        var finish: (@MainActor (Bool) -> Void)?
+        let store = makeStore { finish = $0 }
+        var notice: String?
+        store.presentRecoveryNotice = { [weak store] message in
+            XCTAssertEqual(store?.vaultURL, self.vaultRoot)
+            notice = message
+        }
+        let destination = tempRoot.appendingPathComponent("other")
+        try writeNote("Other.md", in: destination)
+        store.switchVault(to: destination)
+        try writeNote("A.md", content: "external")
+        store.handleWebEditorContentChanged(path: "A.md", markdown: "mine", headings: [], wordCount: nil, lineCount: nil)
+        try XCTUnwrap(finish)(true)
+        XCTAssertEqual(store.vaultURL, destination)
+        let copy = try XCTUnwrap(makeStore().allNotes.first { $0.content == "mine" })
+        XCTAssertTrue(notice?.contains(copy.id) == true)
+    }
+
+    func testWebSelectionOpensLastClickAfterOneFlush() throws {
+        try writeNote("A.md")
+        try writeNote("B.md")
+        try writeNote("C.md")
+        var pending: [@MainActor (Bool) -> Void] = []
+        let store = makeStore { pending.append($0) }
+        let original = try XCTUnwrap(store.selectedNoteID)
+        let targets = store.allNotes.filter { $0.id != original }
+        let web = WKWebView()
+        store.editorController.attach(webView: web)
+        store.editorController.markReady()
+        defer { store.editorController.detach(webView: web) }
+        store.selectNote(targets[0])
+        store.selectNote(targets[1])
+        XCTAssertEqual(store.selectedNoteID, original)
+        store.handleWebEditorContentChanged(path: original, markdown: "pending", headings: [], wordCount: nil, lineCount: nil)
+        for finish in pending { finish(true) }
+        XCTAssertEqual(store.selectedNoteID, targets[1].id)
+        XCTAssertNil(store.errorBanner)
+        XCTAssertEqual(try NoteFile.read(vaultRoot.appendingPathComponent(original)), "pending")
+    }
+
+    func testInboxCreationWaitsForWebFlushThenIndexesAndOpensNewNote() throws {
+        try writeNote("A.md")
+        var finish: (@MainActor (Bool) -> Void)?
+        let store = makeStore { finish = $0 }
+        try writeNote("A.md", content: "external")
+        store.createNote(title: "New")
+        let created = vaultRoot.appendingPathComponent("inbox/New.md")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: created.path))
+        try XCTUnwrap(finish)(true)
+        XCTAssertEqual(store.selectedNoteID, "inbox/New.md")
+        XCTAssertEqual(store.editorText, try NoteFile.read(created))
+    }
+
+    func testUnsupportedSwapLeavesOriginalAndUpdatesOneExplainedCopy() throws {
+        let original = try writeNote("A.md", content: "original")
+        let store = VaultStore(initialVaultURL: vaultRoot, defaults: testDefaults, startWatching: false,
+                               exchangeNote: { _, _, _ in throw POSIXError(.ENOTSUP) })
+        store.updateEditorText("first")
+        XCTAssertTrue(store.flushPendingSave())
+        let copy = try XCTUnwrap(store.selectedNoteID)
+        XCTAssertNotEqual(copy, "A.md")
+        XCTAssertTrue(store.externalChangeNotice?.contains("atomic") == true)
+        XCTAssertTrue(store.externalChangeNotice?.contains(copy) == true)
+        XCTAssertEqual(try NoteFile.read(vaultRoot.appendingPathComponent(copy)), "first")
+        store.updateEditorText("latest")
+        XCTAssertTrue(store.flushAllDrafts())
+        XCTAssertEqual(try NoteFile.read(original), "original")
+        XCTAssertEqual(try NoteFile.read(vaultRoot.appendingPathComponent(copy)), "latest")
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: vaultRoot.path)), ["A.md", copy])
+        try writeNote(copy, content: "external")
+        store.updateEditorText("after conflict")
+        XCTAssertTrue(store.flushAllDrafts())
+        XCTAssertEqual(try NoteFile.read(vaultRoot.appendingPathComponent(copy)), "external")
+        XCTAssertEqual(Set(makeStore().allNotes.map(\.content)), ["original", "external", "after conflict"])
+    }
+
     func testExternalReplacementDuringExchangeRemainsRecoverable() throws {
         let original = try writeNote("A.md", content: "original")
         let staged = try writeNote(".stage", content: "local")
@@ -263,6 +421,39 @@ final class VaultStoreFileActionsTests: XCTestCase {
         )
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "external")
         XCTAssertEqual(makeStore().allNotes.filter { $0.id != note.id }.map(\.content), ["latest"])
+    }
+
+    func testUnreadableInactiveNoteKeepsRowAndReportsPath() throws {
+        try writeNote("A.md")
+        let inactive = try writeNote("B.md")
+        let store = makeStore()
+        store.selectNote(try XCTUnwrap(store.allNotes.first { $0.id == "A.md" }))
+        try Data([0xff]).write(to: inactive)
+        store.reloadVault()
+        XCTAssertTrue(store.allNotes.contains { $0.id == "B.md" })
+        XCTAssertTrue(store.errorBanner?.summary.contains("B.md") == true)
+        XCTAssertTrue(makeStore().errorBanner?.summary.contains("B.md") == true)
+        XCTAssertEqual(try Data(contentsOf: inactive), Data([0xff]))
+    }
+
+    func testWatcherSkipsOwnSaveButReadsSamePathWrittenExternally() async throws {
+        try writeNote("A.md")
+        try Data([0xff]).write(to: vaultRoot.appendingPathComponent("Bad.md"))
+        let store = VaultStore(initialVaultURL: vaultRoot, defaults: testDefaults)
+        // Let FSEvents deliver creation of the temporary vault itself.
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertTrue(store.errorBanner?.summary.contains("Bad.md") == true)
+        store.errorBanner = nil
+        store.updateEditorText("own")
+        XCTAssertTrue(store.flushPendingSave())
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertNil(store.errorBanner, "An own save re-read unrelated files")
+        try writeNote("A.md", content: "external")
+        let deadline = ContinuousClock.now + .seconds(4)
+        while ContinuousClock.now < deadline, store.editorText != "external" {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(store.editorText, "external")
     }
 
     func testExternalWatcherPicksUpChangesAlongsideOwnSave() async throws {

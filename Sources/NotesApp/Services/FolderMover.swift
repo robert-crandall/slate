@@ -200,15 +200,18 @@ enum FolderMover {
     /// Returns a non-colliding URL using `lstat` (so broken symlinks are not overwritten).
     /// Directories append `" 2"` directly to the folder name (preserving dotted names like `"v1.2"` -> `"v1.2 2"`).
     /// Extensionless files omit the trailing dot (`"README"` -> `"README 2"`).
-    static func uniqueURL(for url: URL, isDirectory: Bool) -> URL {
-        if !itemExists(at: url) { return url }
+    static func uniqueURL(for url: URL, isDirectory: Bool, reservedNames: Set<String> = []) -> URL {
+        func available(_ candidate: URL) -> Bool {
+            !reservedNames.contains(candidate.lastPathComponent.lowercased()) && !itemExists(at: candidate)
+        }
+        if available(url) { return url }
         let dir = url.deletingLastPathComponent()
         var counter = 2
         if isDirectory {
             let base = url.lastPathComponent
             while true {
                 let candidate = dir.appendingPathComponent("\(base) \(counter)")
-                if !itemExists(at: candidate) { return candidate }
+                if available(candidate) { return candidate }
                 counter += 1
             }
         } else {
@@ -217,7 +220,7 @@ enum FolderMover {
             while true {
                 let name = ext.isEmpty ? "\(base) \(counter)" : "\(base) \(counter).\(ext)"
                 let candidate = dir.appendingPathComponent(name)
-                if !itemExists(at: candidate) { return candidate }
+                if available(candidate) { return candidate }
                 counter += 1
             }
         }

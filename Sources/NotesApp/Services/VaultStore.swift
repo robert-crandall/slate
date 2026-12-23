@@ -55,6 +55,8 @@ final class VaultStore {
             guard oldValue.standardizedFileURL != vaultURL.standardizedFileURL else { return }
             saveTask?.cancel()
             sessions.removeAll()
+            indexedWrites.removeAll()
+            selectionFlush = nil
             failedSaveDrafts.removeAll()
             externalChangeNotice = nil
             clearSelectedNote()
@@ -116,6 +118,12 @@ final class VaultStore {
     var liveLineCount: Int = 0
     var externalChangeNotice: String?
     var externalChangeDetected: Bool { externalChangeNotice != nil }
+    var presentRecoveryNotice: (String) -> Void = { message in
+        let alert = NSAlert()
+        alert.messageText = "Slate saved separate copies"
+        alert.informativeText = message
+        alert.runModal()
+    }
 
     var gitStatus: GitStatusSummary = .empty
     var noteHistory: [GitCommitDiff] = []
@@ -133,13 +141,16 @@ final class VaultStore {
     private let copyToPasteboardHandler: @MainActor (String) -> Void
     private let flushEditorHandler: ((@escaping @MainActor (Bool) -> Void) -> Void)?
     private let flushTimeoutDuration: Duration
+    private let exchangeNote: NoteFile.Exchange
     private let gitService = GitService()
     private var vaultWatcher: VaultWatcher?
+    private var indexedWrites: [String: Data] = [:]
     private var refreshTask: Task<Void, Never>?
     private struct EditingSession {
         var baseline: Data
         var generation: Int
         var recoveryID: String?
+        var isRecoveryCopy = false
     }
     // Keep the last open of inactive notes for web messages arriving after navigation.
     private var sessions: [String: EditingSession] = [:]
@@ -253,6 +264,7 @@ final class VaultStore {
         startWatching: Bool = true,
         flushTimeout: Duration = .seconds(2),
         flushEditor: ((@escaping @MainActor (Bool) -> Void) -> Void)? = nil,
+        exchangeNote: @escaping NoteFile.Exchange = NoteFile.exchange,
         trashItem: @escaping (URL) throws -> URL? = VaultStore.defaultTrashItem,
         revealInFinder: @escaping @MainActor (URL) -> Void = VaultStore.defaultRevealInFinder,
         copyToPasteboard: @escaping @MainActor (String) -> Void = VaultStore.defaultCopyToPasteboard
@@ -261,6 +273,7 @@ final class VaultStore {
         self.defaults = defaults
         self.flushTimeoutDuration = flushTimeout
         self.flushEditorHandler = flushEditor
+        self.exchangeNote = exchangeNote
         self.trashItemHandler = trashItem
         self.revealInFinderHandler = revealInFinder
         self.copyToPasteboardHandler = copyToPasteboard
@@ -300,9 +313,15 @@ final class VaultStore {
         refreshTask?.cancel()
         refreshTask = nil
         let root = vaultURL
-        vaultWatcher = VaultWatcher(url: root) { [weak self] in
+        vaultWatcher = VaultWatcher(url: root) { [weak self] paths in
             Task { @MainActor [weak self] in
                 guard let self, self.vaultURL == root, self.refreshTask == nil else { return }
+                // A single batch can contain our swap and another writer's edit to the same path.
+                if let paths, paths.allSatisfy({ path in
+                    guard let written = self.indexedWrites[path] else { return false }
+                    let url = URL(fileURLWithPath: path)
+                    return FolderMover.isRegularFile(at: url) && (try? Data(contentsOf: url)) == written
+                }) { return }
                 self.refreshTask = Task { [weak self] in
                     try? await Task.sleep(for: .milliseconds(150))
                     guard !Task.isCancelled, let self, self.vaultURL == root else { return }
@@ -390,10 +409,10 @@ final class VaultStore {
                 do {
                     content = try NoteFile.read(fileURL)
                 } catch {
-                    if rel == selectedNoteID, let previous = selectedNote {
+                    if let previous = allNotes.first(where: { $0.id == rel }) {
                         loaded.append(previous)
-                        errorBanner = ErrorBanner(summary: "Could not read \(rel)", details: error.localizedDescription, retryAction: nil)
                     }
+                    errorBanner = ErrorBanner(summary: "Could not read \(rel)", details: error.localizedDescription, retryAction: nil)
                     continue
                 }
                 let isArchived = rel.hasPrefix("_archive/")
@@ -419,7 +438,7 @@ final class VaultStore {
         }
 
         // Do not detach or replace the web view before it has sent its pending edit.
-        if checkEditor, let id = selectedNoteID, let session = sessions[id],
+        if checkEditor, let id = selectedNoteID, let session = sessions[id], session.generation == editorLoadGeneration,
            failedSaveDrafts[id] == nil,
            loaded.first(where: { $0.id == id })?.content.utf8.elementsEqual(session.baseline) != true {
             reloadSelectedNoteFromDisk(autoSelectFallback: autoSelectFallback)
@@ -428,6 +447,7 @@ final class VaultStore {
         for old in allNotes where failedSaveDrafts[old.id] != nil && !loaded.contains(where: { $0.id == old.id }) {
             loaded.append(old)
         }
+        indexedWrites.removeAll()
         allNotes = loaded.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
         archivedNotes = allNotes.filter(\.isArchived)
             .sorted { $0.modifiedAt > $1.modifiedAt }
@@ -452,8 +472,11 @@ final class VaultStore {
         // Preserve selection if still valid, otherwise optionally fall back to the first sensible note
         if let currentID = selectedNoteID, let match = allNotes.first(where: { $0.id == currentID }) {
             let session = sessions[currentID]
-            if failedSaveDrafts[currentID] == nil,
-               session?.generation != editorLoadGeneration || session?.baseline.elementsEqual(match.content.utf8) != true {
+            if session?.generation != editorLoadGeneration {
+                loadEditor(currentID, text: failedSaveDrafts[currentID] ?? match.content)
+            } else if failedSaveDrafts[currentID] == nil,
+                      session?.baseline.elementsEqual(editorText.utf8) == true,
+                      session?.baseline.elementsEqual(match.content.utf8) != true {
                 loadEditor(currentID, text: match.content)
             }
         } else if autoSelectFallback, let firstRecent = recentNotes.first {
@@ -563,23 +586,31 @@ final class VaultStore {
 
     // MARK: - Selection & Navigation
 
+    @ObservationIgnored private weak var selectionFlush: FlushGate?
+
     func selectNote(
         _ note: NoteItem,
         expandAncestors shouldExpandAncestors: Bool = true,
         syncThreePaneFolder: Bool = true
     ) {
-        if selectedNoteID == note.id {
-            flushPendingSave()
-            guard selectedNoteID == note.id else { return }
-        } else if editorController.canFlush {
-            withFlushedEdits(inVaultRoot: vaultURL, operationName: "opening \(note.title)", retainDrafts: true) { [weak self] in
-                self?.openNote(note, expandAncestors: shouldExpandAncestors, syncThreePaneFolder: syncThreePaneFolder)
+        let reselect = selectedNoteID == note.id
+        let open: @MainActor () -> Void = { [weak self] in
+            guard let self, !reselect || self.selectedNoteID == note.id else { return }
+            self.openNote(note, expandAncestors: shouldExpandAncestors, syncThreePaneFolder: syncThreePaneFolder)
+        }
+        if let selectionFlush, !selectionFlush.completed {
+            selectionFlush.openSelection = open
+        } else if !reselect && editorController.canFlush {
+            let gate = FlushGate()
+            gate.openSelection = open
+            selectionFlush = gate
+            withFlushedEdits(inVaultRoot: vaultURL, operationName: "opening a note", retainDrafts: true, gate: gate) {
+                gate.openSelection?()
             }
-            return
         } else {
             flushPendingSave()
+            open()
         }
-        openNote(note, expandAncestors: shouldExpandAncestors, syncThreePaneFolder: syncThreePaneFolder)
     }
 
     private func loadEditor(_ id: String, text: String) {
@@ -589,7 +620,10 @@ final class VaultStore {
         if failedSaveDrafts[id] != nil {
             sessions[id]?.generation = editorLoadGeneration
         } else {
-            sessions[id] = EditingSession(baseline: Data(text.utf8), generation: editorLoadGeneration)
+            sessions[id] = EditingSession(
+                baseline: Data(text.utf8), generation: editorLoadGeneration,
+                isRecoveryCopy: sessions[id]?.isRecoveryCopy == true
+            )
         }
         headings = []
         liveWordCount = text.split(whereSeparator: \.isWhitespace).count
@@ -852,11 +886,25 @@ final class VaultStore {
     }
 
     func flushAllDrafts() -> Bool {
-        guard flushPendingSave() else { return false }
-        for (id, draft) in failedSaveDrafts {
-            guard persistText(draft, forNoteID: id) else { return false }
+        var saved = flushPendingSave()
+        for (id, draft) in failedSaveDrafts where id != selectedNoteID {
+            if !persistText(draft, forNoteID: id) { saved = false }
         }
-        return true
+        return saved
+    }
+
+    func flushDraftsBeforeLeaving() -> Bool {
+        let saved = flushAllDrafts()
+        // The web flush can already have saved a copy before its acknowledgement arrives.
+        if let notice = externalChangeNotice {
+            externalChangeNotice = nil
+            presentRecoveryNotice("\(vaultURL.path)\n\n\(notice)")
+        }
+        return saved
+    }
+
+    private func reportRecovery(_ message: String) {
+        externalChangeNotice = [externalChangeNotice, message].compactMap { $0 }.joined(separator: "\n")
     }
 
     @discardableResult
@@ -871,20 +919,28 @@ final class VaultStore {
             }
             let preWriteIdentity = FileIdentity.capture(at: fileURL)
             let url = try FolderMover.validateExistingAncestors(of: fileURL, inside: vaultURL)
-            switch try NoteFile.save(data, to: url, expected: session.baseline) {
+            let result = try NoteFile.save(
+                data, to: url, expected: session.baseline, isRecoveryCopy: session.isRecoveryCopy, exchange: exchangeNote
+            )
+            switch result {
             case .saved:
                 break
             case .displaced(let copy):
-                externalChangeNotice = "While saving \(noteID), Slate kept the previous version beside it as \(copy.lastPathComponent)."
-            case .conflict:
+                reportRecovery("While saving \(noteID), Slate kept the previous version beside it as \(copy.lastPathComponent).")
+            case .conflict, .unsupportedSwap:
                 let stem = fileURL.deletingPathExtension().lastPathComponent
                 let name = (stem.utf8.count < 220 ? stem : "Note") + " (Slate conflict).md"
-                let copy = try NoteFile.create(data, at: vaultURL.appendingPathComponent(name))
+                let reserved = Set(failedSaveDrafts.keys.map { $0.lowercased() })
+                let copy = try NoteFile.create(data, at: vaultURL.appendingPathComponent(name), reservedNames: reserved)
                 let copyID = copy.lastPathComponent
                 sessions[noteID]?.recoveryID = copyID
-                sessions[copyID] = EditingSession(baseline: data, generation: session.generation)
+                sessions[copyID] = EditingSession(baseline: data, generation: session.generation, isRecoveryCopy: true)
                 failedSaveDrafts.removeValue(forKey: noteID)
-                externalChangeNotice = "\(noteID) changed or was deleted. Slate saved your edits in \(copyID)."
+                if case .unsupportedSwap = result {
+                    reportRecovery("This volume doesn't support atomic swaps. Slate left \(noteID) unchanged and saved your edits in \(copyID).")
+                } else {
+                    reportRecovery("\(noteID) changed or was deleted. Slate saved your edits in \(copyID).")
+                }
                 if selectedNoteID == noteID {
                     selectedNoteID = copyID
                     reindexVault()
@@ -910,6 +966,8 @@ final class VaultStore {
                     previewSnippet: NoteItem.makePreviewSnippet(content: text, title: old.title)
                 )
                 allNotes[idx] = updated
+                let eventPath = try? url.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath
+                indexedWrites[eventPath ?? url.path] = data
                 recentNotes = Array(
                     allNotes.filter { !$0.isArchived }
                         .sorted { $0.modifiedAt > $1.modifiedAt }
@@ -969,25 +1027,28 @@ final class VaultStore {
         let relPath = folder.isEmpty ? "\(finalTitle).md" : "\(folder)/\(finalTitle).md"
         let desired = vaultURL.appendingPathComponent(relPath)
 
-        do {
-            try FileManager.default.createDirectory(
-                at: desired.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            let initialBody = "# \(finalTitle)\n\n"
-            let destURL = try NoteFile.create(Data(initialBody.utf8), at: desired)
-            let actualRel = destURL.path.replacingOccurrences(of: vaultURL.path + "/", with: "")
-            reloadVault()
-            if let created = allNotes.first(where: { $0.id == actualRel }) {
-                selectNote(created)
+        withFlushedEdits(inVaultRoot: vaultURL, operationName: "creating note \"\(finalTitle)\"") { [weak self] in
+            guard let self else { return }
+            do {
+                try FileManager.default.createDirectory(
+                    at: desired.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                let initialBody = "# \(finalTitle)\n\n"
+                let destURL = try NoteFile.create(Data(initialBody.utf8), at: desired)
+                let actualRel = folder.isEmpty ? destURL.lastPathComponent : "\(folder)/\(destURL.lastPathComponent)"
+                self.reindexVault()
+                if let created = self.allNotes.first(where: { $0.id == actualRel }) {
+                    self.openNote(created)
+                }
+                self.showToast("Created \"\(actualRel)\"")
+            } catch {
+                self.errorBanner = ErrorBanner(
+                    summary: "Could not create note",
+                    details: "CREATE \(desired.path)\n\(error.localizedDescription)",
+                    retryAction: nil
+                )
             }
-            showToast("Created \"\(actualRel)\"")
-        } catch {
-            errorBanner = ErrorBanner(
-                summary: "Could not create note",
-                details: "CREATE \(desired.path)\n\(error.localizedDescription)",
-                retryAction: nil
-            )
         }
     }
 
@@ -1868,12 +1929,14 @@ final class VaultStore {
     @MainActor
     private final class FlushGate {
         var completed = false
+        var openSelection: (@MainActor () -> Void)?
     }
 
     private func withFlushedEdits(
         inVaultRoot vaultRoot: URL,
         operationName: String,
         retainDrafts: Bool = false,
+        gate: FlushGate = FlushGate(),
         blockingFailedDraftsMatching matchesDraft: @escaping @MainActor (String) -> Bool = { _ in false },
         recoverFailedDrafts: Bool = false,
         beforeFlush: (@MainActor () -> Void)? = nil,
@@ -1973,7 +2036,6 @@ final class VaultStore {
 
         let startSelectedID = selectedNoteID
         let startLoadGen = editorLoadGeneration
-        let gate = FlushGate()
         let timeout = flushTimeoutDuration
         let timeoutTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: timeout)
@@ -3099,10 +3161,16 @@ final class VaultStore {
         panel.allowsMultipleSelection = false
         panel.message = "Choose a Markdown vault folder to open"
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        switchVault(to: url)
+    }
+
+    func switchVault(to url: URL) {
+        guard !isSwitchingVault else { return }
         isSwitchingVault = true
         let generation = editorLoadGeneration
         editorController.setReadOnly(true)
-        editorController.flushSave { [weak self] flushed in
+        let flush = flushEditorHandler ?? editorController.flushSave
+        flush { [weak self] flushed in
             guard let self else { return }
             defer {
                 self.isSwitchingVault = false
@@ -3114,7 +3182,7 @@ final class VaultStore {
                 self.showToast("Could not flush unsaved edits before switching vaults.")
                 return
             }
-            guard self.flushAllDrafts() else { return }
+            guard self.flushDraftsBeforeLeaving() else { return }
             self.defaults.set(url.path, forKey: "notesapp.vaultPath")
             self.vaultURL = url
             self.selectedFolderPath = nil

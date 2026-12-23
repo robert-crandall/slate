@@ -70,7 +70,7 @@ final class NotesAppDelegate: NSObject, NSApplicationDelegate {
         return !reopenMainWindow(activating: sender)
     }
 
-    private func confirmQuitDespiteSaveFailure(message: String) -> Bool {
+    var confirmQuitDespiteSaveFailure: (String) -> Bool = { message in
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Could not save latest changes"
@@ -83,23 +83,23 @@ final class NotesAppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let store else { return .terminateNow }
         guard store.editorController.canFlush else {
-            if store.flushAllDrafts() {
+            if store.flushDraftsBeforeLeaving() {
                 return .terminateNow
             }
             return confirmQuitDespiteSaveFailure(
-                message: "Your latest edits could not be written to disk. Quit anyway and discard unsaved changes?"
+                "Your latest edits could not be written to disk. Quit anyway and discard unsaved changes?"
             ) ? .terminateNow : .terminateCancel
         }
         var didReply = false
         store.editorController.flushSave { [weak self] flushed in
             guard !didReply else { return }
             didReply = true
-            let saved = store.flushAllDrafts()
+            let saved = store.flushDraftsBeforeLeaving()
             if flushed && saved {
                 sender.reply(toApplicationShouldTerminate: true)
             } else {
                 let allowQuit = self?.confirmQuitDespiteSaveFailure(
-                    message: "Your latest edits could not be saved before quitting. Quit anyway?"
+                    "Your latest edits could not be saved before quitting. Quit anyway?"
                 ) ?? false
                 sender.reply(toApplicationShouldTerminate: allowQuit)
             }
@@ -108,9 +108,9 @@ final class NotesAppDelegate: NSObject, NSApplicationDelegate {
             try? await Task.sleep(for: .seconds(2))
             guard !didReply else { return }
             didReply = true
-            _ = store.flushAllDrafts()
+            _ = store.flushDraftsBeforeLeaving()
             let allowQuit = self?.confirmQuitDespiteSaveFailure(
-                message: "The editor did not finish flushing pending edits in time. Quit anyway?"
+                "The editor did not finish flushing pending edits in time. Quit anyway?"
             ) ?? false
             sender.reply(toApplicationShouldTerminate: allowQuit)
         }
