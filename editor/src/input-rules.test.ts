@@ -27,12 +27,12 @@ function createEditor(source = "") {
   return { editor, original };
 }
 
-function paste(editor: Editor, text: string, plain = false) {
+function paste(editor: Editor, text: string, plain = false, clipboardSlice?: Slice) {
   const event = {
     clipboardData: { files: { length: 0 }, getData: (type: string) => type === "text/plain" ? text : "" },
   } as ClipboardEvent;
   const plugins = editor.extensionManager.plugins;
-  let slice = new Slice(Fragment.from(editor.schema.nodes.paragraph.create(null, editor.schema.text(text))), 1, 1);
+  let slice = clipboardSlice ?? new Slice(Fragment.from(editor.schema.nodes.paragraph.create(null, editor.schema.text(text))), 1, 1);
   for (const plugin of plugins) {
     if (plugin.props.transformPasted) slice = plugin.props.transformPasted.call(plugin, slice, editor.view, plain);
   }
@@ -230,6 +230,40 @@ test.each(["$a|b$", "![a|b](p.png)", "[link](a|b)", "![[p.png|300]]"])("cell pas
   } else {
     expect(row.firstChild?.textContent).toBe(source);
   }
+});
+
+test.each(["", "Run `npm test`"])("an intro and list paste on an empty line after %s stays editable", note => {
+  const { editor, original } = createEditor(note);
+  if (note) {
+    editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+    editor.commands.splitBlock();
+  }
+  const source = "Plan:\n\n- one\n- two";
+  expect(paste(editor, source)).toBe(true);
+  type(editor, "!");
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.verified).toBe(true);
+  expect(result.source.trimEnd()).toBe((note ? note + "\n\n" : "") + source + "!");
+});
+
+test.each(["", "right"])("typing after a pasted list stays in its last item before %s", suffix => {
+  const { editor, original } = createEditor("left" + suffix);
+  editor.commands.setTextSelection(5);
+  expect(paste(editor, "- one\n- two")).toBe(true);
+  type(editor, "!");
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.source.trimEnd()).toBe("left\n\n- one\n- two!" + (suffix ? "\n\nright" : ""));
+});
+
+test("pasting a row over inline code preserves both cells and their links", () => {
+  const { editor, original } = createEditor("| H | I |\n| --- | --- |\n| `code` | b |");
+  editor.state.doc.descendants((node, pos) => {
+    if (node.text === "code") editor.commands.setTextSelection({ from: pos, to: pos + 4 });
+  });
+  const expected = "| H | I |\n| --- | --- |\n| build | [Guide](guide.md) |";
+  const row = editor.schema.nodeFromJSON(parse(expected).doc.toJSON()).firstChild!.lastChild!;
+  expect(paste(editor, "build\tGuide", false, new Slice(row.content, 0, 0))).toBe(true);
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe(expected);
 });
 
 test("pasting across selected cells lets the table repeat the literal text", () => {

@@ -108,13 +108,16 @@ function insertMarkdown(tr: Transaction, slice: Slice) {
     // Lift the whole item so its children don't get a new, empty parent.
     tr.lift(new NodeRange(start, tr.doc.resolve(start.end(-1)), start.depth - 1), start.depth - 3);
   }
-  const { to } = tr.selection;
   const pasteStep = tr.steps.length;
   tr.replaceSelection(slice);
-  if (slice.openEnd && !(tr.selection instanceof NodeSelection)) return;
+  if (tr.steps.length === pasteStep || (slice.openEnd && !(tr.selection instanceof NodeSelection))) return;
 
-  // Selection.near can select the untouched block after the paste.
-  const end = tr.mapping.slice(pasteStep).map(to);
+  // Fitting a closed block can move the insertion or reopen the following paragraph.
+  let end: number | undefined;
+  tr.mapping.maps[tr.steps.length - 1].forEach((_from, _to, _start, newTo) => { end ??= newTo; });
+  if (end === undefined) return;
+  const $end = tr.doc.resolve(end);
+  if ($end.parent.isTextblock && !$end.parentOffset) end = $end.before();
   const before = Selection.findFrom(tr.doc.resolve(end), -1);
   if (before instanceof TextSelection) {
     tr.setSelection(before);
@@ -145,9 +148,11 @@ export const MarkdownPaste = Extension.create({
           const { schema, selection, tr } = view.state;
           const { $from, $to } = selection;
           const inTable = isInTable(view.state);
-          if (inTable && (!(selection instanceof TextSelection) || !$from.sameParent($to))) return false;
+          if (inTable && (slice.content.firstChild?.type.spec.tableRole ||
+              !(selection instanceof TextSelection) || !$from.sameParent($to))) return false;
           const html = htmlKind(data.getData("text/html"));
-          if (isMarkActive(view.state, "code")) {
+          // Enter can carry a code mark onto an otherwise empty paragraph.
+          if ($from.parent.content.size && isMarkActive(view.state, "code")) {
             tr.insertText(text.replace(/\r\n?/g, "\n"));
           } else if (literal.has(slice) || $from.parent.type.spec.code || html === "inlineCode") {
             tr.replaceSelection(slice);
