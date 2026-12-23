@@ -40,6 +40,30 @@ enum NoteFile {
         return FileIdentity(systemNumber: Int(info.st_dev), fileNumber: info.st_ino)
     }
 
+    // Only the vault root may be an alias. Open the entire validated suffix without following links.
+    static func openDirectory(_ parent: URL, in vault: URL, hook: SaveHook?) throws -> Int32 {
+        let root = vault.standardizedFileURL.resolvingSymlinksInPath()
+        let flags = O_SEARCH | O_DIRECTORY | O_CLOEXEC
+        try hook?(.beforeStaging)
+        let fd = open(root.path, flags | O_NOFOLLOW)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        if parent == vault || parent.path == root.path { return fd }
+        defer { close(fd) }
+        let prefix = root.path == "/" ? "/" : root.path + "/"
+        guard parent.path.hasPrefix(prefix) else { throw FolderMoveError.invalidPath(parent.path) }
+        let folder = String(parent.path.dropFirst(prefix.count))
+        let directory = openat(fd, folder, flags | O_NOFOLLOW_ANY)
+        guard directory >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        return directory
+    }
+
+    private static func recoveryURL(_ url: URL, in directory: Int32) -> URL {
+        var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard directory != AT_FDCWD, fcntl(directory, F_GETPATH, &path) == 0 else { return url }
+        return URL(fileURLWithFileSystemRepresentation: path, isDirectory: true, relativeTo: nil)
+            .appendingPathComponent(url.lastPathComponent)
+    }
+
     // The leaf can become a symlink between checking its attributes and opening it.
     static func readBytes(_ url: URL, directory: Int32 = AT_FDCWD) throws -> Data {
         let fd = openat(directory, path(url, in: directory), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
@@ -97,6 +121,9 @@ enum NoteFile {
             do {
                 if registerRecovery != nil || directory != AT_FDCWD {
                     let identity = try writePrivate(data, to: candidate, directory: directory)
+                    if registerRecovery != nil, regularFileIdentity(candidate, in: AT_FDCWD) != identity {
+                        throw POSIXError(.ESTALE)
+                    }
                     registerRecovery?(identity)
                 } else {
                     try data.write(to: candidate, options: .withoutOverwriting)
@@ -113,8 +140,8 @@ enum NoteFile {
 
     /// Compare against the bytes the caller edited, never against a refreshed index.
     static func save(
-        _ data: Data, to url: URL, expected: Data, recoveryIdentity: inout FileIdentity?,
-        exchange: Exchange = NoteFile.exchange, hook: SaveHook? = nil
+        _ data: Data, to url: URL, in vault: URL, expected: Data, identity: inout FileIdentity?,
+        isRecovery: Bool = false, exchange: Exchange = NoteFile.exchange, hook: SaveHook? = nil
     ) throws -> SaveResult {
         let attributes: [FileAttributeKey: Any]
         let current: Data
@@ -133,37 +160,43 @@ enum NoteFile {
         let parent = url.deletingLastPathComponent()
         let staged = parent.appendingPathComponent(".slate-save-\(UUID().uuidString)")
         let mode = (attributes[.posixPermissions] as? NSNumber)?.uint16Value
-        try hook?(.beforeStaging)
-        // Reject a substituted parent and keep every mutation relative to the same directory.
-        let directory = open(parent.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard directory >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let directory = try openDirectory(parent, in: vault, hook: hook)
         defer { close(directory) }
-        let stagedIdentity = try writePrivate(data, to: staged, preservingMode: mode, directory: directory)
+        var written = try writePrivate(data, to: staged, preservingMode: mode, directory: directory)
+        let result: SaveResult
         do {
-            let result = try exchange(staged, url, expected, directory)
-            if recoveryIdentity != nil { recoveryIdentity = stagedIdentity }
-            return result
+            result = try exchange(staged, url, expected, directory)
         } catch {
             guard unlinkat(directory, staged.lastPathComponent, 0) == 0 || errno == ENOENT else {
                 throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
             }
             if (error as? POSIXError)?.code == .ENOENT { return .conflict }
-            if (error as? POSIXError)?.code == .ENOTSUP {
-                guard let identity = recoveryIdentity, regularFileIdentity(url, in: directory) == identity else {
-                    return .unsupportedSwap
-                }
-                return try updateRecoveryCopy(
-                    data, at: url, expected: expected, identity: &recoveryIdentity, directory: directory, hook: hook
-                )
+            guard (error as? POSIXError)?.code == .ENOTSUP else { throw error }
+            guard isRecovery, let identity, regularFileIdentity(url, in: directory) == identity else {
+                return .unsupportedSwap
             }
-            throw error
+            written = identity
+            result = try updateRecoveryCopy(
+                data, at: url, expected: expected, identity: &written, directory: directory, hook: hook
+            )
         }
+        // Never run staging cleanup after exchange. The pinned folder may have moved with our write.
+        switch result {
+        case .saved, .displaced:
+            guard regularFileIdentity(url, in: AT_FDCWD) == written else {
+                if case .displaced(let backup) = result { return .failedRecovery(backup, POSIXError(.ESTALE)) }
+                throw POSIXError(.ESTALE)
+            }
+            identity = written
+        default: break
+        }
+        return result
     }
 
     // Only for a copy Slate created. Keep the displaced file until exclusive
     // creation succeeds and we've checked what actually moved out of the way.
     private static func updateRecoveryCopy(
-        _ data: Data, at url: URL, expected: Data, identity: inout FileIdentity?, directory: Int32, hook: SaveHook?
+        _ data: Data, at url: URL, expected: Data, identity: inout FileIdentity, directory: Int32, hook: SaveHook?
     ) throws -> SaveResult {
         let backup = url.deletingLastPathComponent()
             .appendingPathComponent("Slate recovery \(UUID().uuidString).bak")
@@ -178,13 +211,13 @@ enum NoteFile {
             identity = try writePrivate(data, to: url, directory: directory)
         } catch {
             guard renameatx_np(directory, backupName, directory, name, UInt32(RENAME_EXCL)) == 0 else {
-                return .failedRecovery(backup, error)
+                return .failedRecovery(recoveryURL(backup, in: directory), error)
             }
             throw error
         }
         guard regularFileIdentity(backup, in: directory) != nil,
               (try? readBytes(backup, directory: directory)) == expected,
-              unlinkat(directory, backupName, 0) == 0 else { return .displaced(backup) }
+              unlinkat(directory, backupName, 0) == 0 else { return .displaced(recoveryURL(backup, in: directory)) }
         return .saved
     }
 
@@ -205,7 +238,8 @@ enum NoteFile {
             let recovery = url.deletingLastPathComponent()
                 .appendingPathComponent("Slate recovery \(UUID().uuidString).md")
             let target = path(recovery, in: directory)
-            return .displaced(renameatx_np(directory, source, directory, target, UInt32(RENAME_EXCL)) == 0 ? recovery : staged)
+            let backup = renameatx_np(directory, source, directory, target, UInt32(RENAME_EXCL)) == 0 ? recovery : staged
+            return .displaced(recoveryURL(backup, in: directory))
         }
         return .saved
     }
