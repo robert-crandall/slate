@@ -1336,19 +1336,19 @@ final class VaultStore {
                     }
                 }
             }
-            let title = moves.count == 1 ? moves.keys.first.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent } : nil
-            let before = undo == nil ? WikiLinkIndex(notes, previousPaths: previousPaths, unreadable: unreadable) : wikiLinks
+            let titles = Set(moves.keys.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent })
+            let before = WikiLinkIndex(notes, previousPaths: previousPaths, unreadable: unreadable)
             var pending = undo?.files ?? [:]
-            var liveIdentities: Set<FileIdentity>?
             for i in notes.indices {
                 let note = notes[i]
                 let id = note.id
-                let priorID = previousPaths[id] ?? id
-                let receipt = pending.removeValue(forKey: priorID)
+                let receipt = pending.removeValue(forKey: previousPaths[id] ?? id)
                 if undo != nil && receipt == nil { continue }
-                guard note.content.contains("[[") || receipt != nil else { continue }
-                if receipt == nil, let title, !title.isEmpty,
-                   note.content.range(of: title, options: .caseInsensitive) == nil { continue }
+                if receipt == nil {
+                    guard note.content.contains("[["), titles.contains(where: {
+                        note.content.range(of: $0, options: .caseInsensitive) != nil
+                    }) else { continue }
+                }
                 var count = receipt?.inverse.count ?? 0
                 do {
                     let edits = try changes.plan(note.content, before: before, after: after, undo: receipt)
@@ -1360,17 +1360,6 @@ final class VaultStore {
                     }
                     guard let url = try indexedNoteURL(vaultURL.appendingPathComponent(id)),
                           FolderMover.isRegularFile(at: url) else { throw FolderMoveError.sourceNotRegularFile(id) }
-                    // Atomic saves replace inodes. A previous inode still in
-                    // the vault, however, belongs to a different document.
-                    if let original = undo?.identities[priorID], FileIdentity.capture(at: url) != original {
-                        if liveIdentities == nil {
-                            liveIdentities = Set(notes.compactMap { FileIdentity.capture(at: vaultURL.appendingPathComponent($0.id)) })
-                        }
-                        if liveIdentities?.contains(original) == true {
-                            changes.skipped += count
-                            continue
-                        }
-                    }
                     let bytes = Data(note.content.utf8)
                     guard try NoteFile.readBytes(url) == bytes else {
                         changes.skipped += count
@@ -1390,8 +1379,7 @@ final class VaultStore {
                         changes.skipped += count
                         continue
                     }
-                    changes.files[id] = update
-                    changes.identities[id] = FileIdentity.capture(at: url)
+                    if undo == nil { changes.files[id] = update }
                     notes[i] = note.replacingContent(update.written)
                     if id == selectedNoteID {
                         // An external revision needs the normal reindex reload,
@@ -1401,7 +1389,7 @@ final class VaultStore {
                         editorText = update.written
                         if editorSurfaceMode == .source {
                             if let view = editorController.sourceView, view.string.utf8.elementsEqual(bytes) {
-                                view.applyLinkEdits(edits)
+                                view.reloadMarkdown(editorText, edits: edits)
                             }
                         } else {
                             editorController.applyLinkEdits(markdown: editorText, path: id, generation: editorLoadGeneration)

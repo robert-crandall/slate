@@ -5,7 +5,7 @@ import { Selection } from "@tiptap/pm/state";
 import { parse, save, extract, plainText } from "../vendor/lydie-markdown/src/index";
 import type { ParseResult } from "../vendor/lydie-markdown/src/index";
 import { buildExtensions, imageEmbedView } from "./extensions";
-import { applyLinkEdits, loadNoteContent } from "./load-note";
+import { loadNoteContent } from "./load-note";
 import { SlashMenuController } from "./slash-menu";
 import { runTableCommand, tableTarget } from "./table-controls";
 import type { WikiSuggestion } from "./wiki-link";
@@ -288,7 +288,10 @@ window.notesBridge = {
     isLoading = true;
     try {
       currentPath = path;
-      if (lastParse) applyLinkEdits(editor, lastParse, parsed);
+      closeLinkEditor();
+      slashMenu.reset();
+      findBar.reset();
+      loadNoteContent(editor, parsed, true);
       lastParse = parsed;
     } finally {
       isLoading = false;

@@ -6,7 +6,7 @@ import { CellSelection } from "@tiptap/pm/tables";
 import { parse, save } from "../vendor/lydie-markdown/src/index";
 import { buildExtensions } from "./extensions";
 import { changeLink, linkTarget } from "./labeled-link";
-import { applyLinkEdits, loadNoteContent } from "./load-note";
+import { loadNoteContent } from "./load-note";
 import { completeWikiLink, wikiTrigger } from "./wiki-link";
 
 function createEditor(source = "") {
@@ -54,71 +54,28 @@ for (const source of [
   });
 }
 
-test("undoing a paragraph replacement keeps its renamed link", () => {
-  const { editor, original } = createEditor("Read [[Old]]");
+test("reloading renamed links preserves the cursor but drops stale undo and redo", () => {
+  const { editor, original } = createEditor("See [[Old]] here");
   editor.registerPlugin(history());
-  editor.commands.selectAll();
-  expect(paste(editor, "See [[Old]]")).toBe(true);
+  editor.commands.setTextSelection(8);
+  type(editor, "!");
   const saved = save({ original, doc: editor.getJSON() });
-  const moved = parse(saved.source.replace("Old", "New"));
-  applyLinkEdits(editor, saved.parse, moved);
-  expect(editor.commands.undo()).toBe(true);
-  expect(save({ original: moved, doc: editor.getJSON() }).source).toBe("Read [[New]]");
-  expect(editor.commands.redo()).toBe(true);
-  expect(save({ original: moved, doc: editor.getJSON() }).source).toBe("See [[New]]");
+  const cursor = editor.state.selection.head;
+  const moved = parse(saved.source.replace("Old", "Longer Name"));
+  loadNoteContent(editor, moved, true);
+  expect(editor.state.selection.head).toBe(cursor);
+  expect(editor.commands.undo()).toBe(false);
+  expect(editor.commands.redo()).toBe(false);
+  expect(save({ original: moved, doc: editor.getJSON() }).source).toBe(moved.source);
 });
 
-test("history keeps renamed targets across a pending redo and a later rename", () => {
-  const { editor, original } = createEditor("Read [[Old|before]]");
-  editor.registerPlugin(history());
-  editor.commands.selectAll();
-  expect(paste(editor, "See [[Old|after]] [[Other]]")).toBe(true);
-  expect(editor.commands.undo()).toBe(true);
-  const moved = parse("Read [[Mid|before]]");
-  applyLinkEdits(editor, original, moved);
-  expect(editor.commands.redo()).toBe(true);
-  const saved = save({ original: moved, doc: editor.getJSON() });
-  expect(saved.source).toBe("See [[Mid|after]] [[Other]]");
-  const renamed = parse("See [[New|after]] [[Other]]");
-  applyLinkEdits(editor, saved.parse, renamed);
-  expect(editor.commands.undo()).toBe(true);
-  expect(save({ original: renamed, doc: editor.getJSON() }).source).toBe("Read [[New|before]]");
-});
-
-test("a link inside a raw directive survives the next rich edit", () => {
-  const { editor, original } = createEditor(":::note[label]\nSee [[Old]]\n:::\n\nBody");
-  const moved = parse(original.source.replace("Old", "New"));
-  applyLinkEdits(editor, original, moved);
+test("reloaded raw and reference links survive the next rich edit", () => {
+  const source = ":::note[label]\nSee [[Old]]\n:::\n\n[See [[Old]]][ref]\n\n[ref]: /dest\n\nBody";
+  const { editor } = createEditor(source);
+  const moved = parse(source.replaceAll("Old", "New"));
+  loadNoteContent(editor, moved, true);
   editor.view.dispatch(editor.state.tr.insertText("!", editor.state.doc.content.size - 1));
   expect(save({ original: moved, doc: editor.getJSON() }).source).toBe(moved.source + "!");
-});
-
-test("link updates survive table hard breaks, undo and the next save", () => {
-  const { editor, original } = createEditor(
-    "| Header |\n| --- |\n| Row |\n\n[[Keep]] [[Old|name]] ![[Old]] <i>\n\n![[Old]]\n\n> [!note] [[Old]]\n> Body",
-  );
-  editor.registerPlugin(history());
-  editor.state.doc.descendants((node, pos) => {
-    if (node.text === "Row") editor.commands.setTextSelection(pos + 1);
-  });
-  expect(editor.commands.setHardBreak()).toBe(true);
-  const saved = save({ original, doc: editor.getJSON() });
-  expect(saved.source).toContain("R<br>ow");
-  const moved = parse(saved.source.replaceAll("[[Old", "[[New"));
-  applyLinkEdits(editor, saved.parse, moved);
-  expect(save({ original: moved, doc: editor.getJSON() }).source).toBe(moved.source);
-  expect(editor.commands.undo()).toBe(true);
-  expect(save({ original: moved, doc: editor.getJSON() }).source).toBe(moved.source.replace("R<br>ow", "Row"));
-});
-
-test("a newly standalone inline embed keeps the renamed target on the next save", () => {
-  const { editor, original } = createEditor("See ![[Old#H|name]]\n\nBody");
-  editor.commands.deleteRange({ from: 1, to: 5 });
-  const saved = save({ original, doc: editor.getJSON() });
-  const moved = parse(saved.source.replace("Old", "New"));
-  applyLinkEdits(editor, saved.parse, moved);
-  editor.view.dispatch(editor.state.tr.insertText("!", editor.state.doc.content.size - 1));
-  expect(save({ original: moved, doc: editor.getJSON() }).source).toBe("![[New#H|name]]\n\nBody!");
 });
 
 test("typing after pasting a standalone embed keeps the image", () => {
