@@ -1,5 +1,6 @@
 import { Extension, InputRule, Node, findParentNodeClosestToPos, mergeAttributes } from "@tiptap/core";
-import { NodeRange } from "@tiptap/pm/model";
+import { DOMSerializer, NodeRange } from "@tiptap/pm/model";
+import type { NodeViewConstructor } from "@tiptap/pm/view";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
 import CodeBlock from "@tiptap/extension-code-block";
@@ -13,6 +14,7 @@ import TaskItem from "@tiptap/extension-task-item";
 import { FindHighlightExtension } from "./find-bar";
 import { preventWikiAutolink, wikiLinkInputRule } from "./wiki-link";
 import { wikiSyntax } from "../vendor/lydie-markdown/src/wiki";
+import { parseWikiTarget } from "../vendor/lydie-markdown/src/parse";
 
 export interface EditorCallbacks {
   onOpenWikiLink: (target: string, heading: string | null) => void;
@@ -207,7 +209,7 @@ const EmbedNode = Node.create({
     return [
       "div",
       { "data-embed": node.attrs.target, class: "embed-chip" },
-      `![[${node.attrs.target}${node.attrs.heading ? `#${node.attrs.heading}` : ""}]]`,
+      "!" + wikiSyntax(node),
     ];
   },
 });
@@ -227,8 +229,8 @@ const MathInlineNode = Node.create({
   },
 });
 
-// Allow links through block conversions and joins until appendTransaction expands them.
-const literalBlockContent = "(text | wikiLink)*";
+// Allow links and inline source through conversions and joins until appendTransaction expands them.
+const literalBlockContent = "(text | wikiLink | rawInline)*";
 const EditorCodeBlock = CodeBlock.extend({ content: literalBlockContent });
 
 const MathBlockNode = Node.create({
@@ -364,6 +366,42 @@ const RawInlineNode = Node.create({
   },
 });
 
+// The Markdown parser keeps standalone embeds as blocks and inline embeds as raw source.
+export function imageEmbedView(
+  resolve: (target: string) => string,
+  mounted: Set<() => void>,
+): NodeViewConstructor {
+  return (node) => {
+    const { dom: chip } = DOMSerializer.renderSpec(document, node.type.spec.toDOM!(node));
+    const source = String(node.attrs.source ?? "");
+    if (node.isInline && !(source.startsWith("![[") && source.endsWith("]]"))) return { dom: chip };
+    const { target, heading, blockId, alias } = node.isInline ? parseWikiTarget(source.slice(3, -2)) : node.attrs;
+    if (heading !== null || blockId !== null || /^\/|[:\\]/.test(target) ||
+        !/\.(png|jpe?g|gif|webp|svg)$/i.test(target)) return { dom: chip };
+
+    const dom = document.createElement(node.isInline ? "span" : "div");
+    const image = document.createElement("img");
+    image.className = "image-embed";
+    image.draggable = false;
+    image.alt = target;
+    const size = alias?.match(/^([1-9]\d*)(?:x([1-9]\d*))?$/);
+    if (size) {
+      image.width = Number(size[1]);
+      if (size[2]) image.style.aspectRatio = `${size[1]} / ${size[2]}`;
+    }
+    image.onerror = () => { dom.replaceChildren(chip); };
+    const refresh = () => {
+      const src = resolve(target);
+      if (src === image.getAttribute("src")) return;
+      image.src = src;
+      dom.replaceChildren(image);
+    };
+    mounted.add(refresh);
+    refresh();
+    return { dom, destroy: () => { mounted.delete(refresh); } };
+  };
+}
+
 function createVaultImageExtension(callbacks: EditorCallbacks) {
   return Image.extend({
     addNodeView() {
@@ -395,6 +433,19 @@ function createCodeBlockChromeExtension(callbacks: EditorCallbacks) {
             if (!end || end.b <= from) return null;
             const tr = state.tr;
             doc.nodesBetween(from, end.b, (node, pos, parent) => {
+              if (node.type === schema.nodes.rawInline) {
+                let source = String(node.attrs.source);
+                if (!parent?.type.spec.code) {
+                  if (!source.startsWith("![[") || !schema.marks.code.isInSet(node.marks)) return;
+                  // The code span serializer adds the table escape back on save.
+                  if (findParentNodeClosestToPos(doc.resolve(pos), ancestor => ancestor.type === schema.nodes.table)) {
+                    source = source.replace(/\\\|/g, "|");
+                  }
+                }
+                const start = tr.mapping.map(pos);
+                tr.replaceWith(start, start + node.nodeSize, schema.text(source, node.marks));
+                return;
+              }
               if (node.type !== schema.nodes.wikiLink) return;
               // Only unescaped pipes split a table cell. Saved aliases can already contain \|.
               const unsafeTableAlias = /(?:^|[^\\])(?:\\\\)*\|/.test(node.attrs.alias ?? "") &&

@@ -2,7 +2,7 @@ import "./theme.css";
 import { Editor } from "@tiptap/core";
 import { parse, save, extract } from "../vendor/lydie-markdown/src/index";
 import type { ParseResult } from "../vendor/lydie-markdown/src/index";
-import { buildExtensions } from "./extensions";
+import { buildExtensions, imageEmbedView } from "./extensions";
 import { loadNoteContent } from "./load-note";
 import { SlashMenuController } from "./slash-menu";
 import type { WikiSuggestion } from "./wiki-link";
@@ -33,6 +33,7 @@ interface NotesBridgeAPI {
   setZoom: (zoom: number) => void;
   setReadOnly: (readOnly: boolean) => void;
   setWikiLinks: (payload: { notes: WikiSuggestion[] }) => void;
+  refreshImageEmbeds: () => void;
   scrollToHeading: (index: number) => void;
   runFormatCommand: (cmd: string) => void;
   openFind: () => void;
@@ -132,11 +133,28 @@ function emitSave() {
   saveTimer = null;
 }
 
+let imageRevision = 0;
+const mountedEmbeds = new Set<() => void>();
+const embed = imageEmbedView(target =>
+  `notes-vault://embed/?generation=${currentGeneration}&revision=${imageRevision}&note=${encodeURIComponent(currentPath)}&target=${encodeURIComponent(target)}`,
+  mountedEmbeds,
+);
+editor.view.setProps({ nodeViews: { ...editor.view.props.nodeViews, embed, rawInline: embed } });
+
+function refreshImageEmbeds() {
+  for (const refresh of mountedEmbeds) refresh();
+}
+
 window.notesBridge = {
+  refreshImageEmbeds() {
+    imageRevision++;
+    refreshImageEmbeds();
+  },
   loadDocument({ markdown, path, readOnly, generation }) {
     // A conflict copy changes the save destination, not the document or its undo stack.
     if (currentGeneration === generation) {
       currentPath = path;
+      refreshImageEmbeds();
       return;
     }
     if (saveTimer !== null) {
@@ -151,6 +169,8 @@ window.notesBridge = {
     lastParse = parsed;
     editor.setEditable(!readOnly);
     loadNoteContent(editor, parsed);
+    // ProseMirror may reuse identical nodes across notes with different image paths.
+    refreshImageEmbeds();
     window.scrollTo({ top: 0 });
     isLoading = false;
     findBar.reset();

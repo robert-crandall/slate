@@ -74,6 +74,184 @@ final class VaultStoreFileActionsTests: XCTestCase {
         )
     }
 
+    private func bundledEditor(for store: VaultStore) async throws -> WKWebView {
+        let bridge = store.editorController
+        let config = WKWebViewConfiguration()
+        let coordinator = WebEditorView.Coordinator(store: store, controller: bridge)
+        config.userContentController.add(coordinator, name: "notesBridge")
+        let bundle = try XCTUnwrap(Bundle.module.url(forResource: "EditorBundle", withExtension: nil))
+        config.setURLSchemeHandler(EditorBundleSchemeHandler(bundleDir: bundle), forURLScheme: "notes-editor")
+        config.setURLSchemeHandler(VaultAssetSchemeHandler(store: store), forURLScheme: "notes-vault")
+        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 700, height: 500), configuration: config)
+        bridge.attach(webView: web)
+        bridge.setWikiLinks(store.wikiLinks)
+        bridge.loadDocument(markdown: store.editorText, path: try XCTUnwrap(store.selectedNoteID),
+                            readOnly: false, generation: store.editorLoadGeneration)
+        web.load(URLRequest(url: URL(string: "notes-editor://app/index.html")!))
+        for _ in 0..<100 where !bridge.isReady { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertTrue(bridge.isReady)
+        return web
+    }
+
+    func testImageEmbedsInBundledEditor() async throws {
+        let source = "![[photo.png|300]]\n\nBefore ![[a ?&%20 + café.png|300x200]] after\n\n*  untouched\n"
+        let note = try writeNote("Work/Draft.md", content: source)
+        let png = try XCTUnwrap(Data(base64Encoded:
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+        try png.write(to: vaultRoot.appendingPathComponent("Work/photo.png"))
+        let attachment = try writeNote("Assets/a ?&%20 + café.png")
+        try png.write(to: attachment)
+        try writeNote("photo.png", content: "not an image")
+        let store = makeStore()
+        store.openWikiLink("Work/Draft")
+        let bridge = store.editorController
+        let web = try await bundledEditor(for: store)
+        defer { bridge.detach(webView: web) }
+        let result = try await web.callAsyncJavaScript("""
+            const editor = document.querySelector('.ProseMirror');
+            const images = [...editor.querySelectorAll('img')];
+            await Promise.all(images.map(i => i.decode()));
+            const sizes = images.map(i => [i.closest('p') ? 'inline' : 'block', i.naturalWidth, i.offsetWidth, i.offsetHeight].join(':'));
+            const p = editor.querySelector('p');
+            p.style.width = '150px';
+            sizes.push([images[1].offsetWidth, images[1].offsetHeight].join(':'));
+            p.style.removeProperty('width');
+            editor.focus();
+            getSelection().collapse(p.firstChild, 6);
+            document.execCommand('insertText', false, '!');
+            return sizes;
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(result as? [String], ["block:1:300:300", "inline:1:300:200", "150:100"])
+        let flushed = await withCheckedContinuation { continuation in
+            bridge.flushSave { continuation.resume(returning: $0) }
+        }
+        XCTAssertTrue(flushed)
+        XCTAssertEqual(try NoteFile.read(note), source.replacingOccurrences(of: "Before", with: "Before!"))
+    }
+
+    func testWatcherRefreshesMountedImageWithoutReloadingNote() async throws {
+        try writeNote("Draft.md", content: "Before\n\n![[photo.svg]]\n")
+        let url = try writeNote("photo.svg", content: #"<svg xmlns="http://www.w3.org/2000/svg" width="3" height="1"/>"#)
+        let store = VaultStore(initialVaultURL: vaultRoot, defaults: testDefaults)
+        store.openWikiLink("Draft")
+        let generation = store.editorLoadGeneration
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        let initial = try await web.callAsyncJavaScript("""
+            const img = document.querySelector('.ProseMirror img');
+            await img.decode();
+            return img.naturalWidth;
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(initial as? Int, 3)
+        // Let startup events drain so only the file write can trigger this refresh.
+        try await Task.sleep(for: .seconds(1))
+        try #"<svg xmlns="http://www.w3.org/2000/svg" width="7" height="1"/>"#
+            .write(to: url, atomically: false, encoding: .utf8)
+        let deadline = ContinuousClock.now + .seconds(4)
+        while ContinuousClock.now < deadline {
+            let width = try await web.evaluateJavaScript("document.querySelector('.ProseMirror img')?.naturalWidth")
+            if width as? Int == 7 {
+                XCTAssertEqual(store.editorLoadGeneration, generation)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTFail("The mounted preview did not pick up the image write")
+    }
+
+    func testImageLookupAndFallbackAcrossDocuments() async throws {
+        func image(_ path: String, width: Int, in root: URL? = nil) throws {
+            try writeNote(path, content: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"\(width)\" height=\"1\"/>", in: root)
+        }
+        let source = "![[same.svg]]\n\nInline ![[same.svg]]\n"
+        let chips = ["Note#Heading", "missing.png", "bad.png", "duplicate.svg", "wrong/only.svg",
+                     "other.pdf", "link.svg", "sub/out.svg", "../../out.svg", "https://example.invalid/out.svg"]
+        try writeNote("A/First.md", content: source)
+        try writeNote("B/Second.md", content: source)
+        try writeNote("B/Fallback.md", content: chips.map { "![[\($0)]]" }.joined(separator: "\n\n")
+                      + "\n\nInline ![[bad.png]] and ![[Note]]\n\n![[./Assets/only.svg]]\n\n![old](old%20image.svg)\n")
+        try image("Assets/old image.svg", width: 12)
+        try FileManager.default.createSymbolicLink(
+            at: vaultRoot.appendingPathComponent("B/old image.svg"),
+            withDestinationURL: vaultRoot.appendingPathComponent("Assets/old image.svg")
+        )
+        let caseSensitive = try vaultRoot.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+            .volumeSupportsCaseSensitiveNames
+        try image(caseSensitive == false ? "A/Same.SVG" : "A/same.svg", width: 2)
+        try image("same.svg", width: 3)
+        try image("Assets/only.svg", width: 4)
+        try image("A/duplicate.svg", width: 5)
+        try image("B2/duplicate.svg", width: 6)
+        try image("other.pdf", width: 7)
+        try writeNote("bad.png", content: "broken")
+        try image("out.svg", width: 8, in: tempRoot)
+        try image("link.svg", width: 9)
+        try image("sub/out.svg", width: 10)
+        let alias = tempRoot.appendingPathComponent("alias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: vaultRoot)
+        let store = makeStore(vault: alias, flushEditor: { $0(true) })
+        // Replace indexed paths after the scan, including an intermediate folder.
+        for (path, destination) in [("link.svg", tempRoot.appendingPathComponent("out.svg")), ("sub", tempRoot!)] {
+            let url = vaultRoot.appendingPathComponent(path)
+            try FileManager.default.removeItem(at: url)
+            try FileManager.default.createSymbolicLink(at: url, withDestinationURL: destination)
+        }
+        store.openWikiLink("A/First")
+        let bridge = store.editorController
+        let web = try await bundledEditor(for: store)
+        defer { bridge.detach(webView: web) }
+        func check(_ widths: [Int], fallback: [String] = []) async throws {
+            bridge.loadDocument(markdown: store.editorText, path: try XCTUnwrap(store.selectedNoteID),
+                                readOnly: false, generation: store.editorLoadGeneration)
+            let result = try await web.callAsyncJavaScript("""
+                const editor = document.querySelector('.ProseMirror');
+                await Promise.all([...editor.querySelectorAll('img[src]')].map(i => new Promise(resolve => {
+                  if (i.complete) resolve();
+                  else {
+                    i.addEventListener('load', resolve, {once:true});
+                    i.addEventListener('error', resolve, {once:true});
+                  }
+                })));
+                return {widths: [...editor.querySelectorAll('img[src]')].map(i => i.naturalWidth), text: editor.textContent};
+                """, arguments: [:], in: nil, contentWorld: .page) as? [String: Any]
+            XCTAssertEqual(result?["widths"] as? [Int], widths)
+            let text = try XCTUnwrap(result?["text"] as? String)
+            for target in fallback { XCTAssertTrue(text.contains("![[\(target)]]"), target) }
+        }
+        try await check([2, 2])
+        store.openWikiLink("B/Fallback")
+        try await check([4, 12], fallback: chips + ["Note"])
+        store.openWikiLink("B/Second")
+        try await check([3, 3])
+        let original = vaultRoot.appendingPathComponent("same.svg")
+        let date = try XCTUnwrap(original.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+        try image("same.svg", width: 9)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: original.path)
+        store.reloadVault()
+        try await check([9, 9])
+        try FileManager.default.removeItem(at: original)
+        store.reloadVault()
+        try await check([2, 2])
+        try image("B2/same.svg", width: 13)
+        store.reloadVault()
+        try await check([], fallback: ["same.svg"])
+        store.openWikiLink("B/Fallback")
+        try await check([4, 12], fallback: chips + ["Note"])
+        let retained = try await web.evaluateJavaScript("""
+            (() => {
+              const original = document.querySelector('img[alt="old"]');
+              window.notesBridge.refreshImageEmbeds();
+              return original !== null && original.isConnected;
+            })()
+            """) as? Bool
+        XCTAssertEqual(retained, true)
+        let other = tempRoot.appendingPathComponent("other")
+        try writeNote("B/Second.md", content: source, in: other)
+        try image("same.svg", width: 11, in: other)
+        store.switchVault(to: other)
+        try await check([11, 11])
+    }
+
     func testWikiLinkMenuInBundledEditor() async throws {
         try writeNote("Draft.md", content: "")
         try writeNote("Home/Plan.md")
@@ -81,19 +259,8 @@ final class VaultStoreFileActionsTests: XCTestCase {
         let store = makeStore()
         store.openWikiLink("Draft")
         let bridge = store.editorController
-        let config = WKWebViewConfiguration()
-        let coordinator = WebEditorView.Coordinator(store: store, controller: bridge)
-        config.userContentController.add(coordinator, name: "notesBridge")
-        let bundle = try XCTUnwrap(Bundle.module.url(forResource: "EditorBundle", withExtension: nil))
-        config.setURLSchemeHandler(EditorBundleSchemeHandler(bundleDir: bundle), forURLScheme: "notes-editor")
-        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 700, height: 500), configuration: config)
-        bridge.attach(webView: web)
+        let web = try await bundledEditor(for: store)
         defer { bridge.detach(webView: web) }
-        bridge.setWikiLinks(store.wikiLinks)
-        bridge.loadDocument(markdown: "", path: "Draft.md", readOnly: false, generation: store.editorLoadGeneration)
-        web.load(URLRequest(url: URL(string: "notes-editor://app/index.html")!))
-        for _ in 0..<100 where !bridge.isReady { try await Task.sleep(for: .milliseconds(50)) }
-        XCTAssertTrue(bridge.isReady)
         try writeNote("Work/Plan.md")
         for n in 1...20 { try writeNote("Zebra/A\(n).md") }
         try writeNote("Zebra.md")

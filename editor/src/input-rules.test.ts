@@ -219,6 +219,50 @@ for (const fence of ["```", "$$"]) {
   });
 }
 
+test("converting a paragraph to code keeps the inline image source", () => {
+  const source = "Before ![[photo.png|300]] after";
+  const { editor, original } = createEditor(source);
+  editor.commands.toggleCodeBlock();
+  const result = save({ original, doc: editor.getJSON() });
+  expect(parse(result.source).doc.firstChild?.textContent).toBe(source);
+});
+
+test("inline code shows and saves an image embed as literal text", () => {
+  const source = "Before ![[a.png|300]] after";
+  const { editor, original } = createEditor(source);
+  editor.commands.selectAll();
+  editor.commands.toggleCode();
+  expect(editor.state.doc.textContent).toBe(source);
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe("`" + source + "`");
+});
+
+for (const row of ["header", "body"]) {
+  test("inline code escapes the sized embed once in a table " + row, () => {
+    const image = "![[photo.png\\|300]]";
+    const source = `| ${row === "header" ? image : "Left"} | Right |\n| --- | --- |\n| ${row === "body" ? image : "ok"} | hi |\n`;
+    const { editor, original } = createEditor(source);
+    editor.state.doc.descendants((node, pos) => {
+      if (node.type.name === "rawInline") editor.commands.setTextSelection({ from: pos, to: pos + 1 });
+    });
+    editor.commands.toggleCode();
+    const result = save({ original, doc: editor.getJSON() });
+    expect(result.verified).toBe(true);
+    expect(result.source).toBe(source.replace(image, "`" + image + "`"));
+    expect(result.parse.doc.firstChild?.child(row === "header" ? 0 : 1).childCount).toBe(2);
+  });
+}
+
+test("prepending a list marker in a table preserves inline image syntax", () => {
+  const source = "| Header |\n| --- |\n| See ![[photo.png\\|300]] here |\n";
+  const { editor, original } = createEditor(source);
+  editor.state.doc.descendants((node, pos) => {
+    if (node.text === "See ") editor.commands.setTextSelection(pos);
+  });
+  type(editor, "- ");
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.source).toContain("See ![[photo.png\\|300]] here");
+});
+
 test("prepending a list marker to a table cell keeps previously typed link text", () => {
   const { editor, original } = createEditor("| Header |\n| --- |\n| Row |\n");
   editor.state.doc.descendants((node, pos) => {

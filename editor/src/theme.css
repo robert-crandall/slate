@@ -413,12 +413,21 @@ body {
   margin-bottom: 0;
 }
 
-.ProseMirror img.vault-image {
+.ProseMirror img.vault-image,
+.ProseMirror img.image-embed {
   max-width: 100%;
   height: auto;
   border-radius: var(--radius-card);
   margin: 0.8em 0;
+}
+
+.ProseMirror img.vault-image {
   border: 1px solid var(--border);
+}
+
+.ProseMirror span > img.image-embed {
+  margin: 0;
+  vertical-align: middle;
 }
 
 .ProseMirror mark {

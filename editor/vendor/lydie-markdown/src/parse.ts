@@ -248,12 +248,12 @@ export function normalizeEol(text: string): string {
   return text.replace(/\r\n?/g, "\n");
 }
 
-function convertBlock(ctx: Ctx, node: M.RootContent): Out {
+function convertBlock(ctx: Ctx, node: M.RootContent, keepParagraph = false): Out {
   const from = start(ctx, node);
   const to = end(ctx, node);
   switch (node.type) {
     case "paragraph": {
-      const embeds = embedParagraph(ctx, node);
+      const embeds = !keepParagraph && embedParagraph(ctx, node);
       if (embeds) return embeds;
       return [
         [
@@ -334,13 +334,14 @@ function convertBlock(ctx: Ctx, node: M.RootContent): Out {
 }
 
 // Converts nested block children. Returns spans only if they map 1:1 onto the nodes.
-function blockChildren(ctx: Ctx, nodes: M.RootContent[]): [Node[], Span[] | undefined] {
+function blockChildren(ctx: Ctx, nodes: M.RootContent[], listItem = false): [Node[], Span[] | undefined] {
   ctx.depth++;
   try {
     const children: Node[] = [];
     const spans: Span[] = [];
     for (const child of nodes) {
-      for (const [n, s] of convertBlock(ctx, child)) {
+      // A list item must start with a paragraph, even if it contains only an embed.
+      for (const [n, s] of convertBlock(ctx, child, listItem && child === nodes[0])) {
         children.push(n);
         spans.push(clampSpan(ctx.source, s, spans[spans.length - 1]));
       }
@@ -550,7 +551,7 @@ function list(ctx: Ctx, node: M.List): Out {
       if (check?.[1] && check[1] !== " ") hints.check = check[1] as "x" | "X";
       if (item.children.length && item.children[0]!.type !== "paragraph")
         throw new Escalate("list-item-start");
-      let [children, childSpans] = blockChildren(ctx, item.children);
+      let [children, childSpans] = blockChildren(ctx, item.children, true);
       if (!allTasks && item.checked !== null && item.checked !== undefined && children[0]) {
         // A checkbox in a list that is not entirely a task list stays verbatim at the start of the item.
         const box = /\[[ xX]\][ \t]?/.exec(itemSource.slice(check ? check.index : 0));

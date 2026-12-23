@@ -38,7 +38,9 @@ final class VaultWatcher {
                 let directory = flags[i] & UInt32(kFSEventStreamEventFlagItemIsDir) != 0
                 let ignored = path.split(separator: "/").contains { $0 == ".git" || $0 == ".obsidian" }
                 if rescan || (!ignored && directory) { return watcher.onChanged(nil) }
-                if !ignored && path.lowercased().hasSuffix(".md") { changed.insert(path) }
+                guard !ignored else { continue }
+                let ext = (path as NSString).pathExtension.lowercased()
+                if ext == "md" || VaultImageIndex.mimeTypes[ext] != nil { changed.insert(path) }
             }
             if !changed.isEmpty { watcher.onChanged(changed) }
         }

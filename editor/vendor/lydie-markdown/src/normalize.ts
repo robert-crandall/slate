@@ -81,10 +81,16 @@ function normalizeNode(node: Node, parent: Node | null): Node {
       if (child.isTextblock) child.forEach((c) => inline.push(c));
       else if (child.isInline) inline.push(child);
       else {
-        const text = child.textBetween(0, child.content.size, "", (leaf) =>
-          leaf.type === schema.nodes.wikiLink ? wikiSyntax(leaf) : "",
-        );
-        inline.push(schema.text(text || " "));
+        const start = inline.length;
+        const flatten = (leaf: Node) => {
+          if (leaf.isText) inline.push(leaf.mark([]));
+          else if (leaf.type === schema.nodes.wikiLink) inline.push(schema.text(wikiSyntax(leaf)));
+          else if (leaf.type === schema.nodes.embed) inline.push(schema.nodes.rawInline.create({ source: "!" + wikiSyntax(leaf, true) }));
+          else if (leaf.type === schema.nodes.rawInline && leaf.attrs.source.startsWith("![[")) inline.push(leaf);
+        };
+        if (child.isLeaf) flatten(child);
+        else child.descendants(flatten);
+        if (inline.length === start) inline.push(schema.text(" "));
       }
     });
     const p = normalizeTextblock(
@@ -127,6 +133,12 @@ function normalizeTextblock(node: Node, parent: Node | null): Node {
         text = text.replace(/\n/g, " ");
       pieces.push({ node: schema.text(text || " ", child.marks), marks: child.marks });
       if (!text) pieces.pop();
+    } else if (inTable && child.type === schema.nodes.rawInline && child.attrs.source.startsWith("![[")) {
+      // An embed moved in from outside the table can still have an unescaped size separator.
+      const source = (child.attrs.source as string).replace(/(\\*)\|/g, (pipe) =>
+        pipe.length % 2 === 0 ? pipe : "\\" + pipe,
+      );
+      pieces.push({ node: child.type.create({ source }, null, child.marks), marks: child.marks });
     } else if (child.type === schema.nodes.hardBreak && inTable) {
       pieces.push({
         node: schema.nodes.rawInline.create({ source: "<br>" }, null, child.marks),
