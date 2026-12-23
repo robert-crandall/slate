@@ -356,7 +356,8 @@ final class VaultStore {
         let fm = FileManager.default
 
         var loaded: [NoteItem] = []
-        var images = VaultImageIndex()
+        let volume = try? rootURL.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+        var images = VaultImageIndex(caseSensitive: volume?.volumeSupportsCaseSensitiveNames != false)
         var selectedReadFailed = false
         var activeDirectories: [String] = []
         var archivedDirectories: [String] = []
@@ -366,6 +367,7 @@ final class VaultStore {
             includingPropertiesForKeys: [
                 .isRegularFileKey,
                 .contentModificationDateKey,
+                .attributeModificationDateKey,
                 .fileSizeKey,
                 .isDirectoryKey,
                 .isSymbolicLinkKey,
@@ -410,10 +412,13 @@ final class VaultStore {
 
                 let ext = fileURL.pathExtension.lowercased()
                 guard ext == "md" || VaultImageIndex.mimeTypes[ext] != nil else { continue }
-                guard let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey]),
+                guard let values = try? fileURL.resourceValues(forKeys: [
+                    .isRegularFileKey, .contentModificationDateKey, .attributeModificationDateKey, .fileSizeKey
+                ]),
                       values.isRegularFile == true else { continue }
                 if ext != "md" {
-                    images.add(rel, modified: values.contentModificationDate ?? .distantPast)
+                    // A replacement can preserve the original file's modification time.
+                    images.add(rel, modified: values.attributeModificationDate ?? values.contentModificationDate ?? .distantPast)
                     continue
                 }
 

@@ -6,17 +6,28 @@ struct VaultImageIndex: Equatable {
         "gif": "image/gif", "webp": "image/webp", "svg": "image/svg+xml"
     ]
 
+    private let caseSensitive: Bool
     private var paths: [String: [String: Date]] = [:]
 
+    init(caseSensitive: Bool = true) {
+        self.caseSensitive = caseSensitive
+    }
+
+    private func key(_ path: String) -> String {
+        caseSensitive ? path : path.lowercased()
+    }
+
     mutating func add(_ path: String, modified: Date) {
-        paths[(path as NSString).lastPathComponent, default: [:]][path] = modified
+        paths[key((path as NSString).lastPathComponent), default: [:]][path] = modified
     }
 
     func resolve(_ target: String, from note: String) -> String? {
         guard !target.hasPrefix("/"), !target.contains(":"), !target.contains("\\"),
-              let names = paths[(target as NSString).lastPathComponent] else { return nil }
-        if let local = Self.relativePath(target, from: note), names[local] != nil { return local }
-        if names[target] != nil { return target }
+              let names = paths[key((target as NSString).lastPathComponent)] else { return nil }
+        for base in [note, ""] {
+            guard let candidate = Self.relativePath(target, from: base) else { continue }
+            if let match = names.keys.first(where: { key($0) == key(candidate) }) { return match }
+        }
         guard !target.contains("/"), names.count == 1 else { return nil }
         return names.keys.first
     }

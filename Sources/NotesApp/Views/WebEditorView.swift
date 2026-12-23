@@ -80,7 +80,8 @@ final class VaultAssetSchemeHandler: NSObject, WKURLSchemeHandler {
     }
 
     private func read(_ path: String) throws -> Data {
-        let root = open(store.vaultURL.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        let vault = store.vaultURL.standardizedFileURL.resolvingSymlinksInPath()
+        let root = open(vault.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard root >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         defer { close(root) }
         // A folder or file can become a symlink after indexing. Check every component at open.
