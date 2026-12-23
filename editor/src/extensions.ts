@@ -1,4 +1,4 @@
-import { Extension, InputRule, Node, findParentNodeClosestToPos, mergeAttributes, type Attribute } from "@tiptap/core";
+import { Extension, InputRule, Node, findParentNodeClosestToPos, mergeAttributes, type Attribute, type Attributes } from "@tiptap/core";
 import { DOMSerializer, NodeRange } from "@tiptap/pm/model";
 import type { NodeViewConstructor } from "@tiptap/pm/view";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
@@ -14,6 +14,8 @@ import { MarkdownTable } from "./table-controls";
 import TaskList from "@tiptap/extension-task-list";
 import TaskItem from "@tiptap/extension-task-item";
 import { FindHighlightExtension } from "./find-bar";
+import { closeLanguagePicker, languageBlockAt, openLanguagePicker } from "./code-language";
+import { codeSyntaxPlugin, codeTag } from "./code-syntax";
 import { MarkdownPaste } from "./markdown-paste";
 import { preventWikiAutolink, wikiLinkInputRule } from "./wiki-link";
 import { wikiSyntax } from "../vendor/lydie-markdown/src/wiki";
@@ -213,7 +215,30 @@ const MathInlineNode = Node.create({
 
 // Allow links and inline source through conversions and joins until appendTransaction expands them.
 const literalBlockContent = "(text | wikiLink | rawInline | image)*";
-const EditorCodeBlock = CodeBlock.extend({ content: literalBlockContent });
+const EditorCodeBlock = CodeBlock.extend({
+  content: literalBlockContent,
+  addAttributes() {
+    const { language }: Attributes = this.parent!();
+    return {
+      language: {
+        ...language,
+        parseHTML(element: HTMLElement) {
+          const info = element.getAttribute("data-slate-code-info");
+          return info && !/[\r\n]/.test(info) ? info : language.parseHTML!(element);
+        },
+      },
+    };
+  },
+  renderHTML({ node, HTMLAttributes }) {
+    const info = node.attrs.language;
+    const tag = codeTag(info);
+    return [
+      "pre",
+      mergeAttributes(this.options.HTMLAttributes, HTMLAttributes, { "data-slate-code-info": info }),
+      ["code", { class: tag ? this.options.languageClassPrefix + tag : null }, 0],
+    ];
+  },
+});
 
 const MathBlockNode = Node.create({
   name: "mathBlock",
@@ -407,10 +432,35 @@ function createVaultImageExtension(callbacks: EditorCallbacks) {
 function createCodeBlockChromeExtension(callbacks: EditorCallbacks) {
   return Extension.create({
     name: "codeBlockChrome",
+    addKeyboardShortcuts() {
+      return {
+        "Mod-l": ({ editor }) => {
+          const { $from } = editor.state.selection;
+          if ($from.parent.type !== editor.schema.nodes.codeBlock) return false;
+          return openLanguagePicker(editor, $from.before());
+        },
+      };
+    },
     addProseMirrorPlugins() {
+      const editor = this.editor;
       return [
+        codeSyntaxPlugin(),
         new Plugin({
           key: new PluginKey("codeBlockChrome"),
+          view(view) {
+            let editable = view.editable;
+            return {
+              update(view, previous) {
+                if (previous.doc !== view.state.doc || !view.editable) closeLanguagePicker();
+                if (editable === view.editable) return;
+                editable = view.editable;
+                view.dom.querySelectorAll<HTMLButtonElement>(".code-block-lang").forEach(button => {
+                  button.disabled = !editable;
+                });
+              },
+              destroy: closeLanguagePicker,
+            };
+          },
           appendTransaction(_, previous, state) {
             if (previous.doc === state.doc) return null;
             const { doc, schema } = state;
@@ -451,7 +501,7 @@ function createCodeBlockChromeExtension(callbacks: EditorCallbacks) {
           },
           props: {
             nodeViews: {
-              codeBlock: (initialNode) => {
+              codeBlock: (initialNode, view, getPos) => {
                 let currentNode = initialNode;
                 const wrapper = document.createElement("div");
                 wrapper.className = "code-block-wrap";
@@ -459,10 +509,24 @@ function createCodeBlockChromeExtension(callbacks: EditorCallbacks) {
                 const header = document.createElement("div");
                 header.className = "code-block-header";
                 header.contentEditable = "false";
+                header.dataset.codeControls = "";
 
-                const langLabel = document.createElement("span");
+                const langLabel = document.createElement("button");
+                langLabel.type = "button";
                 langLabel.className = "code-block-lang";
-                langLabel.textContent = String(currentNode.attrs.language || "text");
+                langLabel.setAttribute("aria-haspopup", "dialog");
+                langLabel.setAttribute("aria-keyshortcuts", "Meta+L");
+                langLabel.disabled = !view.editable;
+                function updateLabel() {
+                  const tag = codeTag(currentNode.attrs.language) || "Plain text";
+                  langLabel.textContent = tag;
+                  langLabel.title = "Code language: " + tag + " (⌘L)";
+                }
+                updateLabel();
+                langLabel.onclick = () => {
+                  const pos = getPos();
+                  if (pos !== undefined) openLanguagePicker(editor, pos);
+                };
 
                 const copyBtn = document.createElement("button");
                 copyBtn.type = "button";
@@ -483,7 +547,9 @@ function createCodeBlockChromeExtension(callbacks: EditorCallbacks) {
                   }, 1400);
                 });
 
-                header.append(langLabel, copyBtn);
+                const pos = getPos();
+                if (pos !== undefined && languageBlockAt(view.state.doc, pos)) header.append(langLabel);
+                header.append(copyBtn);
 
                 const pre = document.createElement("pre");
                 pre.className = "code-block";
@@ -495,10 +561,13 @@ function createCodeBlockChromeExtension(callbacks: EditorCallbacks) {
                 return {
                   dom: wrapper,
                   contentDOM: code,
+                  stopEvent: event => event.target instanceof globalThis.Node && header.contains(event.target),
+                  ignoreMutation: mutation => header.contains(mutation.target),
                   update(updatedNode) {
                     if (updatedNode.type !== currentNode.type) return false;
+                    const changed = currentNode.attrs.language !== updatedNode.attrs.language;
                     currentNode = updatedNode;
-                    langLabel.textContent = String(updatedNode.attrs.language || "text");
+                    if (changed) updateLabel();
                     return true;
                   },
                   destroy() {

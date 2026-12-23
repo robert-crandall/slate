@@ -490,6 +490,80 @@ final class VaultStoreFileActionsTests: XCTestCase {
                                              "**literal**", "## **literal**", "  first|second  ", "  first", "https://example.org"])
     }
 
+    func testRichCodeBlockClipboardPreservesFenceInfo() async throws {
+        let block = "```  C&#35;\t title=\"A&amp;B\" \\*  \nconst n = 1;\n```\n\n"
+        let note = try writeNote("Draft.md", content: block + "After\n")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        let codeClass = try await web.callAsyncJavaScript("""
+            \(Self.pasteScript)
+            editor.dispatchEvent(new KeyboardEvent('keydown', {key: 'a', metaKey: true, bubbles: true, cancelable: true}));
+            const clipboardData = new DataTransfer();
+            editor.dispatchEvent(new ClipboardEvent('copy', {clipboardData, bubbles: true, cancelable: true}));
+            const html = clipboardData.getData('text/html');
+            await replace('p', clipboardData.getData('text/plain'), html);
+            const template = document.createElement('template');
+            template.innerHTML = html;
+            return template.content.querySelector('pre code').className;
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(codeClass as? String, "language-C#")
+        await flush(store.editorController)
+        XCTAssertEqual(try NoteFile.read(note), block + block + "After\n")
+    }
+
+    func testExternalCodeClassesAndMultilineClipboardInfo() async throws {
+        let note = try writeNote("Draft.md", content: "Replace\n")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        _ = try await web.callAsyncJavaScript("""
+            \(Self.pasteScript)
+            await replace('p', 'Start\\nx\\ny\\nEnd', '<p>Start</p>' +
+              '<pre><code class="highlight language-ruby">x</code></pre>' +
+              '<pre data-slate-code-info="js&#10;extra"><code class="language-go">y</code></pre><p>End</p>');
+            """, arguments: [:], in: nil, contentWorld: .page)
+        await flush(store.editorController)
+        XCTAssertEqual(try NoteFile.read(note), "Start\n\n```ruby\nx\n```\n\n```go\ny\n```\n\nEnd\n")
+    }
+
+    func testCodeLanguagePickerWaitsForIMEAndSkipsTableCells() async throws {
+        let source = "```  JS title=test\nx\n```\n\n| Key |\n| --- |\n| cell |\n"
+        let note = try writeNote("Draft.md", content: source)
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        let result = try await web.callAsyncJavaScript("""
+            \(Self.pasteScript)
+            editor.querySelector('.code-block-lang').click();
+            const dialog = document.querySelector('dialog[open]');
+            const input = dialog.querySelector('input');
+            input.value = 'py';
+            input.dispatchEvent(new Event('input'));
+            const ime = new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true});
+            Object.defineProperty(ime, 'keyCode', {value: 229});
+            input.dispatchEvent(ime);
+            const composing = dialog.open && !ime.defaultPrevented;
+            input.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true}));
+            return [composing, !dialog.open, editor.querySelector('.code-block-lang').textContent === 'python'];
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(result as? [Bool], [true, true, true])
+        await flush(store.editorController)
+        XCTAssertEqual(try NoteFile.read(note), source.replacingOccurrences(of: "JS", with: "python"))
+        let table = try await web.callAsyncJavaScript("""
+            \(Self.pasteScript)
+            await replace('td p', 'value');
+            notesBridge.runFormatCommand('codeBlock');
+            editor.dispatchEvent(new KeyboardEvent('keydown', {key: 'l', metaKey: true, bubbles: true, cancelable: true}));
+            return [!!editor.querySelector('td pre code'), !!editor.querySelector('td .code-block-lang'),
+                    !!document.querySelector('dialog[open]')];
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(table as? [Bool], [true, false, false])
+    }
+
     func testCopyingPartOfACellDoesNotIncludeOtherCells() async throws {
         try writeNote("Draft.md", content: "A|B\n---|---\nhello there|unselected\n")
         let store = makeStore()
