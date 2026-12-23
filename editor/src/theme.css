@@ -614,7 +614,7 @@ body:has(.find-bar:not([hidden]) #replace-row:not([hidden])) #app {
   padding-top: 110px;
 }
 
-body:has(.find-bar:not([hidden]) [role="status"]:not(:empty)) #app {
+body:has(.find-bar:not([hidden]) #replace-row + [role="status"]:not(:empty)) #app {
   padding-top: 138px;
 }
 

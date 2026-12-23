@@ -1,6 +1,7 @@
 import { Extension } from "@tiptap/core";
 import type { Editor } from "@tiptap/core";
 import { closeHistory } from "@tiptap/pm/history";
+import { Transform } from "@tiptap/pm/transform";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { Fragment, type Node as PMNode } from "@tiptap/pm/model";
@@ -78,15 +79,36 @@ function computeMatches(doc: PMNode, query: string, advanceFrom = 0): MatchRange
   return matches;
 }
 
-function preservesInlineContent(block: PMNode, replacement: string) {
+function preservesInlineContent(block: PMNode, previous: PMNode, replacement: string) {
   const normalized = normalizeForMarkdown(block);
   if (normalized.eq(block)) return true;
   // Deleting a word may expose an ordinary separator space at the end of a line.
   // Never discard whitespace from the replacement itself or a marked span.
-  if (replacement.trim() !== replacement) return false;
+  if (replacement.trim() !== replacement) {
+    const lost = (node: PMNode) => node.textContent.length - normalizeForMarkdown(node).textContent.length;
+    if (lost(block) > lost(previous)) return false;
+  }
   const protectedContent = (node: PMNode) =>
     Fragment.fromArray(node.children.filter(child => !child.isText || child.marks.length > 0));
   return protectedContent(normalized).eq(protectedContent(block));
+}
+
+function canSave(original: ParseResult, doc: PMNode) {
+  const result = save({ original, doc });
+  if (result.verified) return true;
+  // Markdown recognizes bare URLs on reload. Allow added link marks only,
+  // never changes to the text, existing links or any other formatting.
+  const expected = normalizeForMarkdown(importDoc(doc));
+  const parsed = normalizeForMarkdown(result.parse.doc);
+  const link = parsed.type.schema.marks.link;
+  const check = new Transform(parsed);
+  parsed.descendants((node, pos) => {
+    if (node.isText && link.isInSet(node.marks) && pos < expected.content.size &&
+        !link.isInSet(expected.nodeAt(pos)?.marks ?? [])) {
+      check.removeMark(pos, pos + node.nodeSize, link);
+    }
+  });
+  return check.doc.eq(expected);
 }
 
 export function replaceMatches(editor: Editor, replacement: string, all: boolean, original: ParseResult): number | null {
@@ -110,9 +132,9 @@ export function replaceMatches(editor: Editor, replacement: string, all: boolean
     // normalization can strip boundary spaces, marks or exposed hard breaks.
     for (const pos of changedBlocks) {
       const block = importDoc(tr.doc.nodeAt(tr.mapping.map(pos))!);
-      if (!preservesInlineContent(block, replacement)) return null;
+      if (!preservesInlineContent(block, importDoc(doc.nodeAt(pos)!), replacement)) return null;
     }
-    if (!save({ original, doc: tr.doc }).verified) return null;
+    if (!canSave(original, tr.doc)) return null;
     tr.setMeta(findPluginKey, { advanceFrom });
     editor.view.dispatch(closeHistory(tr).setMeta("preventAutolink", true));
     editor.view.dispatch(closeHistory(editor.state.tr));
@@ -153,7 +175,7 @@ export const FindHighlightExtension = Extension.create({
             const query = meta?.query ?? prev.query;
             const advanceFrom = meta?.advanceFrom;
             const matches = tr.docChanged || query !== prev.query || advanceFrom !== undefined
-              ? computeMatches(tr.doc, query, advanceFrom) : prev.matches;
+              ? computeMatches(tr.doc, query, tr.docChanged ? advanceFrom : 0) : prev.matches;
             const index = advanceFrom === undefined
               ? meta?.activeIndex ?? prev.activeIndex
               : matches.findIndex(match => match.from >= advanceFrom);

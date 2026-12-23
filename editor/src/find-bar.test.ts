@@ -81,6 +81,23 @@ test("Replace advances to the adjacent match even when the inserted suffix overl
   expect(saved()).toBe("X0[X0](Guide.md)\n");
 });
 
+test("a selection positions Find without changing which matches Replace All uses", () => {
+  const { editor, replace, saved } = fixture("0000");
+  editor.view.dispatch(editor.state.tr.setMeta(findPluginKey, { query: "00", advanceFrom: 2 }));
+  expect(replace("X", true)).toBe(2);
+  expect(saved()).toBe("XX");
+});
+
+test("bare URLs stay literal during replacement and do not block later edits", () => {
+  const { editor, find, replace } = fixture("site\n\nfox");
+  find("site");
+  expect(replace("https://example.com")).toBe(1);
+  expect(editor.state.doc.firstChild?.firstChild?.marks).toEqual([]);
+  find("fox");
+  expect(replace("hare")).toBe(1);
+  expect(editor.getText()).toBe("https://example.com\n\nhare");
+});
+
 test("replacing identical text advances without clearing redo", () => {
   const { editor, find, replace } = fixture("fox fox");
   editor.view.dispatch(editor.state.tr.insertText("!", 8));
