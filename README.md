@@ -80,6 +80,8 @@ Slate watches the vault for added, changed, and deleted Markdown files. It reloa
 
 If another app changes, deletes, or replaces a note with a symlink while you're editing, Slate leaves that change in place and saves your edits in a separate `(Slate conflict).md` note. It saves the copy beside the original so relative links still work, or at the vault root if the folder is missing, unwritable, or replaced by a file or symlink. The notice shows the copy's path relative to the vault. Keep editing that copy or compare it with the original.
 
+If another app changes the conflict copy too, Slate keeps both external versions. Pending edits from the same editor session go to the newest copy.
+
 If another write races the final file swap, Slate keeps the displaced file beside the original as `Slate recovery <id>.md`.
 
 If the volume doesn't support atomic file swaps, Slate leaves the original alone and saves your edits in a conflict copy. Further edits in that session update the same file, even if you rename it or move it within the vault. During that update, Slate temporarily moves the previous copy to a `Slate recovery <id>.bak` file. If the update fails, Slate restores the backup without overwriting another file or shows you where it kept the backup. If you switch vaults or quit, Slate shows any undismissed recovery locations first.

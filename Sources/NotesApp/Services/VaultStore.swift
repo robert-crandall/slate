@@ -839,13 +839,39 @@ final class VaultStore {
         if let lineCount { self.liveLineCount = lineCount }
     }
 
+    private enum RecoveryTarget {
+        case note(String), stale, ambiguous
+    }
+
+    private func recoveryTarget(for path: String, generation: Int) -> RecoveryTarget {
+        var id = path
+        var visited = Set<String>()
+        while visited.insert(id).inserted {
+            guard let session = sessions[id] else { return id == path ? .stale : .ambiguous }
+            guard session.generation == generation else { return .stale }
+            guard let next = session.recoveryID else { return .note(id) }
+            id = next
+        }
+        return .ambiguous
+    }
+
     func handleWebEditorContentChanged(
         path: String, markdown: String, headings: [NoteHeading], wordCount: Int?, lineCount: Int?,
         generation: Int? = nil
     ) {
-        guard let session = sessions[path], generation == nil || generation == session.generation else { return }
-        let id = session.recoveryID ?? path
-        guard let target = sessions[id], target.generation == session.generation else { return }
+        guard let generation = generation ?? sessions[path]?.generation else { return }
+        let id: String
+        switch recoveryTarget(for: path, generation: generation) {
+        case .stale:
+            return
+        case .ambiguous:
+            if generation == editorLoadGeneration {
+                persistText(markdown, forNoteID: path)
+            }
+            return
+        case .note(let target):
+            id = target
+        }
         if id == selectedNoteID {
             self.headings = headings
             if let wordCount { self.liveWordCount = wordCount }
@@ -1043,11 +1069,12 @@ final class VaultStore {
         let data = Data(text.utf8)
         do {
             guard let session = sessions[noteID] else { throw CocoaError(.fileReadUnknown) }
-            if data == session.baseline {
+            // A broken redirect can only preserve a live edit in a new copy, even on undo or retry.
+            if session.recoveryID == nil && data == session.baseline {
                 discardRevertedDraft(for: noteID)
                 return true
             }
-            let destination = try indexedNoteURL(fileURL)
+            let destination = session.recoveryID == nil ? try indexedNoteURL(fileURL) : nil
             let preWriteIdentity = destination.flatMap(FileIdentity.capture(at:))
             var recoveryIdentity = preWriteIdentity.flatMap { recoveryCopies.contains($0) ? $0 : nil }
             let result = try destination.map { url in
@@ -2357,8 +2384,9 @@ final class VaultStore {
                 return
             }
             if self.selectedNoteID != startSelectedID,
-               let startSelectedID, let recoveryID = self.sessions[startSelectedID]?.recoveryID,
-               self.selectedNoteID == recoveryID, self.editorLoadGeneration == startLoadGen {
+               self.editorLoadGeneration == startLoadGen, let startSelectedID,
+               case .note(let recoveryID) = self.recoveryTarget(for: startSelectedID, generation: startLoadGen),
+               self.selectedNoteID == recoveryID {
                 if purpose != .mutation { runGuarded() }
                 return
             }
