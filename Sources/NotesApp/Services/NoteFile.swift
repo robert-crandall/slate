@@ -11,8 +11,16 @@ enum NoteFile {
 
     typealias Exchange = (URL, URL, Data) throws -> SaveResult
 
+    // The leaf can become a symlink between checking its attributes and opening it.
+    static func readBytes(_ url: URL) throws -> Data {
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        return try file.readToEnd() ?? Data()
+    }
+
     static func read(_ url: URL) throws -> String {
-        let bytes = try Data(contentsOf: url)
+        let bytes = try readBytes(url)
         // String(data:encoding:) can consume a UTF-8 BOM, changing the baseline.
         let text = String(decoding: bytes, as: UTF8.self)
         guard text.utf8.elementsEqual(bytes) else {
@@ -43,7 +51,9 @@ enum NoteFile {
         do {
             attributes = try FileManager.default.attributesOfItem(atPath: url.path)
             guard attributes[.type] as? FileAttributeType == .typeRegular else { return .conflict }
-            current = try Data(contentsOf: url)
+            current = try readBytes(url)
+        } catch let error as POSIXError where error.code == .ENOENT || error.code == .ELOOP {
+            return .conflict
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
             return .conflict
         }
@@ -85,7 +95,7 @@ enum NoteFile {
             ])
         }
         guard FolderMover.isRegularFile(at: backup),
-              (try? Data(contentsOf: backup)) == expected,
+              (try? readBytes(backup)) == expected,
               unlink(backup.path) == 0 else { return .displaced(backup) }
         return .saved
     }
@@ -98,7 +108,7 @@ enum NoteFile {
         }
         // Never throw after a successful swap: the staged path now belongs to the other writer.
         guard FolderMover.isRegularFile(at: staged),
-              (try? Data(contentsOf: staged)) == expected,
+              (try? readBytes(staged)) == expected,
               unlink(staged.path) == 0 else {
             let recovery = url.deletingLastPathComponent()
                 .appendingPathComponent("Slate recovery \(UUID().uuidString).md")

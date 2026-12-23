@@ -56,7 +56,8 @@ final class VaultStore {
             saveTask?.cancel()
             sessions.removeAll()
             indexedWrites.removeAll()
-            selectionFlush = nil
+            navigationFlush = nil
+            allNotes.removeAll()
             failedSaveDrafts.removeAll()
             externalChangeNotice = nil
             clearSelectedNote()
@@ -320,7 +321,7 @@ final class VaultStore {
                 if let paths, paths.allSatisfy({ path in
                     guard let written = self.indexedWrites[path] else { return false }
                     let url = URL(fileURLWithPath: path)
-                    return FolderMover.isRegularFile(at: url) && (try? Data(contentsOf: url)) == written
+                    return FolderMover.isRegularFile(at: url) && (try? NoteFile.readBytes(url)) == written
                 }) { return }
                 self.refreshTask = Task { [weak self] in
                     try? await Task.sleep(for: .milliseconds(150))
@@ -334,9 +335,7 @@ final class VaultStore {
 
     func reloadSelectedNoteFromDisk(autoSelectFallback: Bool = true) {
         guard selectedNoteID != nil else { return }
-        withFlushedEdits(inVaultRoot: vaultURL, operationName: "reloading the note", retainDrafts: true) { [weak self] in
-            self?.reindexVault(autoSelectFallback: autoSelectFallback)
-        }
+        flushForNavigation(reloadWithFallback: autoSelectFallback)
     }
 
     // MARK: - Vault Loading & Indexing
@@ -586,7 +585,30 @@ final class VaultStore {
 
     // MARK: - Selection & Navigation
 
-    @ObservationIgnored private weak var selectionFlush: FlushGate?
+    @ObservationIgnored private weak var navigationFlush: FlushGate?
+
+    private func flushForNavigation(
+        reloadWithFallback: Bool? = nil, openSelection: (@MainActor () -> Void)? = nil
+    ) {
+        if let navigationFlush, !navigationFlush.completed {
+            if let reloadWithFallback { navigationFlush.reloadWithFallback = reloadWithFallback }
+            if let openSelection { navigationFlush.openSelection = openSelection }
+            return
+        }
+        let gate = FlushGate()
+        gate.reloadWithFallback = reloadWithFallback
+        gate.openSelection = openSelection
+        navigationFlush = gate
+        withFlushedEdits(
+            inVaultRoot: vaultURL, operationName: openSelection == nil ? "reloading the note" : "opening a note",
+            purpose: .navigation, gate: gate
+        ) { [weak self] in
+            gate.openSelection?()
+            if let fallback = gate.reloadWithFallback {
+                self?.reindexVault(autoSelectFallback: fallback)
+            }
+        }
+    }
 
     func selectNote(
         _ note: NoteItem,
@@ -598,15 +620,8 @@ final class VaultStore {
             guard let self, !reselect || self.selectedNoteID == note.id else { return }
             self.openNote(note, expandAncestors: shouldExpandAncestors, syncThreePaneFolder: syncThreePaneFolder)
         }
-        if let selectionFlush, !selectionFlush.completed {
-            selectionFlush.openSelection = open
-        } else if !reselect && editorController.canFlush {
-            let gate = FlushGate()
-            gate.openSelection = open
-            selectionFlush = gate
-            withFlushedEdits(inVaultRoot: vaultURL, operationName: "opening a note", retainDrafts: true, gate: gate) {
-                gate.openSelection?()
-            }
+        if navigationFlush?.completed == false || (!reselect && editorController.canFlush) {
+            flushForNavigation(openSelection: open)
         } else {
             flushPendingSave()
             open()
@@ -917,8 +932,8 @@ final class VaultStore {
                 failedSaveDrafts.removeValue(forKey: noteID)
                 return true
             }
-            let preWriteIdentity = FileIdentity.capture(at: fileURL)
-            let url = try FolderMover.validateExistingAncestors(of: fileURL, inside: vaultURL)
+            let url = try FolderMover.validateExistingAncestors(of: fileURL, inside: vaultURL, allowSymlinkLeaf: true)
+            let preWriteIdentity = FileIdentity.capture(at: url)
             let result = try NoteFile.save(
                 data, to: url, expected: session.baseline, isRecoveryCopy: session.isRecoveryCopy, exchange: exchangeNote
             )
@@ -928,11 +943,7 @@ final class VaultStore {
             case .displaced(let copy):
                 reportRecovery("While saving \(noteID), Slate kept the previous version beside it as \(copy.lastPathComponent).")
             case .conflict, .unsupportedSwap:
-                let stem = fileURL.deletingPathExtension().lastPathComponent
-                let name = (stem.utf8.count < 220 ? stem : "Note") + " (Slate conflict).md"
-                let reserved = Set(failedSaveDrafts.keys.map { $0.lowercased() })
-                let copy = try NoteFile.create(data, at: vaultURL.appendingPathComponent(name), reservedNames: reserved)
-                let copyID = copy.lastPathComponent
+                let copyID = try createConflictCopy(data, for: noteID, at: url)
                 sessions[noteID]?.recoveryID = copyID
                 sessions[copyID] = EditingSession(baseline: data, generation: session.generation, isRecoveryCopy: true)
                 failedSaveDrafts.removeValue(forKey: noteID)
@@ -998,6 +1009,37 @@ final class VaultStore {
         }
     }
 
+    private func createConflictCopy(_ data: Data, for noteID: String, at url: URL) throws -> String {
+        let stem = url.deletingPathExtension().lastPathComponent
+        let name = (stem.utf8.count < 220 ? stem : "Note") + " (Slate conflict).md"
+        var reserved = Set(failedSaveDrafts.keys)
+        if let selectedNoteID { reserved.insert(selectedNoteID) }
+
+        func create(in directory: URL, folder: String) throws -> String {
+            let names = reserved.compactMap { id -> String? in
+                let path = id as NSString
+                guard path.deletingLastPathComponent.caseInsensitiveCompare(folder) == .orderedSame else { return nil }
+                return path.lastPathComponent.lowercased()
+            }
+            let copy = try NoteFile.create(data, at: directory.appendingPathComponent(name), reservedNames: Set(names))
+            return folder.isEmpty ? copy.lastPathComponent : "\(folder)/\(copy.lastPathComponent)"
+        }
+
+        let folder = (noteID as NSString).deletingLastPathComponent
+        if !folder.isEmpty {
+            let parent = try FolderMover.validateNoteDestinationFolder(folder, in: vaultURL)
+            if FolderMover.isRealDirectory(at: parent) {
+                do {
+                    return try create(in: parent, folder: folder)
+                } catch let error as CocoaError where error.code == .fileWriteNoPermission ||
+                    error.code == .fileWriteVolumeReadOnly || error.code == .fileNoSuchFile {
+                    // The folder is no longer writable. Try the vault root without recreating it.
+                }
+            }
+        }
+        return try create(in: vaultURL, folder: "")
+    }
+
     func toggleCheckbox(atLineIndex lineIndex: Int) {
         guard let note = selectedNote else { return }
         var lines = editorText.components(separatedBy: "\n")
@@ -1027,7 +1069,9 @@ final class VaultStore {
         let relPath = folder.isEmpty ? "\(finalTitle).md" : "\(folder)/\(finalTitle).md"
         let desired = vaultURL.appendingPathComponent(relPath)
 
-        withFlushedEdits(inVaultRoot: vaultURL, operationName: "creating note \"\(finalTitle)\"") { [weak self] in
+        withFlushedEdits(
+            inVaultRoot: vaultURL, operationName: "creating note \"\(finalTitle)\"", purpose: .creation
+        ) { [weak self] in
             guard let self else { return }
             do {
                 try FileManager.default.createDirectory(
@@ -1094,7 +1138,8 @@ final class VaultStore {
 
         withFlushedEdits(
             inVaultRoot: vaultRoot,
-            operationName: "creating note \"\(finalTitle)\""
+            operationName: "creating note \"\(finalTitle)\"",
+            purpose: .creation
         ) { [weak self] in
             guard let self else { return }
             let folderURL: URL
@@ -1926,16 +1971,21 @@ final class VaultStore {
 
     // MARK: - Unified Flush Boundary
 
+    private enum FlushPurpose {
+        case mutation, creation, navigation
+    }
+
     @MainActor
     private final class FlushGate {
         var completed = false
+        var reloadWithFallback: Bool?
         var openSelection: (@MainActor () -> Void)?
     }
 
     private func withFlushedEdits(
         inVaultRoot vaultRoot: URL,
         operationName: String,
-        retainDrafts: Bool = false,
+        purpose: FlushPurpose = .mutation,
         gate: FlushGate = FlushGate(),
         blockingFailedDraftsMatching matchesDraft: @escaping @MainActor (String) -> Bool = { _ in false },
         recoverFailedDrafts: Bool = false,
@@ -1947,10 +1997,14 @@ final class VaultStore {
         let retryWholeOperation: @MainActor (Bool) -> Void = { [weak self] recover in
             guard let self,
                   self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
+            if purpose == .navigation {
+                self.flushForNavigation(reloadWithFallback: gate.reloadWithFallback, openSelection: gate.openSelection)
+                return
+            }
             self.withFlushedEdits(
                 inVaultRoot: vaultRoot,
                 operationName: operationName,
-                retainDrafts: retainDrafts,
+                purpose: purpose,
                 blockingFailedDraftsMatching: matchesDraft,
                 recoverFailedDrafts: recover,
                 beforeFlush: beforeFlush,
@@ -1965,7 +2019,7 @@ final class VaultStore {
                 return
             }
             let editing = self.selectedNoteID
-            if !self.flushPendingSave() && !retainDrafts {
+            if !self.flushPendingSave() && purpose != .navigation {
                 if let existing = self.errorBanner {
                     self.errorBanner = ErrorBanner(
                         summary: existing.summary,
@@ -1975,7 +2029,7 @@ final class VaultStore {
                 }
                 return
             }
-            if !retainDrafts && self.selectedNoteID != editing { return }
+            if purpose == .mutation && self.selectedNoteID != editing { return }
             if recoverFailedDrafts {
                 var allSaved = true
                 for (id, draft) in self.failedSaveDrafts where matchesDraft(id) {
@@ -2078,7 +2132,7 @@ final class VaultStore {
             if self.selectedNoteID != startSelectedID,
                let startSelectedID, let recoveryID = self.sessions[startSelectedID]?.recoveryID,
                self.selectedNoteID == recoveryID, self.editorLoadGeneration == startLoadGen {
-                if retainDrafts { runGuarded() }
+                if purpose != .mutation { runGuarded() }
                 return
             }
             if self.selectedNoteID != startSelectedID || self.editorLoadGeneration != startLoadGen {

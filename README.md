@@ -12,7 +12,9 @@ A fast, native macOS SwiftUI + AppKit Markdown notes app for a Git-backed plain-
 
 Slate watches the vault for added, changed, and deleted Markdown files. It reloads clean notes automatically and reads each note from disk when you open it. Selecting the active note again keeps its undo history.
 
-If another app changed or deleted a note you're editing, Slate leaves that change in place and saves your edits in a separate `(Slate conflict).md` note at the vault root. Keep editing that copy or compare it with the original. If another write races the final file swap, Slate keeps the displaced file beside the original as `Slate recovery <id>.md`. The notice identifies the saved copy.
+If another app changes, deletes, or replaces a note with a symlink while you're editing, Slate leaves that change in place and saves your edits in a separate `(Slate conflict).md` note. It saves the copy beside the original so relative links still work, or at the vault root if the folder is missing or unwritable. The notice shows the copy's path relative to the vault. Keep editing that copy or compare it with the original.
+
+If another write races the final file swap, Slate keeps the displaced file beside the original as `Slate recovery <id>.md`.
 
 If the volume doesn't support atomic file swaps, Slate leaves the original alone and saves your edits in a conflict copy. Further edits in that session update the copy. During that update, Slate temporarily moves the previous copy to a `Slate recovery <id>.bak` file before creating the new version. If you switch vaults or quit, Slate shows any undismissed recovery locations first.
 
