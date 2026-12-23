@@ -124,6 +124,7 @@ struct NotesAppMain: App {
 
     @NSApplicationDelegateAdaptor(NotesAppDelegate.self) private var appDelegate
     @State private var store: VaultStore
+    @State private var noteWindowOpen = false
 
     init() {
         let initialVaultURL = Self.parseCommandLineArgs()
@@ -136,11 +137,13 @@ struct NotesAppMain: App {
     var body: some Scene {
         Window("Slate", id: Self.mainWindowID) {
             MainWindowRootView(store: store, appDelegate: appDelegate)
+                .onAppear { noteWindowOpen = true }
+                .onDisappear { noteWindowOpen = false }
         }
         .windowStyle(.titleBar)
         .defaultSize(width: 1280, height: 840)
         .commands {
-            SlateFileCommands(store: store, appDelegate: appDelegate)
+            SlateFileCommands(store: store, appDelegate: appDelegate, noteWindowOpen: noteWindowOpen)
 
             CommandMenu("Note") {
                 Button("Find in Note…") {
@@ -345,7 +348,6 @@ private struct MainWindowRootView: View {
 
     var body: some View {
         ContentView(store: store)
-            .focusedSceneValue(store)
             .frame(minWidth: store.isThreePaneVisible ? 1108 : 960, minHeight: 640)
             .background(
                 MainWindowAccessor { window in
@@ -388,7 +390,7 @@ private struct MainWindowAccessor: NSViewRepresentable {
 private struct SlateFileCommands: Commands {
     let store: VaultStore
     let appDelegate: NotesAppDelegate
-    @FocusedValue(VaultStore.self) private var focusedStore
+    let noteWindowOpen: Bool
     @Environment(\.openWindow) private var openWindow
 
     private var openMain: () -> Void {
@@ -448,7 +450,7 @@ private struct SlateFileCommands: Commands {
                 store.printNote(in: window)
             }
             .keyboardShortcut("p", modifiers: .command)
-            .disabled(focusedStore !== store || !store.canPrintNote)
+            .disabled(!noteWindowOpen || !store.canPrintNote)
         }
     }
 }
