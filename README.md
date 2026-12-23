@@ -24,6 +24,12 @@ Slate highlights code locally in the rich editor. Tags are case-insensitive, inc
 
 Supported languages: Bash/Shell, C, C++, C#, CSS, Diff, Dockerfile, Go, HTML, Java, JavaScript, JSON, JSX, Kotlin, Markdown, PHP, Python, Ruby, Rust, SQL, Swift, Terraform/HCL, TOML, TypeScript, TSX, and YAML.
 
+## Note properties
+
+Open **Properties** above the rich editor to see a note's YAML frontmatter. The count includes each top-level entry. Slate separates simple list items with commas, keeps the layout of nested YAML, and shows invalid YAML as plain text. Properties starts collapsed and remembers your choice across notes and editor modes until you quit.
+
+Choose **Edit in Markdown** to change the YAML. Find and Replace in the rich editor only affects the body. Slate preserves the original frontmatter when you edit the body and never adds it to a note without it.
+
 ## Pasting Markdown
 
 Paste Markdown into the rich editor to insert headings, lists, tasks, tables, `[[wikilinks]]`, and `![[image.png|300]]` previews. Slate prefers formatted HTML with headings, lists, tables, or links, but reads Markdown from syntax-colored text. Pasted frontmatter stays in the note body.

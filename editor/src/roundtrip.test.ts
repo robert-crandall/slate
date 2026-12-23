@@ -73,6 +73,18 @@ describe("vendored @lydie/markdown round-trip guarantees", () => {
     expect(result.parse.properties).toEqual({ title: "original" });
   });
 
+  test.each(["\n", "\r\n", "\r"])("separates the first paragraph from a final YAML fence (%j)", eol => {
+    for (const fence of ["---", "...  "]) {
+      const head = ["\uFEFF---", "id: 001 # keep", fence].join(eol);
+      const original = parse(head);
+      expect(save({ original, doc: original.doc }).source).toBe(head);
+      const result = save({ original, doc: parse("Hello").doc });
+      expect(result.source).toBe(head + eol + "Hello" + eol);
+      expect(result.verified).toBe(true);
+      expect(result.parse.doc.textContent).toBe("Hello");
+    }
+  });
+
   test("editing a list item that starts with an embed keeps the list intact", () => {
     const source = "1. ![[step1.png|300]]\n\n   Click Save\n";
     const original = parse(source);

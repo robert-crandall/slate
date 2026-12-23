@@ -108,6 +108,7 @@ function saveWith(input: SaveInput, regions: boolean): SaveResult {
   const origDoc = previous?.doc ?? normalized(original.doc);
   const deleted = new Map(previous?.deleted);
   const head = frontmatterText(original, input.properties);
+  const hasFrontmatter = head !== "" && head !== "\uFEFF";
   const expectedProps = input.properties === undefined ? original.properties : input.properties;
 
   function verified(result: ParseResult): SaveResult {
@@ -127,10 +128,13 @@ function saveWith(input: SaveInput, regions: boolean): SaveResult {
   let first: ParseResult | null = null;
   for (const options of attempts) {
     const layout: Layout = { pieces: [], seams: [] };
-    const source = head + body(original, origDoc, edited, { ...options, deleted }, layout);
+    const text = body(original, origDoc, edited, { ...options, deleted }, layout);
+    // A frontmatter-only file can end immediately after its closing fence.
+    const separator = text && hasFrontmatter && !/[\r\n]$/.test(head) ? original.eol : "";
+    const source = head + separator + text;
     if (source === original.source) return { source, verified: true, parse: original };
     const quick = regions
-      ? verifyRegions(original, source, head.length, layout, edited, expectedProps)
+      ? verifyRegions(original, source, head.length + separator.length, layout, edited, expectedProps)
       : null;
     if (quick) {
       rememberParse(quick);
@@ -138,7 +142,7 @@ function saveWith(input: SaveInput, regions: boolean): SaveResult {
     }
     let reparsed = parse(source);
     // A reused opening rule can become a YAML fence when an edit adds a closing fence.
-    if (reparsed.frontmatter && (head === "" || head === "\uFEFF")) {
+    if (reparsed.frontmatter && !hasFrontmatter) {
       reparsed = parse(source.replace("---", "***"));
     }
     first ??= reparsed;

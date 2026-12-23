@@ -144,6 +144,7 @@ extension VaultStore {
 final class EditorBridgeController {
     weak var sourceView: NSTextView?
     fileprivate(set) var tableSelection: TableSelection?
+    fileprivate var propertiesExpanded = false
     weak var webView: WKWebView?
     var isReady = false
     private(set) var isReadOnly = true
@@ -192,7 +193,8 @@ final class EditorBridgeController {
             "markdown": markdown,
             "path": path,
             "generation": generation,
-            "readOnly": readOnly
+            "readOnly": readOnly,
+            "propertiesExpanded": propertiesExpanded
         ]
         callJS("window.notesBridge?.loadDocument", jsonObject: payload, in: webView)
     }
@@ -539,6 +541,14 @@ struct WebEditorView: NSViewRepresentable {
 
             case "imageError":
                 if canInsert(message, body), let details = body["details"] as? String { imageError(details) }
+
+            case "propertiesExpanded":
+                guard canInsert(message, body), let expanded = body["expanded"] as? Bool else { return }
+                controller.propertiesExpanded = expanded
+
+            case "editProperties":
+                guard canInsert(message, body), !controller.isReadOnly, store.selectedNoteID != nil else { return }
+                store.toggleEditorSurfaceMode()
 
             case "tableSelection":
                 guard canInsert(message, body), !controller.isReadOnly, let path = store.selectedNoteID,
