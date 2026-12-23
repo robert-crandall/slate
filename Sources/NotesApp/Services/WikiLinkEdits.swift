@@ -38,9 +38,13 @@ struct WikiLinkEdits {
         guard source.contains("](") || source.contains("]:") else { return false }
         // From outside a moved subtree its old root must occur in the path,
         // unless Markdown or URL escapes hide it from a literal search.
-        if moved || source.contains("%") || source.contains("&") || source.contains("\\") { return true }
+        // For large merges, parse once rather than searching once per moved child.
+        if moved || roots.count > 32 { return true }
         let folded = source.lowercased()
-        return roots.contains { folded.contains($0) }
+        if roots.contains(where: { folded.contains($0) }) { return true }
+        guard source.contains("%") || source.contains("&") || source.contains("\\") else { return false }
+        // Prose percentages and web query strings aren't escaped local destinations.
+        return folded.contains(#/\][(:]\h*+(?:\R|<?+(?![a-z][a-z0-9+.\-]*:|//)[^\r\n]*?(?:%[0-9a-f]{2}|&[#a-z]|\\))/#)
     }
 
     fileprivate struct Link: Decodable {
@@ -87,6 +91,8 @@ struct WikiLinkEdits {
         }
 
         private func encoded(_ components: [String], prefix: String) -> String? {
+            // An open parenthesis balanced by the untouched suffix would detach a title.
+            guard angle == true || Self.balanced(raw[...]) else { return nil }
             // Keep original escapes in unchanged path components, including
             // backslash-escaped parentheses and the author's percent escapes.
             let original = path.split(separator: "/")
@@ -97,6 +103,7 @@ struct WikiLinkEdits {
             var allowed = CharacterSet.urlPathAllowed
             allowed.remove(charactersIn: "%&:()")
             if literal { allowed.insert(charactersIn: " ()") }
+            let escapeUnicode = raw.contains(#/%[CcDdEeFf][0-9a-fA-F]/#)
             var result = [String]()
             for (i, part) in components.enumerated() {
                 let suffix = original.count - (components.count - i)
@@ -104,10 +111,17 @@ struct WikiLinkEdits {
                    let match = [suffix, i].first(where: { original.indices.contains($0) && original[$0] == part }),
                    angle == true || Self.balanced(spelling[match]) {
                     result.append(String(spelling[match]))
-                } else if let encoded = part.addingPercentEncoding(withAllowedCharacters: allowed) {
-                    result.append(encoded)
                 } else {
-                    return nil
+                    var encoded = ""
+                    for scalar in part.unicodeScalars {
+                        if !scalar.isASCII && !escapeUnicode && !CharacterSet.whitespacesAndNewlines.contains(scalar) {
+                            encoded.unicodeScalars.append(scalar)
+                        } else {
+                            guard let escaped = String(scalar).addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
+                            encoded += escaped
+                        }
+                    }
+                    result.append(encoded)
                 }
             }
             return prefix + result.joined(separator: "/")

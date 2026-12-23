@@ -4,6 +4,7 @@ import { decodeString } from "micromark-util-decode-string";
 import { splitFrontmatter } from "../vendor/lydie-markdown/src/frontmatter";
 import { parseWikiTarget } from "../vendor/lydie-markdown/src/parse";
 import { parseMdast } from "../vendor/lydie-markdown/src/syntax";
+import { escapeImagePercents } from "./image-insertion";
 
 type Link = {
   start: number;
@@ -34,7 +35,8 @@ Object.assign(globalThis, {
       this.buffer(); // Keep mdast's default exit handler, which resumes this buffer.
       const start = offset + token.start.offset;
       const raw = pathOnly(source.slice(start, offset + token.end.offset));
-      const target = decodeString(raw);
+      const decoded = decodeString(raw);
+      const target = owner.type === "image" ? escapeImagePercents(decoded) : decoded;
       if (!target || target.startsWith("//") || /^[a-z][a-z\d+.-]*:/i.test(target)) return;
       destinations.set(owner, { start, raw, target, kind: "markdown", angle: source[start - 1] === "<" });
     };
@@ -54,11 +56,13 @@ Object.assign(globalThis, {
         if (!source.startsWith(raw, start)) throw new Error("Unexpected wiki target range");
         links.push({ start, raw, target: raw, kind: node.embed ? "embed" : "wiki" });
       } else if ("children" in node) {
-        let inCode = false;
+        let codeDepth = 0;
         for (const child of node.children) {
-          if (child.type === "html" && /^<\/?code\b/i.test(child.value)) {
-            inCode = !child.value.startsWith("</");
-          } else if (!inCode) {
+          if (child.type === "html" && (node.type === "paragraph" || node.type === "heading" || node.type === "tableCell")) {
+            // Block HTML is already opaque. Inline tags are separate siblings.
+            if (/^<code(?:\s|>)/i.test(child.value)) codeDepth++;
+            if (/^<\/code\s*>/i.test(child.value)) codeDepth = Math.max(0, codeDepth - 1);
+          } else if (!codeDepth) {
             visit(child);
           }
         }

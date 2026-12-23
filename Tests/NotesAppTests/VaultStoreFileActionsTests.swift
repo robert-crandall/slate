@@ -2606,6 +2606,17 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(try NoteFile.read(ref), original)
     }
 
+    func testMovedLinksKeepLiteralUnicodeAndSkipUnsafeFragmentSplices() throws {
+        try writeNote("日本/B.md")
+        try writeNote("old(/a.md")
+        let ref = try writeNote("Ref.md", content: #"[one](日本/B.md) [two](old(/a.md#s) "Title")"#)
+        let store = makeStore()
+        store.renameFolder("日本", to: "資料")
+        store.renameFolder("old(", to: "new")
+        XCTAssertEqual(try NoteFile.read(ref), #"[one](資料/B.md) [two](old(/a.md#s) "Title")"#)
+        XCTAssertTrue(store.toast?.text.contains("1 link skipped") == true)
+    }
+
     func testMovedLinksEscapeLiteralPercentAlongsideNewEscapes() throws {
         let original = "[percent](100%.md)"
         let source = try writeNote("My Folder/A.md", content: original)
