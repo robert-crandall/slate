@@ -3,8 +3,8 @@ import type { Editor } from "@tiptap/core";
 import { closeHistory } from "@tiptap/pm/history";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
-import type { Node as PMNode } from "@tiptap/pm/model";
-import { save, type ParseResult } from "../vendor/lydie-markdown/src/index";
+import { Fragment, type Node as PMNode } from "@tiptap/pm/model";
+import { importDoc, normalizeForMarkdown, save, type ParseResult } from "../vendor/lydie-markdown/src/index";
 
 interface MatchRange {
   from: number;
@@ -34,19 +34,14 @@ function originalOffsets(text: string) {
   return offsets;
 }
 
-function lower(text: string) {
-  // Final sigma depends on neighboring letters, which may have different marks.
-  return text.toLowerCase().replaceAll("ς", "σ");
-}
-
 function computeMatches(doc: PMNode, query: string, advanceFrom = 0): MatchRange[] {
-  const needle = lower(query.trim());
+  const needle = query.trim().toLowerCase();
   if (!needle || /^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/.test(needle)) return [];
   const matches: MatchRange[] = [];
   let text = "";
   let start = 0;
   function flush() {
-    const haystack = lower(text);
+    const haystack = text.toLowerCase();
     const offsets = haystack.length === text.length ? null : originalOffsets(text);
     let i = haystack.indexOf(needle);
     while (i !== -1) {
@@ -83,12 +78,15 @@ function computeMatches(doc: PMNode, query: string, advanceFrom = 0): MatchRange
   return matches;
 }
 
-function hardBreaks(doc: PMNode) {
-  let count = 0;
-  doc.descendants(node => {
-    if (node.type.name === "hardBreak") count++;
-  });
-  return count;
+function preservesInlineContent(block: PMNode, replacement: string) {
+  const normalized = normalizeForMarkdown(block);
+  if (normalized.eq(block)) return true;
+  // Deleting a word may expose an ordinary separator space at the end of a line.
+  // Never discard whitespace from the replacement itself or a marked span.
+  if (replacement.trim() !== replacement) return false;
+  const protectedContent = (node: PMNode) =>
+    Fragment.fromArray(node.children.filter(child => !child.isText || child.marks.length > 0));
+  return protectedContent(normalized).eq(protectedContent(block));
 }
 
 export function replaceMatches(editor: Editor, replacement: string, all: boolean, original: ParseResult): number | null {
@@ -96,8 +94,11 @@ export function replaceMatches(editor: Editor, replacement: string, all: boolean
   if (!editor.isEditable || !state?.matches.length) return 0;
   const matches = all ? state.matches : [state.matches[state.activeIndex]];
   const { tr, doc, schema } = editor.state;
+  const changedBlocks = new Set<number>();
   for (let i = matches.length - 1; i >= 0; i--) {
     const { from, to } = matches[i];
+    const $from = doc.resolve(from);
+    changedBlocks.add($from.before($from.parent.isTextblock ? $from.depth : $from.depth - 1));
     if (replacement) tr.replaceWith(from, to, schema.text(replacement, doc.nodeAt(from)!.marks));
     else tr.delete(from, to);
   }
@@ -105,9 +106,13 @@ export function replaceMatches(editor: Editor, replacement: string, all: boolean
   if (tr.doc.eq(doc)) {
     editor.view.dispatch(editor.state.tr.setMeta(findPluginKey, { advanceFrom }));
   } else {
-    // Markdown normalization drops exposed hard breaks even on a verified save.
-    const result = save({ original, doc: tr.doc });
-    if (!result.verified || hardBreaks(result.parse.doc) !== hardBreaks(doc)) return null;
+    // Save verifies normalized content. Check the edited blocks first, before
+    // normalization can strip boundary spaces, marks or exposed hard breaks.
+    for (const pos of changedBlocks) {
+      const block = importDoc(tr.doc.nodeAt(tr.mapping.map(pos))!);
+      if (!preservesInlineContent(block, replacement)) return null;
+    }
+    if (!save({ original, doc: tr.doc }).verified) return null;
     tr.setMeta(findPluginKey, { advanceFrom });
     editor.view.dispatch(closeHistory(tr).setMeta("preventAutolink", true));
     editor.view.dispatch(closeHistory(editor.state.tr));

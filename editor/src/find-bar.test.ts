@@ -111,10 +111,28 @@ test("Replace All leaves all matches intact if Markdown would change the result"
   expect(editor.can().undo()).toBe(false);
 });
 
-test("case-insensitive matching handles final sigma on either side of a mark", () => {
-  const { find } = fixture("Ο**Σ**");
+test("lowercasing a phrase ignores marks but retains the existing case distinction", () => {
+  const { find } = fixture("Ο**Σ** σ ς");
   expect(find("ΟΣ")).toEqual(["ΟΣ"]);
-  expect(find("Σ")).toEqual(["Σ"]);
+  expect(find("σ")).toEqual(["σ"]);
+});
+
+test("a replacement cannot strip the rest of a link or literal edge spaces", () => {
+  const { find, replace, saved } = fixture("[red fox](Guide.md)\n");
+  find("fox");
+  expect(replace("")).toBeNull();
+  find("red fox");
+  expect(replace(" ")).toBeNull();
+  expect(saved()).toBe("[red fox](Guide.md)\n");
+});
+
+test("an unrelated unsaved trailing break does not block replacement", () => {
+  const { editor, find, replace } = fixture("x\n\nfox");
+  editor.view.dispatch(editor.state.tr.insert(2, editor.schema.nodes.hardBreak.create()));
+  find("fox");
+  expect(replace("hare")).toBe(1);
+  expect(editor.state.doc.firstChild?.lastChild?.type.name).toBe("hardBreak");
+  expect(editor.state.doc.lastChild?.textContent).toBe("hare");
 });
 
 test("Replace All takes one snapshot and undoes separately from adjacent typing on both sides", () => {
