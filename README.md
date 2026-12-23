@@ -12,7 +12,7 @@ A fast, native macOS SwiftUI + AppKit Markdown notes app for a Git-backed plain-
 
 Paste Markdown into the rich editor to insert headings, lists, tasks, tables, `[[wikilinks]]`, and `![[image.png|300]]` previews. Slate prefers formatted HTML with headings, lists, tables, or links, but reads Markdown from syntax-colored text. Pasted frontmatter stays in the note body.
 
-Inline code and code blocks keep pasted text literal. When VS Code includes language metadata, Slate pastes source as a code block except in Markdown and plain text modes. Plain prose keeps normal paste behavior. Table cells accept inline Markdown such as `[[wikilinks]]`, not nested lists. A normal URL paste over selected text links that text. Undo removes a Markdown paste in one step.
+Inline code and code blocks keep pasted text literal. If VS Code identifies a source language like Python, Slate keeps the code block. In Markdown and plain text modes, Slate formats recognized Markdown. Plain prose keeps normal paste behavior. Table cells accept inline Markdown such as `[[wikilinks]]`, not nested lists. A normal URL paste over selected text links that text. Undo removes a Markdown paste in one step.
 
 ## Linking notes
 

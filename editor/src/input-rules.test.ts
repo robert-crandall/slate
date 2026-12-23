@@ -66,19 +66,33 @@ test("typing after pasting a standalone embed keeps the image", () => {
   expect(result.source.trimEnd()).toBe("![[image.png|300]]\n\ncaption");
 });
 
-test.each(["![[old.png]]", "next"])("typing after a replacement heading continues the heading, not %s", next => {
+test.each([
+  ["## Heading", "![[old.png]]"], ["## Heading", "next"], ["- one\n- two", "next"],
+])("typing after replacing text with %s leaves %s alone", (source, next) => {
   const { editor, original } = createEditor("replace\n\n" + next);
   editor.commands.setTextSelection({ from: 1, to: 8 });
-  expect(paste(editor, "## Heading")).toBe(true);
+  expect(paste(editor, source)).toBe(true);
   type(editor, "!");
   const result = save({ original, doc: editor.getJSON() });
   expect(result.verified).toBe(true);
-  expect(result.source.trimEnd()).toBe("## Heading!\n\n" + next);
+  expect(result.source.trimEnd()).toBe(source + "!\n\n" + next);
+});
+
+test.each(["- [x] one", "- [x] one\n- [x] two"])("replacing a parent task preserves %s and leaves its child alone", source => {
+  const tail = "\n  - [ ] child\n- [ ] after";
+  const { editor, original } = createEditor("- [ ] parent" + tail);
+  editor.commands.setTextSelection({ from: 3, to: 9 });
+  expect(paste(editor, source)).toBe(true);
+  type(editor, "!");
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.verified).toBe(true);
+  expect(result.source.trimEnd()).toBe(source + "!" + tail);
 });
 
 test.each([
   ["- before", "- one\n- two", "- before\n- one\n- two"],
   ["1. before", "1. one\n2. two", "1. before\n2. one\n3. two"],
+  ["1. before", "![[pic.png|300]]", "1. before\n2. ![[pic.png|300]]"],
   ["- [ ] before", "- [x] one\n- [ ] two", "- [ ] before\n- [x] one\n- [ ] two"],
   ["- before", "## Heading", "- before\n\n## Heading"],
 ])("pasting into an empty item after %s inserts %s without a blank bullet", (note, source, expected) => {
@@ -124,12 +138,13 @@ test.each([
 
 test.each([
   " **bold** ", " **first**\n\n## Middle\n\n**last**  ",
-  "\n\n**bold**", "**bold**\n\n", "\n\n**bold**\n\n",
+  "\n**bold**", "**bold**\n", "\n\n**bold**", "**bold**\n\n", "\n\n**bold**\n\n",
 ])("paste keeps spacing where %s joins text", source => {
   const { editor, original } = createEditor("leftright");
   editor.commands.setTextSelection(5);
   expect(paste(editor, source)).toBe(true);
-  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe("left" + source + "right");
+  const expected = source.replace(/^\n+|\n+$/g, "\n\n");
+  expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe("left" + expected + "right");
 });
 
 test("a pasted heading does not swallow a link with an empty label", () => {
@@ -453,8 +468,7 @@ test.each(["Before ![[photo.png|300]] after", 'Before ![alt](photo.png "Title") 
   expect(parse(result.source).doc.firstChild?.textContent).toBe(source);
 });
 
-test("inline code shows and saves an image embed as literal text", () => {
-  const source = "Before ![[a.png|300]] after";
+test.each(["Before ![[a.png|300]] after", 'Before ![alt](photo.png "Title") after'])("inline code keeps %s literal", source => {
   const { editor, original } = createEditor(source);
   editor.commands.selectAll();
   editor.commands.toggleCode();

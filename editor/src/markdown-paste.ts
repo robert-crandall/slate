@@ -6,15 +6,18 @@ import { isInTable } from "@tiptap/pm/tables";
 import { importDoc, normalizeForMarkdown } from "../vendor/lydie-markdown/src/normalize";
 import { parseFragment, type ParseResult } from "../vendor/lydie-markdown/src/parse";
 import { serializeInline } from "../vendor/lydie-markdown/src/serialize";
+import { wikiSyntax } from "../vendor/lydie-markdown/src/wiki";
 
 function htmlKind(html: string) {
   if (!html) return null;
   const template = document.createElement("template");
   template.innerHTML = html;
-  // Colorized source often comes wrapped in pre, code, div and span.
-  if (template.content.querySelector("p code")) return "inlineCode";
+  // Internal slices and copied cells need ProseMirror's own paste handlers.
+  if (template.content.querySelector("[data-pm-slice], table")) return "rich";
+  // A pre/code wrapper often carries colorized source rather than inline code.
+  if (template.content.querySelector("code:not(pre code)")) return "inlineCode";
   return template.content.querySelector(
-    "[data-pm-slice], h1,h2,h3,h4,h5,h6, ul,ol,li, table, a[href], img, blockquote, hr, strong,b,em,i,del,s,strike,mark",
+    "h1,h2,h3,h4,h5,h6, ul,ol,li, a[href], img, blockquote, hr, strong,b,em,i,del,s,strike,mark",
   ) ? "rich" : null;
 }
 
@@ -51,13 +54,13 @@ function markdownSlice(text: string, schema: Schema) {
   let { content } = parsed;
   // Only join paragraphs. Restore padding that Markdown trims between adjacent words.
   const first = content.firstChild;
-  const openStart = first?.type === schema.nodes.paragraph && !/^[ \t]*\n[ \t]*\n/.test(text);
+  const openStart = first?.type === schema.nodes.paragraph && !/^[ \t]*\n/.test(text);
   const leading = /^[ \t]+/.exec(text)?.[0];
   if (openStart && leading) {
     content = content.replaceChild(0, first.copy(first.content.addToStart(schema.text(leading))));
   }
   const last = content.lastChild;
-  const openEnd = last?.type === schema.nodes.paragraph && !/\n[ \t]*\n[ \t]*$/.test(text);
+  const openEnd = last?.type === schema.nodes.paragraph && !/\n[ \t]*$/.test(text);
   const trailing = /[ \t]+$/.exec(text)?.[0];
   if (openEnd && trailing) {
     content = content.replaceChild(content.childCount - 1, last.copy(last.content.addToEnd(schema.text(trailing))));
@@ -80,26 +83,35 @@ function inlineTableSlice(slice: Slice, schema: Schema) {
 function insertMarkdown(tr: Transaction, slice: Slice) {
   const { $from, $to } = tr.selection;
   const { nodes } = tr.doc.type.schema;
-  if ($from.sameParent($to) && !$from.parentOffset && $from.depth >= 3 && !$from.index(-1) &&
-      $from.parent.type === nodes.paragraph && [nodes.listItem, nodes.taskItem].includes($from.node(-1).type) &&
-      (!slice.openStart || slice.content.childCount > 1)) {
+  const inItem = $from.sameParent($to) && $from.depth >= 3 && $from.parent.type === nodes.paragraph &&
+    [nodes.listItem, nodes.taskItem].includes($from.node(-1).type);
+  const first = slice.content.firstChild;
+  if (inItem && slice.content.childCount === 1 && first?.type === nodes.embed) {
+    tr.replaceSelectionWith(nodes.rawInline.create({ source: "!" + wikiSyntax(first) }), false);
+    return;
+  }
+  if (inItem && !$from.parentOffset && !$from.index(-1) && (!slice.openStart || slice.content.childCount > 1)) {
     // Give a leading block its own item rather than leaving a blank paragraph above it.
     if ($to.parentOffset < $from.parent.content.size) {
       tr.deleteSelection().split($from.pos, 2);
       tr.setSelection(TextSelection.create(tr.doc, $from.pos));
     }
-    if (slice.content.childCount === 1 && slice.content.firstChild?.type === $from.node(-2).type) {
-      slice = new Slice(slice.content, 2, 2);
-    } else {
-      // Lift the whole item so its children don't get a new, empty parent.
-      const start = tr.selection.$from;
-      tr.lift(new NodeRange(start, tr.doc.resolve(start.end(-1)), start.depth - 1), start.depth - 3);
+    const start = tr.selection.$from;
+    if (slice.content.childCount === 1 && first?.type === $from.node(-2).type) {
+      // Replace the item marker too, but join its children to the last pasted item.
+      const step = tr.steps.length;
+      tr.replace(start.before(-1), start.after(), new Slice(first.content, 0, 1));
+      const end = tr.mapping.slice(step).map(start.after());
+      tr.setSelection(Selection.near(tr.doc.resolve(end), -1));
+      return;
     }
+    // Lift the whole item so its children don't get a new, empty parent.
+    tr.lift(new NodeRange(start, tr.doc.resolve(start.end(-1)), start.depth - 1), start.depth - 3);
   }
   const { to } = tr.selection;
   const pasteStep = tr.steps.length;
   tr.replaceSelection(slice);
-  if (!(tr.selection instanceof NodeSelection) && (slice.openEnd || !slice.content.lastChild?.isTextblock)) return;
+  if (slice.openEnd && !(tr.selection instanceof NodeSelection)) return;
 
   // Selection.near can select the untouched block after the paste.
   const end = tr.mapping.slice(pasteStep).map(to);

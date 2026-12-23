@@ -437,10 +437,10 @@ function createCodeBlockChromeExtension(callbacks: EditorCallbacks) {
             if (!end || end.b <= from) return null;
             const tr = state.tr;
             doc.nodesBetween(from, end.b, (node, pos, parent) => {
-              if (node.type === schema.nodes.image && parent?.type.spec.code) {
-                const source = serializeInline(asParagraph(importDoc(node)), { prefix: "", eol: "\n" });
+              if (node.type === schema.nodes.image && (parent?.type.spec.code || schema.marks.code.isInSet(node.marks))) {
+                const source = serializeInline(asParagraph(importDoc(node.mark([]))), { prefix: "", eol: "\n" });
                 const start = tr.mapping.map(pos);
-                tr.replaceWith(start, start + node.nodeSize, schema.text(source));
+                tr.replaceWith(start, start + node.nodeSize, schema.text(source, node.marks));
                 return;
               }
               if (node.type === schema.nodes.rawInline) {

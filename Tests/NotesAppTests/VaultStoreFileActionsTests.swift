@@ -104,12 +104,12 @@ final class VaultStoreFileActionsTests: XCTestCase {
           if (mode) data.setData('vscode-editor-data', JSON.stringify({mode}));
           editor.dispatchEvent(new ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true}));
         };
-        const replace = async (selector, text) => {
+        const replace = async (selector, text, html) => {
           const target = editor.querySelector(selector).firstChild;
           const changed = new Promise(resolve => document.addEventListener('selectionchange', resolve, {once: true}));
           getSelection().setBaseAndExtent(target, 0, target, target.length);
           await changed;
-          paste(text);
+          paste(text, html);
         };
         """
 
@@ -179,9 +179,11 @@ final class VaultStoreFileActionsTests: XCTestCase {
               results.push(node?.tagName + ':' + node?.textContent);
               key('z');
             }
-            paste('Call __init__', '<p>Call <code>__init__</code></p>');
-            results.push(editor.querySelector('p code')?.textContent);
-            key('z');
+            for (const tag of ['p', 'div']) {
+              paste('Call __init__', `<${tag}>Call <code>__init__</code></${tag}>`);
+              results.push(editor.querySelector('p code')?.textContent);
+              key('z');
+            }
             paste('    indented prose');
             results.push(editor.querySelector('p')?.textContent);
             key('z');
@@ -203,7 +205,7 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(result as? [String], ["H2:Plain", "H2:Plain", "H2:Plain", "CODE:## Plain",
                                              "STRONG:Bold", "EM:Italic", "S:Strike", "S:Struck",
                                              "H3:Rich", "LI:Rich", "TD:Rich", "A:Rich", "P:Rich",
-                                             "__init__", "    indented prose",
+                                             "__init__", "__init__", "    indented prose",
                                              "**literal**", "## **literal**", "  first|second  ", "  first", "https://example.org"])
     }
 
@@ -217,12 +219,15 @@ final class VaultStoreFileActionsTests: XCTestCase {
         let result = try await web.callAsyncJavaScript("""
             \(Self.pasteScript)
             await replace('pre code', '## **literal**\\n- [[Plan]]');
+            await replace('td p', 'a\\tB', '<table data-pm-slice="1 1 []"><tbody><tr><td><p><code>a</code></p></td><td><p>B</p></td></tr></tbody></table>');
+            const cells = [...editor.querySelectorAll('td')].map(td => td.textContent).join('|');
+            editor.dispatchEvent(new KeyboardEvent('keydown', {key: 'z', metaKey: true, bubbles: true, cancelable: true}));
             await replace('td p', '- [x] task');
             await replace('td:last-child p', '1. keep');
-            return [editor.querySelector('pre code').textContent, editor.querySelector('td').textContent,
+            return [cells, editor.querySelector('pre code').textContent, editor.querySelector('td').textContent,
                     editor.querySelector('td:last-child').textContent];
             """, arguments: [:], in: nil, contentWorld: .page)
-        XCTAssertEqual(result as? [String], ["## **literal**\n- [[Plan]]", "- [x] task", "1. keep"])
+        XCTAssertEqual(result as? [String], ["a|B", "## **literal**\n- [[Plan]]", "- [x] task", "1. keep"])
         let flushed = await withCheckedContinuation { continuation in
             bridge.flushSave { continuation.resume(returning: $0) }
         }
