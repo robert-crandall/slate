@@ -2,8 +2,8 @@ import "./theme.css";
 import { Editor, type JSONContent } from "@tiptap/core";
 import { closeHistory } from "@tiptap/pm/history";
 import { Selection } from "@tiptap/pm/state";
-import { parse, save, extract, plainText } from "../vendor/lydie-markdown/src/index";
-import type { ParseResult } from "../vendor/lydie-markdown/src/index";
+import { parse, save, extract, headingText } from "../vendor/lydie-markdown/src/index";
+import type { Extracted, ParseResult } from "../vendor/lydie-markdown/src/index";
 import { buildExtensions, imageEmbedView } from "./extensions";
 import { loadNoteContent } from "./load-note";
 import { renderProperties } from "./properties";
@@ -80,6 +80,7 @@ function resolveVaultImageSrc(src: string, currentPath: string): string {
 let currentPath = "";
 let currentGeneration = -1;
 let lastParse: ParseResult | null = null;
+let referenceLabels: Extracted["referenceLabels"] = new Map();
 let isLoading = false;
 let saveTimer: number | null = null;
 let imageSession = 0;
@@ -212,13 +213,20 @@ function reportTableSelection(force = false) {
 }
 editor.on("transaction", () => reportTableSelection());
 
-function extractHeadings(parsed: ParseResult): HeadingPayload[] {
+function indexHeadings(parsed: ParseResult): HeadingPayload[] {
   const info = extract(parsed.source);
+  referenceLabels = info.referenceLabels;
   return info.headings.map((h, index) => ({
     level: h.level,
     text: h.text,
     index,
   }));
+}
+
+function flushPendingSave() {
+  if (saveTimer === null) return;
+  window.clearTimeout(saveTimer);
+  emitSave();
 }
 
 function emitSave() {
@@ -235,7 +243,7 @@ function emitSave() {
     generation: currentGeneration,
     markdown: result.source,
     verified: result.verified,
-    headings: extractHeadings(result.parse),
+    headings: indexHeadings(result.parse),
     wordCount: stats.wordCount,
     lineCount: stats.lineCount,
   });
@@ -256,19 +264,12 @@ function refreshImageEmbeds() {
 function linkedHeadingIndex(heading: string, preferSlug: boolean) {
   const key = heading.trim().toLowerCase();
   if (!key) return -1;
+  // A paste can introduce new reference definitions before the debounced save.
+  flushPendingSave();
   const names: { text: string; slugText: string }[] = [];
   editor.state.doc.descendants(node => {
     if (node.type.name !== "heading") return !node.isTextblock;
-    let text = "", slugText = "";
-    node.forEach(child => {
-      const value = plainText(child);
-      // Reference links remain raw atoms, including the non-visible reference ID.
-      const reference = child.type.name === "rawInline" ? /^(!?)\[(?!\[)(.*?)\](?:\[.*\])?$/.exec(value) : null;
-      const label = reference?.[2] ?? value;
-      text += label;
-      // GitHub omits images but keeps the spaces around them.
-      if (child.type.name !== "image" && !reference?.[1]) slugText += label;
-    });
+    const { text, slugText } = headingText(node, referenceLabels);
     names.push({ text: text.trim().toLowerCase(), slugText: slugText.toLowerCase() });
     return false;
   });
@@ -348,7 +349,7 @@ window.notesBridge = {
     }
     reportTableSelection(true);
     refreshImageEmbeds();
-    postToSwift({ type: "documentLoaded", path, generation, headings: extractHeadings(parsed), ...countStats(markdown) });
+    postToSwift({ type: "documentLoaded", path, generation, headings: indexHeadings(parsed), ...countStats(markdown) });
   },
   loadDocument({ markdown, path, readOnly, generation, propertiesExpanded }) {
     imageSession++;
@@ -365,10 +366,7 @@ window.notesBridge = {
       refreshImageEmbeds();
       return;
     }
-    if (saveTimer !== null) {
-      window.clearTimeout(saveTimer);
-      emitSave();
-    }
+    flushPendingSave();
     slashMenu.reset();
     isLoading = true;
     currentPath = path;
@@ -390,7 +388,7 @@ window.notesBridge = {
       type: "documentLoaded",
       path,
       generation,
-      headings: extractHeadings(parsed),
+      headings: indexHeadings(parsed),
       wordCount: stats.wordCount,
       lineCount: stats.lineCount,
     });
@@ -482,10 +480,7 @@ window.notesBridge = {
 
   flushSave(id) {
     const finish = () => {
-      if (saveTimer !== null) {
-        window.clearTimeout(saveTimer);
-        emitSave();
-      }
+      flushPendingSave();
       postToSwift({ type: "flushed", id });
     };
     // Quit can arrive before FileReader or the native save has produced a transaction.

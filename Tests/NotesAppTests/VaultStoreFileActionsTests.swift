@@ -263,6 +263,53 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(text as? String, "Press <kbd>Enter</kbd>")
     }
 
+    func testRenderedLinksUseVisibleReferenceHeadingLabels() async throws {
+        let filler = String(repeating: "Paragraph\n\n", count: 40)
+        try writeNote("Plan.md", content: """
+            [Go](#setup) [Duplicate](#setup-1) [Exact](#Read%20More!) [[#Read More!]]
+            [Image](#-roadmap) [[#Badge Roadmap]]
+
+            \(filler)## [_Setup_][guide]
+
+            ## Setup
+
+            ## [**Read** `More`!][]
+
+            ## ![<kbd>Badge</kbd>][guide] Roadmap
+
+            \(filler)
+            [guide]: https://example.org
+            [**Read** `More`!]: Other.md
+            """)
+        let store = makeStore()
+        store.openWikiLink("Plan")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        for (link, index, heading) in [
+            ("a.md-link", 0, 1), ("a.md-link", 1, 2), ("a.md-link", 2, 3),
+            ("a.md-link", 3, 4), (".wiki-link", 0, 3), (".wiki-link", 1, 4)
+        ] {
+            _ = try await web.evaluateJavaScript("document.querySelectorAll('\(link)')[\(index)].click()")
+            try await assertEditorScroll(web, at: "h2:nth-of-type(\(heading))")
+        }
+        XCTAssertEqual(store.headings.map(\.text), ["Setup", "Setup", "Read More!", "Badge Roadmap"])
+    }
+
+    func testJumpImmediatelyAfterPastingReferenceHeading() async throws {
+        let filler = String(repeating: "Paragraph\n\n", count: 40)
+        try writeNote("Plan.md", content: "[Go](#setup)\n\n" + filler + "***\n\nreplace\n\n" + filler)
+        let store = makeStore()
+        store.openWikiLink("Plan")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        _ = try await web.callAsyncJavaScript("""
+            \(Self.pasteScript)
+            await replace('hr + p', '## [Setup][guide]\\n\\n[guide]: https://example.org');
+            editor.querySelector('a.md-link').click();
+            """, arguments: [:], in: nil, contentWorld: .page)
+        try await assertEditorScroll(web, at: "h2")
+    }
+
     func testRenderedLinksIgnoreDragsAndSecondClicks() async throws {
         try writeNote("Plan.md", content: "[Select some text](#one) [[#Two|Wiki label]] [![Badge](badge.png)](#three)")
         let store = makeStore()

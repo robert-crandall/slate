@@ -1,7 +1,7 @@
 // Markdown → mdast for the Lydie dialect: CommonMark + GFM + math + container directives, plus
 // micromark constructs for the Obsidian extensions (wikilinks/embeds, ==highlight==, %%comments%%,
 // Obsidian-style inline math).
-import type { Literal, Parent, PhrasingContent, Root, RootContent } from "mdast";
+import type { Image, ImageReference, Literal, Parent, PhrasingContent, Root, RootContent } from "mdast";
 import { directiveFromMarkdown } from "mdast-util-directive";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import type { CompileContext, Extension as FromMarkdownExtension } from "mdast-util-from-markdown";
@@ -528,6 +528,9 @@ function lydieSyntax(): Extension {
   };
 }
 
+// mdast flattens images to alt strings, losing the distinction between HTML and literal code.
+export const imageLabels = new WeakMap<Image | ImageReference, PhrasingContent[]>();
+
 function lydieFromMarkdown(): FromMarkdownExtension {
   return {
     canContainEols: ["lydieHighlight"],
@@ -565,6 +568,13 @@ function lydieFromMarkdown(): FromMarkdownExtension {
       },
     },
     exit: {
+      labelMarker(token) {
+        const image = this.stack.at(-2);
+        const label = this.stack.at(-1);
+        if (image?.type === "image" && label?.type === "fragment" && this.sliceSerialize(token) === "]") {
+          imageLabels.set(image, label.children);
+        }
+      },
       lydieWikiLink(this: CompileContext, token) {
         const node = this.stack[this.stack.length - 1] as WikiLinkNode;
         const raw = this.sliceSerialize(token);
