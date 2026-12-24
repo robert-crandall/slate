@@ -200,6 +200,14 @@ function normalizeTextblock(node: Node, parent: Node | null): Node {
   pieces = collapsed;
   while (pieces.length && isBreak(pieces[pieces.length - 1])) pieces.pop();
   while (pieces[0]?.node.text === "\n") pieces.shift();
+  // A break on its own has no visible emphasis. Don't wrap it in empty markers.
+  const firstContent = pieces.findIndex(p => p.node.type !== schema.nodes.hardBreak);
+  for (let i = firstContent - 1; i >= 0; i--) {
+    const p = pieces[i]!;
+    if (!p.marks.length) continue;
+    const marks = p.marks.filter(m => !WS_MARKS.has(m.type.name) || m.isInSet(pieces[i + 1]!.marks));
+    pieces[i] = { node: p.node.mark(marks), marks };
+  }
   // Whitespace may not sit just inside emphasis delimiters.
   pieces = trimMarkEdges(pieces);
   return node.type.create(node.attrs, Fragment.fromArray(pieces.map((p) => p.node)), node.marks);

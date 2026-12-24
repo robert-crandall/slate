@@ -4,6 +4,7 @@
 // already carry `ctx.prefix` (the absolute container prefix: indentation, `> ` markers). That lets
 // containers mix freshly serialised children with verbatim slices of the original source.
 import { classifyCharacter } from "micromark-util-classify-character";
+import { decodeString } from "micromark-util-decode-string";
 import type { Mark, Node } from "prosemirror-model";
 
 import { asParagraph, escapeTablePipes, normalizeForMarkdown } from "./normalize";
@@ -350,7 +351,9 @@ type Item = { node: Node; marks: readonly Mark[] };
 // A character reference puts punctuation next to the delimiter without changing the text.
 // Micromark sees UTF-16 units, but the reference must encode the whole code point.
 function escapeFlank(ch: string): string {
-  return classifyCharacter(ch.charCodeAt(0)) ? ch : `&#${ch.codePointAt(0)};`;
+  if (classifyCharacter(ch.charCodeAt(0))) return ch;
+  const reference = `&#${ch.codePointAt(0)};`;
+  return decodeString(reference) === ch ? reference : ch;
 }
 
 const DELIM: Record<string, [string, string]> = {
@@ -459,13 +462,14 @@ export function serializeInline(node: Node, ctx: SerializeCtx): string {
   function delimFor(m: Mark, before: string, list: Item[], i: number): string {
     let d = delim(m);
     const prev = lastChar(before);
+    const first = list[i]!.node.text?.[0] ?? "";
     // Touching closing and opening markers can parse as a single delimiter run.
-    if ((prev === "*" || prev === "_") && prev === d[0] &&
+    if ((ctx.inTable || classifyCharacter(first.charCodeAt(0)) === 2) &&
+        (prev === "*" || prev === "_") && prev === d[0] &&
         list[i - 1]?.marks.some(mark => !mark.isInSet(list[i]!.marks))) {
       d = (prev === "*" ? "_" : "*").repeat(d.length);
     }
     if (d[0] !== "_") return d;
-    const first = list[i]?.node.isText ? ((list[i]!.node.text ?? "")[0] ?? "") : "";
     const stars = m.type.name === "italic" ? "*" : "**";
     if (isAlnum(prev) || !first) return stars;
     const end = i + runLength(list, i, m) - 1;

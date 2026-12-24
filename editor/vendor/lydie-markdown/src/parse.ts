@@ -762,7 +762,8 @@ function inlineHints(ctx: Ctx, node: M.Parent): Hints {
     } else if (n.type === "strong" && !hints.strong) {
       const c = ctx.source[start(ctx, n)];
       if (c === "*" || c === "_") hints.strong = c === "*" ? "**" : "__";
-    } else if (n.type === "break" && !hints.hardBreak) {
+    } else if (n.type === "break" && !hints.hardBreak && n !== node.children[0]) {
+      // A forced leading backslash doesn't describe the other breaks in this paragraph.
       hints.hardBreak = ctx.source[start(ctx, n)] === "\\" ? "\\" : "  ";
     }
     if ("children" in n) for (const c of (n as M.Parent).children) visit(c);

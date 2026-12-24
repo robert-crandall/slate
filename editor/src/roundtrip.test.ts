@@ -65,6 +65,42 @@ describe("vendored @lydie/markdown round-trip guarantees", () => {
     expect(save({ original: read, doc: read.doc }).source).toBe(result.source);
   });
 
+  test("deleting both bold words leaves just the visible break, not empty markers", () => {
+    const original = parse("**old  \nold**next\n");
+    const doc = original.doc.toJSON();
+    const content = doc.content[0].content;
+    doc.content[0].content = [content[1], content[3]];
+    const result = save({ original, doc });
+    expect(result.source).toBe("\\\nnext\n");
+    expect(parse(result.source).doc.firstChild!.toJSON().content).toEqual([br, text("next")]);
+    expect(save({ original: result.parse, doc }).source).toBe(result.source);
+  });
+
+  test("undo after a forced leading break keeps ordinary two-space breaks", () => {
+    const original = parse("old  \nnext  \ntail\n");
+    const doc = original.doc.toJSON();
+    doc.content[0].content.shift();
+    const result = save({ original, doc });
+    expect(result.source).toBe("\\\nnext  \ntail\n");
+    expect(save({ original: result.parse, doc: original.doc }).source).toBe(original.source);
+  });
+
+  test.each(["🙂", "<https://example.com>"])("keeps adjacent marks before %s", suffix => {
+    const original = parse("*one***two**" + suffix + " ok\n");
+    const doc = original.doc.toJSON();
+    const last = doc.content[0].content.at(-1);
+    last.text = last.text.replace("ok", "yes");
+    const result = save({ original, doc });
+    expect(parse(result.source).doc.toJSON()).toEqual(doc);
+  });
+
+  test("doesn't turn a non-round-tripping character reference into a replacement character", () => {
+    const original = parse("old");
+    const doc = original.doc.toJSON();
+    doc.content[0].content = [bold(","), text("\u0080x")];
+    expect(save({ original, doc }).source).toContain("\u0080x");
+  });
+
   test("a leading break in a single-line heading doesn't add a literal backslash", () => {
     const original = parse("### old\n");
     const doc = original.doc.toJSON();
