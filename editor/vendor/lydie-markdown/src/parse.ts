@@ -574,7 +574,7 @@ function list(ctx: Ctx, node: M.List): Out {
         label.from = inline ? Math.max(label.from, start(ctx, inline)) : label.to;
       } else if (!allTasks && item.checked !== null && item.checked !== undefined && children[0]) {
         // A checkbox in a list that is not entirely a task list stays verbatim at the start of the item.
-        const box = /\[[ xX]\][ \t]?/.exec(itemSource.slice(check ? check.index : 0));
+        const box = /\[[ xX]\][ \t]?/.exec(itemSource);
         if (!box) throw new Escalate("task-checkbox");
         const first = children[0];
         const rawBox = schema.nodes.rawInline.create({ source: box[0] });
@@ -583,14 +583,17 @@ function list(ctx: Ctx, node: M.List): Out {
           ...children.slice(1),
         ];
         ctx.fallbacks.push({ kind: "mixed-task-list-checkbox", from: iFrom, to: iTo });
-        // The first child's range no longer covers the checkbox, so the item is re-serialised whole.
-        childSpans = undefined;
+        // The checkbox belongs to the editable paragraph, not the list marker.
+        if (childSpans?.[0]) childSpans[0].from = iFrom + box.index;
       }
       const type = allTasks ? schema.nodes.taskItem : schema.nodes.listItem;
-      // An empty literal checkbox and an escaped one can have identical editable text.
+      // Empty and newline-separated checkboxes have no separator in the editable token.
+      const token = children[0]?.firstChild;
+      const bare = !node.ordered && candidates[nodes.length]!.checked != null &&
+        (item.checked == null || token?.attrs.source === `[${check?.[1]}]`);
       const attrs = allTasks
         ? { checked: item.checked === true }
-        : { markdownCheckbox: node.ordered ? null : candidates[nodes.length]!.checked ?? null };
+        : { markdownCheckbox: bare && token && check ? { type: token.type.name, source: `[${check[1]}]` } : null };
       nodes.push(type.create(attrs, children));
       spans.push(
         childSpans ? { from: iFrom, to: iTo, children: childSpans } : { from: iFrom, to: iTo },

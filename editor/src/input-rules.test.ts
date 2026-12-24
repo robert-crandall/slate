@@ -1232,6 +1232,17 @@ function typeAtBullet(editor: Editor, label: string, text: string) {
   type(editor, text);
 }
 
+function expectListSave(editor: Editor, original: ReturnType<typeof parse>, expected: string) {
+  const saved = save({ original, doc: editor.getJSON() });
+  expect(saved.verified).toBe(true);
+  expect(saved.source).toBe(expected);
+  const reopened = createEditor(saved.source);
+  expect(editor.getJSON()).toEqual(reopened.editor.getJSON());
+  const second = save({ original: reopened.original, doc: editor.getJSON() });
+  expect(second.verified).toBe(true);
+  expect(second.source).toBe(expected);
+}
+
 test.each([
   ["+ before\n+ todo\n+ after", "+ before\n- [ ] todo\n+ after"],
   ["  + before\n  + todo\n  + after\n", "  + before\n  - [ ] todo\n  + after\n"],
@@ -1241,6 +1252,8 @@ test.each([
    "+  __same__  \r\n- [ ] todo\r\n  *  _child_\r\n+ **same**\r\n  -  child  \r\n"],
   ["*  __same__\n* todo\n* **same**  ", "*  __same__\n- [ ] todo\n* **same**  "],
   ["- [x] done\n- todo", "- [x] done\n- [ ] todo"],
+  ["- [x]\n  __label__\n- todo", "- [x]\n  __label__\n- [ ] todo"],
+  ["- [ ]\n  __label__\n- todo", "- [ ]\n  __label__\n- [ ] todo"],
   ["*  [x]   _done_  \n* todo", "*  [x]   _done_  \n* [ ] todo"],
   ["+ todo\n+ [X] __done__\n  *  child", "+ [ ] todo\n+ [X] __done__\n  *  child"],
   ["- [ ]\n  + child\n- todo\n- [X]", "- [ ]\n  + child\n- [ ] todo\n- [X]"],
@@ -1255,20 +1268,46 @@ test.each([
   ["+ [x] _prior_\n* todo\n- [X] __next__\n- [ ] last", "- [x] _prior_\n- [ ] todo\n- [X] __next__\n- [ ] last"],
   ["* [X] prior\n- [x] done\n- todo\n- plain", "* [X] prior\n+ [x] done\n+ [ ] todo\n- plain"],
   ["- parent\n  + before\n  + todo\n  + after", "- parent\n  + before\n  - [ ] todo\n  + after"],
+  ["- [x] parent\n  +  __before__\n  + todo\n  +  __after__\n- plain",
+   "- [x] parent\n  +  __before__\n  - [ ] todo\n  +  __after__\n- plain"],
 ])("splitting bullets preserves source and reopens as edited: %s", (source, expected) => {
   const { editor, original } = createEditor(source);
   typeAtBullet(editor, "todo", "[ ] ");
   expect(editor.isActive("taskItem", { checked: false })).toBe(true);
   expect(editor.state.selection.$from.parentOffset).toBe(0);
   expect(editor.state.selection.$from.parent.textContent).toBe("todo");
-  const saved = save({ original, doc: editor.getJSON() });
-  expect(saved.verified).toBe(true);
-  expect(saved.source).toBe(expected);
-  const reopened = createEditor(saved.source);
-  expect(editor.getJSON()).toEqual(reopened.editor.getJSON());
-  const second = save({ original: reopened.original, doc: editor.getJSON() });
-  expect(second.verified).toBe(true);
-  expect(second.source).toBe(expected);
+  expectListSave(editor, original, expected);
+});
+
+test.each([
+  [" ", "\\[x]", ""],
+  [" ", "[x]", "\n\n[x]: /guide"],
+  ["\n  ", "\\[x]", ""],
+  ["\n  ", "[x]", "\n\n[x]: /guide"],
+])("deleting a mixed checkbox preserves its label: [x]%s%s", (separator, label, definitions) => {
+  const { editor, original } = createEditor("- [x]" + separator + label + "\n- todo" + definitions);
+  editor.view.dispatch(editor.state.tr.delete(3, 4));
+  const autosave = save({ original, doc: editor.getJSON() });
+  expect(autosave.verified).toBe(true);
+  expect(autosave.source).toBe("- " + label + "\n- todo" + definitions);
+  typeAtBullet(editor, "todo", "[ ] ");
+  expectListSave(editor, autosave.parse, "- " + label + "\n* [ ] todo" + definitions);
+});
+
+test("editing a mixed checkbox label keeps one marker and the original children", () => {
+  const { editor, original } = createEditor("- [X] parent\n  +  __child__\n- plain");
+  editor.commands.selectTextblockEnd();
+  type(editor, "!");
+  expectListSave(editor, original, "- [X] parent!\n  +  __child__\n- plain");
+});
+
+test("typing a task and label in an empty bullet preserves the surrounding lines", () => {
+  const { editor, original } = createEditor("+ before\n+\n+  __after__");
+  editor.state.doc.descendants((node, pos) => {
+    if (node.isTextblock && !node.content.size) editor.commands.setTextSelection(pos + 1);
+  });
+  type(editor, "[ ] a");
+  expectListSave(editor, original, "+ before\n- [ ] a\n+  __after__");
 });
 
 test("splitting bullets promotes both checkbox fragments in the same undo step", () => {

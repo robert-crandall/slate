@@ -554,7 +554,7 @@ type Piece = {
 // Match by position so identical labels keep their own spelling and child blocks.
 function spliceTaskRun(orig: Node, spans: Span[], indices: number[], lists: Piece[], ctx: SpliceCtx) {
   const items = indices.flatMap(index => orig.child(index).children.map((node, i) =>
-    ({ node, index, span: spans[index]!.children?.[i] })));
+    ({ node, index, i, span: spans[index]!.children?.[i] })));
   if (items.length !== lists.reduce((n, p) => n + p.node.childCount, 0)) return;
 
   const groups = [];
@@ -565,7 +565,7 @@ function spliceTaskRun(orig: Node, spans: Span[], indices: number[], lists: Piec
     const start = offset;
     const lines = [];
     for (const item of list.node.children) {
-      const { node: old, index, span } = items[offset++]!;
+      const { node: old, index, i, span } = items[offset++]!;
       if (!span) return;
       const gap = ctx.source.slice(previousEnd ?? spans[index]!.from, span.from);
       previousEnd = span.to;
@@ -579,11 +579,16 @@ function spliceTaskRun(orig: Node, spans: Span[], indices: number[], lists: Piec
       if (promoted && normalized(promoted).eq(item)) continue;
 
       // More text may have been typed after the shortcut but before this save.
+      line.inserted = true;
       if (!old.content.eq(item.content)) {
-        if (!span.children || promoted) return;
+        if (!span.children) {
+          const marker = itemMarker(orig.child(index), spans[index]!, i, i, ctx);
+          line.text = serializeListItem(item, marker, ctx);
+          continue;
+        }
+        if (promoted) return;
         line.text = spliceContainer(old.copy(item.content), old, span, ctx);
       }
-      line.inserted = true;
       line.text = line.text.replace(/^[-*+][ \t]*/, prefix =>
         prefix.padEnd(2) + (item.attrs.checked ? "[x] " : "[ ] "));
     }

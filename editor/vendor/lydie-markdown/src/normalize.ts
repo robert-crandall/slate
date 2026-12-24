@@ -61,17 +61,22 @@ export function asParagraph(node: Node): Node {
 }
 
 // Like row IDs, checkbox provenance is not part of Markdown equality.
-const literalCheckboxes = new WeakMap<Node, boolean>();
+const literalCheckboxes = new WeakMap<Node, { type: string; source: string }>();
 
 // Only promote a parser-confirmed checkbox whose literal prefix is still intact.
 export function taskFromBullet(item: Node): Node | null {
-  const checked = item.attrs.markdownCheckbox ?? literalCheckboxes.get(item);
   const label = item.firstChild!;
   const box = label.firstChild;
-  if (checked == null || !box || box.marks.length) return null;
-  if (box.isText ? label.childCount !== 1 : box.type.name !== "rawInline") return null;
-  const marker = /^\[([ xX])\][ \t]?$/.exec(box.text ?? box.attrs.source);
-  if (!marker || (marker[1] !== " ") !== checked) return null;
+  if (!box || box.marks.length || (!box.isText && box.type.name !== "rawInline")) return null;
+  const source = box.text ?? box.attrs.source;
+  const marker = /^\[([ xX])\]([ \t]?)$/.exec(source);
+  if (!marker) return null;
+  if (box.isText || !marker[2]) {
+    const bare = item.attrs.markdownCheckbox ?? literalCheckboxes.get(item);
+    if (box.isText && label.childCount !== 1) return null;
+    if (bare?.type !== box.type.name || bare.source !== source) return null;
+  }
+  const checked = marker[1] !== " ";
   const content = item.content.replaceChild(0, label.copy(label.content.cut(box.nodeSize)));
   return item.type.schema.nodes.taskItem.create({ checked }, content);
 }
