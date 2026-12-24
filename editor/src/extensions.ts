@@ -46,9 +46,6 @@ const ChecklistTaskItem = TaskItem.extend({
             $start.node(-2).type !== schema.nodes.bulletList
           ) return null;
 
-          // Markdown table cells flatten blocks to text, which drops a task's checked state.
-          if (findParentNodeClosestToPos($start, (node) => node.type === schema.nodes.table)) return null;
-
           // "- " already created a bullet. Lift all its blocks, splitting off sibling bullets.
           const blocks = new NodeRange($start, tr.doc.resolve($start.end(-1)), $start.depth - 1);
           const parentDepth = $start.depth - 3;
@@ -66,7 +63,15 @@ const ChecklistTaskItem = TaskItem.extend({
         },
       }),
       ...(this.parent?.() ?? []),
-    ];
+    ].map(rule => new InputRule({
+      ...rule,
+      handler: props => {
+        // Markdown tables can only keep inline text, not interactive tasks.
+        const { state, range } = props;
+        if (findParentNodeClosestToPos(state.doc.resolve(range.from), node => node.type === state.schema.nodes.table)) return null;
+        return rule.handler(props);
+      },
+    }));
   },
 });
 

@@ -958,10 +958,32 @@ test.each(["bulletList", "orderedList", "taskList"])("%s in a table reopens with
   expect(editor.isActive(block)).toBe(true);
   const saved = save({ original, doc: editor.getJSON() });
   expect(saved.verified).toBe(true);
-  expect(saved.source).toBe(source);
-  expect(createEditor(saved.source).editor.getJSON()).toEqual(before);
+  const expected = block === "taskList" ? source.replace("See", "\\[ ] See") : source;
+  expect(saved.source).toBe(expected);
+  const reopened = createEditor(saved.source);
+  if (block === "taskList") {
+    const row = reopened.editor.state.doc.firstChild!.lastChild!;
+    expect(row.textContent).toBe("[ ] See the site here");
+    expect(row.rangeHasMark(0, row.content.size, reopened.editor.schema.marks.link)).toBe(true);
+  } else expect(reopened.editor.getJSON()).toEqual(before);
+  expect(save({ original: reopened.original, doc: reopened.editor.getJSON() }).source).toBe(saved.source);
   expect(editor.commands.undo()).toBe(true);
   expect(editor.getJSON()).toEqual(before);
+});
+
+test("a table task list saves each checkbox as separate text", () => {
+  const { editor, original } = createEditor("| Done |\n| --- |\n| Row |\n");
+  editor.commands.toggleTaskList();
+  editor.commands.updateAttributes("taskItem", { checked: true });
+  editor.commands.selectTextblockEnd();
+  expect(editor.commands.splitListItem("taskItem")).toBe(true);
+  type(editor, "Next");
+  const saved = save({ original, doc: editor.getJSON() });
+  expect(saved.verified).toBe(true);
+  expect(saved.source).toBe("| \\[x] Done \\[ ] Next |\n| --- |\n| Row |\n");
+  const reopened = createEditor(saved.source);
+  expect(reopened.editor.state.doc.firstChild!.firstChild!.textContent).toBe("[x] Done [ ] Next");
+  expect(save({ original: reopened.original, doc: reopened.editor.getJSON() }).source).toBe(saved.source);
 });
 
 test("a typed table list keeps raw links and clickable destinations when the row changes", () => {
@@ -1236,6 +1258,29 @@ test("a checkbox marker does not convert a numbered item", () => {
   expect(editor.isActive("orderedList")).toBe(true);
   expect(editor.state.doc.textContent).toBe("[x] example");
 });
+
+for (const label of ["Header", "Row"]) {
+  test.each(["[x] ", "[ ] ", "[] "])("typing '%s' in table " + label + " stays text and undoes normally", marker => {
+    const source = "| Header |\n| --- |\n| Row |\n";
+    const { editor, original } = createEditor(source);
+    const before = editor.state.doc;
+    editor.registerPlugin(history());
+    before.descendants((node, pos) => {
+      if (node.text === label) editor.commands.setTextSelection(pos);
+    });
+    type(editor, marker);
+    expect(editor.isActive("taskItem")).toBe(false);
+    expect(editor.state.selection.$from.parent.textContent).toBe(marker + label);
+    const saved = save({ original, doc: editor.getJSON() });
+    expect(saved.verified).toBe(true);
+    expect(saved.source).toBe(source.replace(label, "\\" + marker + label));
+    const reopened = createEditor(saved.source);
+    expect(reopened.editor.state.doc.textContent).toBe(editor.state.doc.textContent);
+    expect(save({ original: reopened.original, doc: reopened.editor.getJSON() }).source).toBe(saved.source);
+    expect(editor.commands.undo()).toBe(true);
+    expect(editor.state.doc.eq(before)).toBe(true);
+  });
+}
 
 test("table headers and cells keep checkbox markers as text on save", () => {
   const { editor, original } = createEditor("| Header |\n| --- |\n| Row |\n");
