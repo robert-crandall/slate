@@ -254,7 +254,7 @@ final class VaultStore {
         case .modifiedOldest:
             return base.sorted { $0.modifiedAt < $1.modifiedAt }
         case .titleAscending:
-            return base.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+            return base.sorted { $0.displayTitle.localizedCaseInsensitiveCompare($1.displayTitle) == .orderedAscending }
         }
     }
 
@@ -262,10 +262,9 @@ final class VaultStore {
         let base = notesForMiddlePane
         let trimmed = noteListFilterText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return base }
-        let query = trimmed.lowercased()
         return base.filter { note in
-            note.title.lowercased().contains(query) ||
-            note.previewSnippet.lowercased().contains(query)
+            note.displayTitle.localizedCaseInsensitiveContains(trimmed) ||
+            note.previewSnippet.localizedCaseInsensitiveContains(trimmed)
         }
     }
 
@@ -462,21 +461,14 @@ final class VaultStore {
                 let isArchived = rel.hasPrefix("_archive/")
                 let dir = (rel as NSString).deletingLastPathComponent
                 let title = fileURL.deletingPathExtension().lastPathComponent
-                let words = content.split(whereSeparator: \.isWhitespace).count
-                let lines = content.isEmpty ? 0 : content.components(separatedBy: .newlines).count
-
                 loaded.append(NoteItem(
-                    id: rel,
                     relativePath: rel,
                     title: title,
                     folderPath: dir,
                     isArchived: isArchived,
                     modifiedAt: values.contentModificationDate ?? .distantPast,
                     byteSize: Int64(values.fileSize ?? content.utf8.count),
-                    wordCount: words,
-                    lineCount: lines,
-                    content: content,
-                    previewSnippet: NoteItem.makePreviewSnippet(content: content, title: title)
+                    content: content
                 ))
             }
         }
@@ -3494,7 +3486,7 @@ final class VaultStore {
     // MARK: - Instant Search (Excludes _archive/ by default)
 
     func search(query rawQuery: String, includeArchived: Bool) -> [SearchResult] {
-        let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let pool = includeArchived ? allNotes : allNotes.filter { !$0.isArchived }
 
         if query.isEmpty {
@@ -3506,58 +3498,58 @@ final class VaultStore {
                         id: note.id,
                         note: note,
                         score: 0,
-                        snippet: firstNonEmptyPreview(of: note.content),
+                        snippet: note.searchPreview,
                         matchedLineNumber: nil,
                         matchKind: .title
                     )
                 }
         }
 
-        let lowerQuery = query.lowercased()
-        let terms = lowerQuery.split(whereSeparator: \.isWhitespace).map(String.init)
-        var results: [SearchResult] = []
+        let terms = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        var results: [(note: NoteItem, score: Int, kind: SearchResult.MatchKind, bodyTerm: String?)] = []
         results.reserveCapacity(40)
 
-        for note in pool {
-            let titleLower = note.title.lowercased()
-            let pathLower = note.relativePath.lowercased()
-            let contentLower = note.content.lowercased()
+        noteLoop: for note in pool {
+            let title = note.displayTitle.lowercased()
+            let path = note.relativePath.lowercased()
+            let content = note.visibleContent.lowercased()
+            func matchesTitleOrPath(_ term: String) -> Bool {
+                title.contains(term) || path.contains(term)
+            }
 
             var score = 0
             var kind: SearchResult.MatchKind = .content
 
-            if titleLower == lowerQuery {
+            if title == query {
                 score = 1000
                 kind = .title
-            } else if titleLower.hasPrefix(lowerQuery) {
+            } else if title.hasPrefix(query) {
                 score = 750
                 kind = .title
-            } else if titleLower.contains(lowerQuery) {
+            } else if title.contains(query) {
                 score = 550
                 kind = .title
-            } else if pathLower.contains(lowerQuery) {
+            } else if path.contains(query) {
                 score = 350
                 kind = .path
-            } else if terms.count > 1 && terms.allSatisfy({ titleLower.contains($0) || pathLower.contains($0) }) {
+            } else if terms.count > 1 && terms.allSatisfy(matchesTitleOrPath) {
                 score = 320
                 kind = .path
             }
 
-            var matchedLine: Int?
-            var snippet = ""
-
-            if let range = contentLower.range(of: lowerQuery) {
+            var bodyTerm: String?
+            if content.contains(query) {
+                bodyTerm = query
                 score += (score == 0 ? 150 : 60)
-                let (s, lineNum) = extractSnippet(from: note.content, around: range)
-                snippet = s
-                matchedLine = lineNum
-            } else if terms.count > 1 && terms.allSatisfy({ titleLower.contains($0) || pathLower.contains($0) || contentLower.contains($0) }) {
-                if score == 0 { score = 110 }
-                if let firstTerm = terms.first, let range = contentLower.range(of: firstTerm) {
-                    let (s, lineNum) = extractSnippet(from: note.content, around: range)
-                    snippet = s
-                    matchedLine = lineNum
+            } else if score > 0 && terms.count > 1 {
+                bodyTerm = terms.first
+            } else if terms.count > 1 {
+                // Show the first term needed from the body, not a repeated title.
+                for term in terms where !matchesTitleOrPath(term) {
+                    guard content.contains(term) else { continue noteLoop }
+                    if bodyTerm == nil { bodyTerm = term }
                 }
+                score = 110
             }
 
             guard score > 0 else { continue }
@@ -3565,56 +3557,44 @@ final class VaultStore {
             // Slight penalty for archived notes when included, so active notes rank first
             if note.isArchived { score -= 40 }
 
-            if snippet.isEmpty {
-                snippet = firstNonEmptyPreview(of: note.content)
-            }
+            results.append((note, score, kind, bodyTerm))
+        }
 
-            results.append(SearchResult(
+        results.sort { lhs, rhs in
+            if lhs.score != rhs.score { return lhs.score > rhs.score }
+            return lhs.note.modifiedAt > rhs.note.modifiedAt
+        }
+        return results.prefix(40).map { result in
+            let note = result.note
+            let content = note.visibleContent
+            let match = result.bodyTerm.flatMap { content.range(of: $0, options: .caseInsensitive) }
+            let snippet = match.map { extractSnippet(from: content, around: $0) }
+            return SearchResult(
                 id: note.id,
                 note: note,
-                score: score,
-                snippet: snippet,
-                matchedLineNumber: matchedLine,
-                matchKind: kind
-            ))
+                score: result.score,
+                snippet: snippet?.text ?? note.searchPreview,
+                matchedLineNumber: snippet?.lineNumber,
+                matchKind: result.kind
+            )
         }
-
-        return Array(
-            results
-                .sorted { lhs, rhs in
-                    if lhs.score != rhs.score { return lhs.score > rhs.score }
-                    return lhs.note.modifiedAt > rhs.note.modifiedAt
-                }
-                .prefix(40)
-        )
     }
 
-    private func firstNonEmptyPreview(of content: String) -> String {
-        for rawLine in content.components(separatedBy: .newlines) {
-            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty || trimmed.hasPrefix("#") || trimmed == "---" { continue }
-            return String(trimmed.prefix(140))
-        }
-        return ""
-    }
-
-    private func extractSnippet(from content: String, around lowerRange: Range<String.Index>) -> (String, Int) {
+    private func extractSnippet(from content: String, around range: Range<String.Index>) -> (text: String, lineNumber: Int) {
         // Compute line number and extract the matching line + brief context
-        let prefix = content[..<lowerRange.lowerBound]
-        let lineNumber = prefix.reduce(into: 1) { count, ch in if ch == "\n" { count += 1 } }
+        let prefix = content[..<range.lowerBound]
+        let lineNumber = prefix.reduce(into: 1) { count, ch in if ch.isNewline { count += 1 } }
 
-        let lineStart = content[..<lowerRange.lowerBound].lastIndex(of: "\n").map { content.index(after: $0) } ?? content.startIndex
-        let lineEnd = content[lowerRange.lowerBound...].firstIndex(of: "\n") ?? content.endIndex
-        let line = String(content[lineStart..<lineEnd]).trimmingCharacters(in: .whitespaces)
+        let lineStart = prefix.lastIndex(where: \.isNewline).map { content.index(after: $0) } ?? content.startIndex
+        let lineEnd = content[range.lowerBound...].firstIndex(where: \.isNewline) ?? content.endIndex
+        let line = content[lineStart..<lineEnd]
 
         if line.count <= 150 {
-            return (line, lineNumber)
+            return (line.trimmingCharacters(in: .whitespaces), lineNumber)
         }
-        let offset = content.distance(from: lineStart, to: lowerRange.lowerBound)
-        let startOffset = max(0, offset - 50)
-        let startIdx = line.index(line.startIndex, offsetBy: min(startOffset, line.count))
-        let endIdx = line.index(startIdx, offsetBy: min(140, line.distance(from: startIdx, to: line.endIndex)))
-        let prefixDots = startOffset > 0 ? "…" : ""
+        let startIdx = line.index(range.lowerBound, offsetBy: -50, limitedBy: lineStart) ?? lineStart
+        let endIdx = line.index(startIdx, offsetBy: 140, limitedBy: lineEnd) ?? lineEnd
+        let prefixDots = startIdx > lineStart ? "…" : ""
         let suffixDots = endIdx < line.endIndex ? "…" : ""
         return ("\(prefixDots)\(line[startIdx..<endIdx])\(suffixDots)", lineNumber)
     }

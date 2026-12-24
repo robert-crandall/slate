@@ -143,7 +143,7 @@ struct InspectorView: View {
                                         store.selectNote(linkNote)
                                     } label: {
                                         VStack(alignment: .leading, spacing: 1) {
-                                            Text(linkNote.title)
+                                            Text(linkNote.displayTitle)
                                                 .font(.system(size: 12.5, weight: .medium))
                                                 .foregroundStyle(palette.accent)
                                                 .lineLimit(1)

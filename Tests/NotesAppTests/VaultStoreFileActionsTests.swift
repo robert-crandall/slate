@@ -2005,6 +2005,102 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(store.selectedNoteID, "Team/Plan.md")
     }
 
+    func testVisibleSearchFindsAddressesAndRefreshesAfterEditing() throws {
+        let source = "# Contacts\n\nme&#0000064;example.com\nhttps&#x3a;//www&#0000046;example.org\n"
+        let url = try writeNote("Contacts.md", content: source)
+        let store = makeStore()
+        let email = store.search(query: "ME@example.com", includeArchived: false).first
+        XCTAssertEqual(email?.id, "Contacts.md")
+        XCTAssertEqual(email?.matchedLineNumber, 3)
+        XCTAssertEqual(email?.snippet, "me@example.com")
+        let web = store.search(query: "Contacts https://www.example.org", includeArchived: false).first
+        XCTAssertEqual(web?.matchedLineNumber, 4)
+        XCTAssertEqual(web?.snippet, "https://www.example.org")
+        XCTAssertTrue(store.search(query: "me@example.com missing", includeArchived: false).isEmpty)
+        XCTAssertEqual(store.search(query: "", includeArchived: false).first?.snippet, "me@example.com")
+        store.noteListFilterText = "me@example.com"
+        XCTAssertEqual(store.filteredNotesForMiddlePane.first?.previewSnippet, "me@example.com https://www.example.org")
+        XCTAssertEqual(store.selectedNote?.content, source)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), source)
+
+        store.updateEditorText("**,**&#111;x")
+        XCTAssertTrue(store.flushPendingSave())
+        XCTAssertTrue(store.search(query: "me@example.com", includeArchived: false).isEmpty)
+        XCTAssertEqual(store.search(query: "ox", includeArchived: false).first?.snippet, "**,**ox")
+        XCTAssertEqual(store.selectedNote?.previewSnippet, "**,**ox")
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "**,**&#111;x")
+    }
+
+    func testVisibleSearchDecodesReferencesBeforeCombiningMarks() throws {
+        try writeNote("Accent.md", content: "**,**&#101;\u{0301}lan")
+        let store = makeStore()
+        XCTAssertEqual(store.search(query: "élan", includeArchived: false).first?.snippet, "**,**élan")
+        XCTAssertEqual(store.search(query: "", includeArchived: false).first?.snippet, "**,**élan")
+        XCTAssertEqual(store.filteredNotesForMiddlePane.first?.previewSnippet, "**,**élan")
+    }
+
+    func testVisibleSearchShowsFirstQueryTermForPathMatchesAndFirstRequiredBodyTermOtherwise() throws {
+        try writeNote("Projects/Roadmap.md", content: "Introduction\nProjects due in May")
+        let store = makeStore()
+        let path = store.search(query: "projects roadmap", includeArchived: false).first
+        XCTAssertEqual(path?.matchedLineNumber, 2)
+        XCTAssertEqual(path?.snippet, "Projects due in May")
+        let mixed = store.search(query: "projects introduction", includeArchived: false).first
+        XCTAssertEqual(mixed?.matchedLineNumber, 1)
+        XCTAssertEqual(mixed?.snippet, "Introduction")
+    }
+
+    func testVisibleSearchFiltersNonbreakingSpacesWithoutChangingPreview() throws {
+        try writeNote("Distance.md", content: "10&nbsp;km")
+        let store = makeStore()
+        store.noteListFilterText = "10 km"
+        XCTAssertEqual(store.filteredNotesForMiddlePane.first?.previewSnippet, "10\u{A0}km")
+    }
+
+    func testVisibleSearchUsesDecodedTitleWithoutChangingPathsOrParsingDecodedMarkers() throws {
+        let id = "Rock &amp; Roll.md"
+        try writeNote(id, content: "# Rock &#38; Roll\n&#35; intro &lt;one&gt;\n&#45; two")
+        let store = makeStore()
+        let result = store.search(query: "rock & roll", includeArchived: false).first
+        XCTAssertEqual(result?.matchKind, .title)
+        XCTAssertEqual(result?.note.displayTitle, "Rock & Roll")
+        XCTAssertEqual(result?.snippet, "# Rock & Roll")
+        XCTAssertEqual(result?.note.title, "Rock &amp; Roll")
+        XCTAssertEqual(store.wikiLinks.resolve("Rock &amp; Roll"), id)
+        XCTAssertNil(store.wikiLinks.resolve("Rock & Roll"))
+        let path = store.search(query: id, includeArchived: false).first
+        XCTAssertEqual(path?.matchKind, .path)
+        XCTAssertEqual(path?.matchedLineNumber, 1)
+        XCTAssertEqual(path?.snippet, "# Rock & Roll")
+        XCTAssertEqual(store.search(query: "", includeArchived: false).first?.snippet, "# intro <one>")
+        store.noteListFilterText = "Rock & Roll"
+        XCTAssertEqual(store.filteredNotesForMiddlePane.first?.previewSnippet, "# intro <one> - two")
+    }
+
+    func testVisibleSearchSkipsDecodedBlankLinesInBothPreviews() throws {
+        try writeNote("Blanks.md", content: "&#32;\n&#32;\nActual text\nSecond line")
+        let store = makeStore()
+        XCTAssertEqual(store.search(query: "", includeArchived: false).first?.snippet, "Actual text")
+        XCTAssertEqual(store.filteredNotesForMiddlePane.first?.previewSnippet, "Actual text Second line")
+    }
+
+    func testVisibleSearchDecodesOnceAndLeavesInvalidAndEscapedReferencesAlone() throws {
+        let literals = #"&copy; &#xZZ; &#12 &#0; &#xD800; &#1114112; &#00000064; \&amp;"#
+        try writeNote("Symbols.md", content: #"&quot;A&apos;s&quot;&nbsp;&#X1F600; &amp;lt; \\&amp; "# + literals)
+        let store = makeStore()
+        let expected = "\"A's\"\u{A0}\u{1F600} &lt; \\\\& " + literals
+        XCTAssertEqual(store.selectedNote?.previewSnippet, expected)
+        XCTAssertEqual(store.search(query: "A's", includeArchived: false).first?.snippet, expected)
+    }
+
+    func testVisibleSearchCentersLongSnippetInOriginalCaseOnTheSourceLine() throws {
+        let padding = String(repeating: "&#x130;", count: 100)
+        try writeNote("Long.md", content: "First&#10;line\r\n\(padding)Me&#64;Example.com\(String(repeating: ".", count: 100))")
+        let result = makeStore().search(query: "me@example.com", includeArchived: false).first
+        XCTAssertEqual(result?.matchedLineNumber, 2)
+        XCTAssertTrue(result?.snippet.contains("Me@Example.com") == true)
+    }
+
     func testWikiLinkRefreshPreservesCurrentEditsAndFallsBackToArchive() throws {
         try writeNote("Work/Note.md")
         try writeNote("_archive/Note.md")
