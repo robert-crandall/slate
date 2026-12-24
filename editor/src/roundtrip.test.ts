@@ -57,10 +57,22 @@ describe("vendored @lydie/markdown round-trip guarantees", () => {
     expect(parse(toggled.source).doc.toJSON()).toEqual(doc);
   });
 
+  test("clearing a tab-separated task leaves its empty parent untouched", () => {
+    const original = parse("- [ ] \t\n  - [ ]\tBuy");
+    const doc = original.doc.toJSON();
+    const parent = doc.content[0].content[0];
+    parent.content[1].content[0].content[0] = { type: "paragraph" };
+    const result = save({ original, doc });
+    expect(result.source).toBe("- [ ] \t\n  - [ ] ");
+    expect(result.verified).toBe(true);
+  });
+
   test.each([
     ["- [ ]\n- [ ] milk\n\n[x]: /guide", "- [x] \n- [ ] milk\n\n[x]: /guide"],
     ["- [ ]\t", "- [x] "],
-  ])("toggling an empty task saves a space and reopens as checked: %s", (source, expected) => {
+    ["- [ ] \t", "- [x] "],
+    ["- [ ] Email a&#64;example.org", "- [x] Email a&#64;example.org"],
+  ])("toggling a task preserves the label and reopens as checked: %s", (source, expected) => {
     const original = parse(source);
     const doc = original.doc.toJSON();
     const item = doc.content[0].content[0];

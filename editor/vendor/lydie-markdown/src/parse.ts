@@ -568,9 +568,10 @@ function list(ctx: Ctx, node: M.List): Out {
       if (first && first.type !== "paragraph") throw new Escalate("list-item-start");
       let [children, childSpans] = blockChildren(ctx, item.children, true);
       if (allTasks && first && childSpans?.[0]) {
-        // GFM can include the checkbox in the paragraph when the label starts with formatting.
+        // GFM can include the checkbox in the paragraph or omit positions on autolinks.
+        const label = childSpans[0];
         const inline = first.children[0];
-        childSpans[0].from = inline ? start(ctx, inline) : childSpans[0].to;
+        label.from = inline ? Math.max(label.from, start(ctx, inline)) : label.to;
       } else if (!allTasks && item.checked !== null && item.checked !== undefined && children[0]) {
         // A checkbox in a list that is not entirely a task list stays verbatim at the start of the item.
         const box = /\[[ xX]\][ \t]?/.exec(itemSource.slice(check ? check.index : 0));

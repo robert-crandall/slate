@@ -549,7 +549,7 @@ function spliceContainer(edited: Node, orig: Node, span: Span, ctx: SpliceCtx): 
     const toggled = edited.attrs.checked !== orig.attrs.checked;
     if (toggled) pre = pre.replace(/\[[ xX]\]/, edited.attrs.checked ? "[x]" : "[ ]");
     const empty = edited.firstChild!.content.size === 0;
-    if (toggled && empty) pre = pre.replace(/\]\t*$/, "] ");
+    if (empty && (toggled || orig.firstChild!.content.size > 0)) pre = pre.replace(/\][ \t]*$/, "] ");
     else if (!empty && pre.endsWith("]")) pre += " ";
   } else if (edited.type === schema.nodes.callout && !deepEqual(edited.attrs, orig.attrs)) {
     const at = pre.indexOf("[!");
