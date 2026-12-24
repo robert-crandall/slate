@@ -656,10 +656,14 @@ final class VaultStore {
             inVaultRoot: vaultURL, operationName: openSelection == nil ? "reloading the note" : "opening a note",
             purpose: .navigation, gate: gate
         ) { [weak self] in
-            gate.openSelection?()
-            if let fallback = gate.reloadWithFallback {
-                self?.reindexVault(autoSelectFallback: fallback)
-            }
+            self?.applyNavigation(gate)
+        }
+    }
+
+    private func applyNavigation(_ gate: FlushGate) {
+        gate.openSelection?()
+        if let fallback = gate.reloadWithFallback {
+            reindexVault(autoSelectFallback: fallback)
         }
     }
 
@@ -897,6 +901,7 @@ final class VaultStore {
         guard activeEditorToggleToken == nil else { return }
         if editorSurfaceMode == .wysiwyg {
             let token = UUID()
+            let generation = editorLoadGeneration
             activeEditorToggleToken = token
             editorController.setReadOnly(true, finishingEdits: true)
             let timeoutTask = Task { @MainActor [weak self] in
@@ -916,6 +921,13 @@ final class VaultStore {
                     return
                 }
                 self.flushPendingSave()
+                // The toggle already flushed this document. Detaching WebKit can fail the pending reload.
+                if let gate = self.navigationFlush, !gate.completed, gate.reloadWithFallback != nil,
+                   !self.isSwitchingVault, generation == self.editorLoadGeneration,
+                   self.isCurrentEditor(for: gate) {
+                    gate.completed = true
+                    self.applyNavigation(gate)
+                }
                 self.switchEditor(to: .source)
             }
         } else {
@@ -1010,6 +1022,7 @@ final class VaultStore {
 
     private func discardRevertedDraft(for noteID: String) {
         guard failedSaveDrafts.removeValue(forKey: noteID) != nil else { return }
+        if errorBanner?.failedDraftID == noteID { errorBanner = nil }
         // The draft may have kept a deleted note indexed. Flush pending edits before replacing it.
         reloadVault(autoSelectFallback: selectedNoteID != nil)
     }
@@ -1143,7 +1156,8 @@ final class VaultStore {
                     } else {
                         self.persistText(draft, forNoteID: noteID)
                     }
-                }
+                },
+                failedDraftID: noteID
             )
             return false
         }
@@ -2236,8 +2250,18 @@ final class VaultStore {
     @MainActor
     private final class FlushGate {
         var completed = false
+        var startSelectedID: String?
+        var startLoadGen = 0
         var reloadWithFallback: Bool?
         var openSelection: (@MainActor () -> Void)?
+    }
+
+    private func isCurrentEditor(for gate: FlushGate) -> Bool {
+        guard editorLoadGeneration == gate.startLoadGen else { return false }
+        if selectedNoteID == gate.startSelectedID { return true }
+        guard let id = gate.startSelectedID,
+              case .note(let recoveryID) = recoveryTarget(for: id, generation: gate.startLoadGen) else { return false }
+        return selectedNoteID == recoveryID
     }
 
     private func withFlushedEdits(
@@ -2346,8 +2370,8 @@ final class VaultStore {
             editorController.setReadOnly(true, finishingEdits: true)
         }
 
-        let startSelectedID = selectedNoteID
-        let startLoadGen = editorLoadGeneration
+        gate.startSelectedID = selectedNoteID
+        gate.startLoadGen = editorLoadGeneration
         let timeout = flushTimeoutDuration
         let timeoutTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: timeout)
@@ -2370,7 +2394,7 @@ final class VaultStore {
             defer {
                 // A replacement document enables editing when it loads, not
                 // while the outgoing document is still visible in WebKit.
-                if lockRealEditor, self?.editorLoadGeneration == startLoadGen {
+                if lockRealEditor, self?.editorLoadGeneration == gate.startLoadGen {
                     self?.editorController.setReadOnly(false)
                 }
             }
@@ -2387,14 +2411,7 @@ final class VaultStore {
                 )
                 return
             }
-            if self.selectedNoteID != startSelectedID,
-               self.editorLoadGeneration == startLoadGen, let startSelectedID,
-               case .note(let recoveryID) = self.recoveryTarget(for: startSelectedID, generation: startLoadGen),
-               self.selectedNoteID == recoveryID {
-                if purpose != .mutation { runGuarded() }
-                return
-            }
-            if self.selectedNoteID != startSelectedID || self.editorLoadGeneration != startLoadGen {
+            guard self.isCurrentEditor(for: gate) else {
                 self.errorBanner = ErrorBanner(
                     summary: "Note changed while saving before \(operationName)",
                     details: "Another note was opened while pending edits were flushing. No files were moved.",
@@ -2402,6 +2419,7 @@ final class VaultStore {
                 )
                 return
             }
+            if purpose == .mutation && self.selectedNoteID != gate.startSelectedID { return }
             runGuarded()
         }
     }

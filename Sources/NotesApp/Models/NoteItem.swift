@@ -327,6 +327,7 @@ struct ErrorBanner: Identifiable, Equatable {
     let summary: String
     let details: String
     let retryAction: (@MainActor () -> Void)?
+    var failedDraftID: String?
 
     static func == (lhs: ErrorBanner, rhs: ErrorBanner) -> Bool {
         lhs.id == rhs.id && lhs.summary == rhs.summary && lhs.details == rhs.details
