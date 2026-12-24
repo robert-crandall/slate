@@ -263,8 +263,8 @@ final class VaultStore {
         let trimmed = noteListFilterText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return base }
         return base.filter { note in
-            note.displayTitle.range(of: trimmed, options: .caseInsensitive) != nil ||
-            note.previewSnippet.range(of: trimmed, options: .caseInsensitive) != nil
+            note.displayTitle.localizedCaseInsensitiveContains(trimmed) ||
+            note.previewSnippet.localizedCaseInsensitiveContains(trimmed)
         }
     }
 
@@ -3541,7 +3541,9 @@ final class VaultStore {
             if content.contains(query) {
                 bodyTerm = query
                 score += (score == 0 ? 150 : 60)
-            } else if score == 0 && terms.count > 1 {
+            } else if score > 0 && terms.count > 1 {
+                bodyTerm = terms.first
+            } else if terms.count > 1 {
                 // Show the first term needed from the body, not a repeated title.
                 for term in terms where !matchesTitleOrPath(term) {
                     guard content.contains(term) else { continue noteLoop }

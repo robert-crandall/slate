@@ -2031,6 +2031,32 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "**,**&#111;x")
     }
 
+    func testVisibleSearchDecodesReferencesBeforeCombiningMarks() throws {
+        try writeNote("Accent.md", content: "**,**&#101;\u{0301}lan")
+        let store = makeStore()
+        XCTAssertEqual(store.search(query: "élan", includeArchived: false).first?.snippet, "**,**élan")
+        XCTAssertEqual(store.search(query: "", includeArchived: false).first?.snippet, "**,**élan")
+        XCTAssertEqual(store.filteredNotesForMiddlePane.first?.previewSnippet, "**,**élan")
+    }
+
+    func testVisibleSearchShowsFirstQueryTermForPathMatchesAndFirstRequiredBodyTermOtherwise() throws {
+        try writeNote("Projects/Roadmap.md", content: "Introduction\nProjects due in May")
+        let store = makeStore()
+        let path = store.search(query: "projects roadmap", includeArchived: false).first
+        XCTAssertEqual(path?.matchedLineNumber, 2)
+        XCTAssertEqual(path?.snippet, "Projects due in May")
+        let mixed = store.search(query: "projects introduction", includeArchived: false).first
+        XCTAssertEqual(mixed?.matchedLineNumber, 1)
+        XCTAssertEqual(mixed?.snippet, "Introduction")
+    }
+
+    func testVisibleSearchFiltersNonbreakingSpacesWithoutChangingPreview() throws {
+        try writeNote("Distance.md", content: "10&nbsp;km")
+        let store = makeStore()
+        store.noteListFilterText = "10 km"
+        XCTAssertEqual(store.filteredNotesForMiddlePane.first?.previewSnippet, "10\u{A0}km")
+    }
+
     func testVisibleSearchUsesDecodedTitleWithoutChangingPathsOrParsingDecodedMarkers() throws {
         let id = "Rock &amp; Roll.md"
         try writeNote(id, content: "# Rock &#38; Roll\n&#35; intro &lt;one&gt;\n&#45; two")
@@ -2044,7 +2070,9 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertNil(store.wikiLinks.resolve("Rock & Roll"))
         let path = store.search(query: id, includeArchived: false).first
         XCTAssertEqual(path?.matchKind, .path)
-        XCTAssertEqual(path?.snippet, "# intro <one>")
+        XCTAssertEqual(path?.matchedLineNumber, 1)
+        XCTAssertEqual(path?.snippet, "# Rock & Roll")
+        XCTAssertEqual(store.search(query: "", includeArchived: false).first?.snippet, "# intro <one>")
         store.noteListFilterText = "Rock & Roll"
         XCTAssertEqual(store.filteredNotesForMiddlePane.first?.previewSnippet, "# intro <one> - two")
     }

@@ -63,7 +63,7 @@ private extension String {
         guard contains("&") else { return self }
         // Consume escaped backslashes and ampersands before matching references.
         let reference = #/\\[\\&]|&(amp|lt|gt|quot|apos|nbsp|#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6});/#
-        return replacing(reference) { match in
+        return replacing(reference.matchingSemantics(.unicodeScalar)) { match in
             guard let name = match.1 else { return String(match.0) }
             switch name {
             case "amp": return "&"
