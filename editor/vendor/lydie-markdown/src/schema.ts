@@ -18,11 +18,7 @@ export const schema = new Schema({
     },
     bulletList: { group: "block", content: "listItem+" },
     orderedList: { group: "block", content: "listItem+", attrs: { start: { default: 1 } } },
-    listItem: {
-      content: "paragraph block*",
-      defining: true,
-      attrs: { markdownCheckbox: { default: null } },
-    },
+    listItem: { content: "paragraph block*", defining: true },
     taskList: { group: "block", content: "taskItem+" },
     taskItem: {
       content: "paragraph block*",
@@ -118,10 +114,7 @@ export const schema = new Schema({
     column: { content: "block+", isolating: true, attrs: { width: { default: null } } },
     // Verbatim source of anything without a node of its own (HTML, definitions, comments, ...).
     rawBlock: { group: "block", ...atom, attrs: { source: { default: "" } } },
-    rawInline: {
-      group: "inline", inline: true, ...atom,
-      attrs: { source: { default: "" }, markdownCheckbox: { default: null } },
-    },
+    rawInline: { group: "inline", inline: true, ...atom, attrs: { source: { default: "" } } },
   },
   marks: {
     link: { attrs: { href: { default: "" }, title: { default: null }, angle: { default: false } }, inclusive: false, excludes: "link unlinked" },

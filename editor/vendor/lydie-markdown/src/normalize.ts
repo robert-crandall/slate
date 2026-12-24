@@ -60,22 +60,13 @@ export function asParagraph(node: Node): Node {
   return schema.nodes.paragraph.create(null, node);
 }
 
-// Like row IDs, checkbox provenance is not part of Markdown equality.
-const literalCheckboxes = new WeakMap<Node, { type: string; source: string }>();
-
-// Only promote a parser-confirmed checkbox whose literal prefix is still intact.
+// The separator distinguishes a mixed-list checkbox from a shortcut reference.
 export function taskFromBullet(item: Node): Node | null {
   const label = item.firstChild!;
   const box = label.firstChild;
-  if (!box || box.marks.length || (!box.isText && box.type.name !== "rawInline")) return null;
-  const source = box.text ?? box.attrs.source;
-  const marker = /^\[([ xX])\]([ \t]?)$/.exec(source);
+  if (box?.type.name !== "rawInline" || box.marks.length) return null;
+  const marker = /^\[([ xX])\][ \t]$/.exec(box.attrs.source);
   if (!marker) return null;
-  if (box.isText || !marker[2]) {
-    const bare = box.attrs.markdownCheckbox ?? item.attrs.markdownCheckbox ?? literalCheckboxes.get(item);
-    if (label.childCount !== 1 && !box.attrs.markdownCheckbox) return null;
-    if (bare?.type !== box.type.name || bare.source !== source) return null;
-  }
   const checked = marker[1] !== " ";
   const content = item.content.replaceChild(0, label.copy(label.content.cut(box.nodeSize)));
   return item.type.schema.nodes.taskItem.create({ checked }, content);
@@ -149,11 +140,6 @@ function normalizeNode(node: Node, parent: Node | null): Node {
   if (!kept.length) kept = [schema.nodes.paragraph.create()];
   if (isItem && kept[0]!.type !== schema.nodes.paragraph)
     kept.unshift(schema.nodes.paragraph.create());
-  if (node.type === schema.nodes.listItem && node.attrs.markdownCheckbox != null) {
-    const bullet = node.type.create(null, kept);
-    literalCheckboxes.set(bullet, node.attrs.markdownCheckbox);
-    return bullet;
-  }
   if (node.type === schema.nodes.tableRow && node.attrs.markdownRow != null) {
     const row = node.type.create(null, kept);
     rowIds.set(row, node.attrs.markdownRow);

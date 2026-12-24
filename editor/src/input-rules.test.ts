@@ -4,7 +4,7 @@ import { history, undo } from "@tiptap/pm/history";
 import { Fragment, Slice } from "@tiptap/pm/model";
 import { CellSelection } from "@tiptap/pm/tables";
 import { parse, save } from "../vendor/lydie-markdown/src/index";
-import { buildExtensions, checkboxProvenance } from "./extensions";
+import { buildExtensions } from "./extensions";
 import { changeLink, linkTarget } from "./labeled-link";
 import { loadNoteContent } from "./load-note";
 import { completeWikiLink, wikiTrigger } from "./wiki-link";
@@ -19,11 +19,9 @@ function createEditor(source = "") {
     }),
     content: original.doc.toJSON(),
   });
-  // Unmounted editors don't install input rules or normalization plugins.
+  // Unmounted editors don't install input rules or code block normalization.
   for (const plugin of editor.extensionManager.plugins) {
-    if (plugin.props.handleTextInput || plugin.props.nodeViews?.codeBlock || plugin === checkboxProvenance) {
-      editor.registerPlugin(plugin);
-    }
+    if (plugin.props.handleTextInput || plugin.props.nodeViews?.codeBlock) editor.registerPlugin(plugin);
   }
   return { editor, original };
 }
@@ -402,9 +400,7 @@ test.each([
 ])("closing a typed link for %s after pasting %s", (label, url, suffix) => {
   const { editor, original } = createEditor();
   for (const plugin of editor.extensionManager.plugins) {
-    if (plugin.spec.appendTransaction && !plugin.props.nodeViews?.codeBlock && plugin !== checkboxProvenance) {
-      editor.registerPlugin(plugin);
-    }
+    if (plugin.spec.appendTransaction && !plugin.props.nodeViews?.codeBlock) editor.registerPlugin(plugin);
   }
   type(editor, `[${label}](`);
   if (!paste(editor, url)) {
@@ -1201,6 +1197,16 @@ test.each([
   expect(list.firstChild!.textContent).toBe(edited);
 });
 
+test("Space completes an existing bare [ ] in a mixed list", () => {
+  const { editor, original } = createEditor("- [ ]\n- plain");
+  editor.commands.selectTextblockEnd();
+  type(editor, " ");
+  expect(editor.isActive("taskItem", { checked: false })).toBe(true);
+  const saved = save({ original, doc: editor.getJSON() });
+  expect(saved.verified).toBe(true);
+  expect(createEditor(saved.source).editor.getJSON()).toEqual(editor.getJSON());
+});
+
 test.each(["[]", "[ ]", "[x]"])("typing %s and saving before adding text keeps the checkbox", marker => {
   const { editor, original } = createEditor();
   type(editor, marker + " ");
@@ -1256,15 +1262,11 @@ test.each([
    "+  __same__  \r\n- [ ] todo\r\n  *  _child_\r\n+ **same**\r\n  -  child  \r\n"],
   ["*  __same__\n* todo\n* **same**  ", "*  __same__\n- [ ] todo\n* **same**  "],
   ["- [x] done\n- todo", "- [x] done\n- [ ] todo"],
-  ["- [x]\n  __label__\n- todo", "- [x]\n  __label__\n- [ ] todo"],
-  ["- [ ]\n  __label__\n- todo", "- [ ]\n  __label__\n- [ ] todo"],
+  ["- [x]\tdone\n- todo", "- [x]\tdone\n- [ ] todo"],
   ["*  [x]   _done_  \n* todo", "*  [x]   _done_  \n* [ ] todo"],
   ["+ todo\n+ [X] __done__\n  *  child", "+ [ ] todo\n+ [X] __done__\n  *  child"],
-  ["- [ ]\n  + child\n- todo\n- [X]", "- [ ]\n  + child\n- [ ] todo\n- [X]"],
-  ["- \\[x]\n- todo\n- \\[ ] literal", "- \\[x]\n* [ ] todo\n- \\[ ] literal"],
-  ["- [x]\n- todo\n- \\[x]", "* [x]\n* [ ] todo\n- \\[x]"],
+  ["- \\[x] done\n- todo\n- \\[ ] literal", "- \\[x] done\n* [ ] todo\n- \\[ ] literal"],
   ["- [x]\n- todo\n\n[x]: /guide", "- [x]\n* [ ] todo\n\n[x]: /guide"],
-  ["- [x] \n- todo\n\n[x]: /guide", "- [x] \n- [ ] todo\n\n[x]: /guide"],
   ["- [x] __done__\n- plain\n- todo\n- [ ] later", "- [x] __done__\n- plain\n* [ ] todo\n* [ ] later"],
   ["- [X] __done__\n- [ ] next\n- todo\n-  _plain_", "- [X] __done__\n- [ ] next\n- [ ] todo\n*  _plain_"],
   ["* [x] __prior__\n- todo\n-  _next_", "* [x] __prior__\n* [ ] todo\n-  _next_"],
@@ -1284,12 +1286,10 @@ test.each([
 });
 
 test.each([
-  [" ", "\\[x]", ""],
-  [" ", "[x]", "\n\n[x]: /guide"],
-  ["\n  ", "\\[x]", ""],
-  ["\n  ", "[x]", "\n\n[x]: /guide"],
-])("deleting a mixed checkbox preserves its label: [x]%s%s", (separator, label, definitions) => {
-  const { editor, original } = createEditor("- [x]" + separator + label + "\n- todo" + definitions);
+  ["\\[x]", ""],
+  ["[x]", "\n\n[x]: /guide"],
+])("deleting a mixed checkbox preserves its label: [x] %s", (label, definitions) => {
+  const { editor, original } = createEditor("- [x] " + label + "\n- todo" + definitions);
   editor.view.dispatch(editor.state.tr.delete(3, 4));
   const autosave = save({ original, doc: editor.getJSON() });
   expect(autosave.verified).toBe(true);
@@ -1298,27 +1298,14 @@ test.each([
   expectListSave(editor, autosave.parse, "- " + label + "\n* [ ] todo" + definitions);
 });
 
-test("retyping a bare checkbox after saving keeps the escaped text when a sibling converts", () => {
-  const { editor, original } = createEditor("- [x]\n- todo");
-  editor.view.dispatch(editor.state.tr.delete(4, 5));
-  const deleted = save({ original, doc: editor.getJSON() });
-  expect(deleted.verified).toBe(true);
-  editor.view.dispatch(editor.state.tr.insertText("x", 4));
-  const retyped = save({ original: deleted.parse, doc: editor.getJSON() });
-  expect(retyped.verified).toBe(true);
-  expect(retyped.source).toBe("- \\[x]\n- todo");
+test("a marked checkbox stays in its bullet when a sibling converts", () => {
+  const { editor } = createEditor("- [x] done\n- todo");
+  editor.commands.setTextSelection({ from: 3, to: 4 });
+  editor.commands.setBold();
+  const marked = editor.state.doc.firstChild!.firstChild!;
   typeAtBullet(editor, "todo", "[ ] ");
-  expectListSave(editor, retyped.parse, "- \\[x]\n* [ ] todo");
-});
-
-test("undo after saving a conversion keeps the newline between a checkbox and its label", () => {
-  const { editor, original } = createEditor("- [x]\n  done\n- todo");
-  editor.registerPlugin(history());
-  typeAtBullet(editor, "todo", "[ ] ");
-  const converted = save({ original, doc: editor.getJSON() });
-  expect(converted.verified).toBe(true);
-  expect(editor.commands.undo()).toBe(true);
-  expectListSave(editor, converted.parse, "- [x]\n  done\n- \\[ ] todo");
+  expect(editor.isActive("taskItem")).toBe(true);
+  expect(editor.state.doc.firstChild!.firstChild!.eq(marked)).toBe(true);
 });
 
 test("editing a mixed checkbox label keeps one marker and the original children", () => {
@@ -1338,12 +1325,12 @@ test("typing a task and label in an empty bullet preserves the surrounding lines
 });
 
 test("splitting bullets promotes both checkbox fragments in the same undo step", () => {
-  const { editor } = createEditor("- [x] done\n  - child\n- todo\n- [ ]");
+  const { editor } = createEditor("- [x] done\n  - child\n- todo\n- [ ] later");
   editor.registerPlugin(history());
   typeAtBullet(editor, "todo", "[x]");
   const literal = editor.state.tr.insertText(" ").doc;
   type(editor, " ");
-  expect(editor.getJSON()).toEqual(createEditor("- [x] done\n  - child\n- [x] todo\n- [ ]").editor.getJSON());
+  expect(editor.getJSON()).toEqual(createEditor("- [x] done\n  - child\n- [x] todo\n- [ ] later").editor.getJSON());
   expect(editor.commands.undo()).toBe(true);
   expect(editor.state.doc.eq(literal)).toBe(true);
 });

@@ -604,7 +604,7 @@ function inlineAtom(
     case "footnoteReference":
       return `[^${node.attrs.label as string}]`;
     case "rawInline":
-      return node.attrs.source + (node.attrs.markdownCheckbox && after ? "\n" : "");
+      return node.attrs.source as string;
     default:
       throw new Error(`cannot serialise inline node "${node.type.name}"`);
   }

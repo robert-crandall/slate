@@ -577,12 +577,7 @@ function list(ctx: Ctx, node: M.List): Out {
         const box = /\[[ xX]\][ \t]?/.exec(itemSource);
         if (!box) throw new Escalate("task-checkbox");
         const first = children[0];
-        // A newline separator isn't part of the atom. Keep its hint on the atom so deleting
-        // it cannot turn a following shortcut reference into a checkbox.
-        const rawBox = schema.nodes.rawInline.create({
-          source: box[0],
-          markdownCheckbox: !node.ordered && box[0].endsWith("]") ? { type: "rawInline", source: box[0] } : null,
-        });
+        const rawBox = schema.nodes.rawInline.create({ source: box[0] });
         children = [
           first.type.create(first.attrs, [rawBox, ...contentArray(first)]),
           ...children.slice(1),
@@ -592,12 +587,7 @@ function list(ctx: Ctx, node: M.List): Out {
         if (childSpans?.[0]) childSpans[0].from = iFrom + box.index;
       }
       const type = allTasks ? schema.nodes.taskItem : schema.nodes.listItem;
-      // Empty checkboxes have no separate atom for the hint.
-      const token = children[0]?.firstChild;
-      const bare = item.checked == null && candidates[nodes.length]!.checked != null;
-      const attrs = allTasks
-        ? { checked: item.checked === true }
-        : { markdownCheckbox: bare && token && check ? { type: token.type.name, source: `[${check[1]}]` } : null };
+      const attrs = allTasks ? { checked: item.checked === true } : null;
       nodes.push(type.create(attrs, children));
       spans.push(
         childSpans ? { from: iFrom, to: iTo, children: childSpans } : { from: iFrom, to: iTo },
