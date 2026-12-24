@@ -496,6 +496,9 @@ final class VaultStore {
         loaded.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
         let index = WikiLinkIndex(loaded)
         updateLinks?(&loaded, index, unreadable, files, images)
+        if !formattingWarnings.isEmpty {
+            formattingWarnings.formIntersection(loaded.lazy.map(\.id))
+        }
         allNotes = loaded
         wikiLinks = index
         if self.images != images {
@@ -1380,6 +1383,7 @@ final class VaultStore {
                 previousPaths[note.id].map { ($0, note.id) }
             })
             changes.moves = moves
+            formattingWarnings = Set(formattingWarnings.map { moves[$0] ?? $0 })
             let after = WikiLinkEdits.Index(
                 notes: unreadable.isEmpty ? index : WikiLinkIndex(notes, unreadable: unreadable),
                 images: images

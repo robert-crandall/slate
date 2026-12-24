@@ -14,6 +14,25 @@ describe("vendored @lydie/markdown round-trip guarantees", () => {
     { name: "opening punctuation", content: [text("a𐐀"), bold("!")], markdown: "a&#66560;**!**" },
     { name: "valid flanks", content: [text("("), bold(","), text(") ox")], markdown: "(**,**) ox" },
     { name: "shared flank", content: [bold(","), text("x"), bold("!")], markdown: "**,**&#120;**!**" },
+    { name: "literal backslash", content: [text("\\t"), bold(",")], markdown: "\\\\&#116;**,**" },
+    {
+      name: "adjacent emphasis",
+      content: [{ ...text("one"), marks: [{ type: "italic" }] }, bold(","), text("two")],
+      markdown: "*one*__,__&#116;wo",
+    },
+    {
+      name: "linked URL before punctuation",
+      content: [parse("https://example.com").doc.firstChild!.firstChild!.toJSON(), bold("!")],
+      markdown: "<https://example.com>**!**",
+    },
+    {
+      name: "marked leading break", original: "**old  \nnext**",
+      content: [{ ...br, marks: bold("x").marks }, bold("next")], markdown: "**\\\nnext**",
+    },
+    {
+      name: "formula beside emphasis", content: [math("$1"), bold("/kg")],
+      markdown: "\\$&#49;**/kg**", reopened: [text("$1"), bold("/kg")],
+    },
     { name: "escaped TeX", content: [math("\\$1")], markdown: "$\\$1$" },
     { name: "literal fallback", content: [math("$1")], markdown: "\\$1", reopened: [text("$1")] },
     {
@@ -49,9 +68,9 @@ describe("vendored @lydie/markdown round-trip guarantees", () => {
   test("a leading break in a single-line heading doesn't add a literal backslash", () => {
     const original = parse("### old\n");
     const doc = original.doc.toJSON();
-    doc.content[0].content = [br, text("next")];
+    doc.content[0].content = [{ ...br, marks: bold("x").marks }, bold("next")];
     const result = save({ original, doc });
-    expect(result.source).toBe("### next\n");
+    expect(result.source).toBe("### **next**\n");
     expect(result.verified).toBe(false);
     expect(parse(result.source).doc.textContent).toBe("next");
     expect(save({ original: result.parse, doc }).source).toBe(result.source);

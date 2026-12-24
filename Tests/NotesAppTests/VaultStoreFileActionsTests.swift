@@ -2301,6 +2301,12 @@ final class VaultStoreFileActionsTests: XCTestCase {
         send("A.md", "again", generation: store.editorLoadGeneration)
         XCTAssertNil(store.toast)
         XCTAssertEqual(try NoteFile.read(url), "again")
+        try writeNote("New/Other.md")
+        store.moveNote(try XCTUnwrap(store.selectedNote), toFolder: "New")
+        store.toast = nil
+        send("New/A.md", "moved", generation: store.editorLoadGeneration)
+        XCTAssertNil(store.toast)
+        XCTAssertEqual(try NoteFile.read(vaultRoot.appendingPathComponent("New/A.md")), "moved")
     }
 
     func testExternalChangeBeforeLateWebSaveUsesLastOpenNotRefreshedIndex() throws {

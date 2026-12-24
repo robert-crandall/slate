@@ -160,8 +160,7 @@ function heading(node: Node, ctx: SerializeCtx): string {
     const lines = escapeLineStarts(text.split("\n"));
     return joinLines([...lines, level === 1 ? "===" : "---"], ctx.prefix, ctx.eol);
   }
-  // ATX headings can't keep a leading hard break. Don't leave its marker behind.
-  const flat = text.replace(/^(?:\\\n)+/, "").replace(/\n/g, " ");
+  const flat = text.replace(/\n/g, " ");
   if (flat === "") return "#".repeat(level);
   // A trailing run of `#` after a space would be read as the closing sequence.
   const safe = flat.replace(/(^|[ \t])(#+)$/, "$1\\$2");
@@ -363,9 +362,12 @@ const DELIM: Record<string, [string, string]> = {
 
 function inlineItems(node: Node): Item[] {
   const items: Item[] = [];
-  node.forEach((child) =>
-    items.push({ node: child, marks: child.marks.filter((m) => m.type !== schema.marks.code) }),
-  );
+  node.forEach((child) => {
+    // Only levels one and two can use multiline setext headings.
+    if (!items.length && node.type === schema.nodes.heading && node.attrs.level > 2 &&
+        child.type === schema.nodes.hardBreak) return;
+    items.push({ node: child, marks: child.marks.filter((m) => m.type !== schema.marks.code) });
+  });
   return items;
 }
 
@@ -431,17 +433,22 @@ export function serializeInline(node: Node, ctx: SerializeCtx): string {
     for (const m of opening) open(m, i);
     const insideLink = stack.some(({ mark }) => mark.type === schema.marks.link);
     const after = nextChar(items, i);
-    let atom = inlineAtom(child, ctx, lastChar(out), after, insideLink);
+    const before = child.type === schema.nodes.hardBreak && opening.length ? "" : lastChar(out);
+    let atom = inlineAtom(child, ctx, before, after, insideLink);
     if (
-      closing && !opening.length && closing.type !== schema.marks.link && child.isText &&
+      !ctx.literalCode && closing && !opening.length && closing.type !== schema.marks.link && child.isText &&
       classifyCharacter(left.charCodeAt(left.length - 1)) === 2
     ) {
       atom = atom.replace(/^./u, escapeFlank);
     } else if (
-      !closing && opening.length && opening[0]!.type !== schema.marks.link &&
-      items[i - 1]?.node.isText && classifyCharacter(atom.charCodeAt(0)) === 2
+      !ctx.literalCode && !closing && opening.length && opening[0]!.type !== schema.marks.link &&
+      (items[i - 1]?.node.isText || items[i - 1]?.node.type === schema.nodes.mathInline) &&
+      classifyCharacter(atom.charCodeAt(0)) === 2
     ) {
-      out = left.replace(/.$/u, escapeFlank) + out.slice(left.length);
+      out = left.replace(/(\\?)(.)$/u, (match, slash, ch) => {
+        const escaped = escapeFlank(ch);
+        return escaped === ch ? match : slash + slash + escaped;
+      }) + out.slice(left.length);
     }
     out += atom;
   }
@@ -453,7 +460,7 @@ export function serializeInline(node: Node, ctx: SerializeCtx): string {
     let d = delim(m);
     const prev = lastChar(before);
     // Touching closing and opening markers can parse as a single delimiter run.
-    if (ctx.inTable && (prev === "*" || prev === "_") && prev === d[0] &&
+    if ((prev === "*" || prev === "_") && prev === d[0] &&
         list[i - 1]?.marks.some(mark => !mark.isInSet(list[i]!.marks))) {
       d = (prev === "*" ? "_" : "*").repeat(d.length);
     }
@@ -461,13 +468,13 @@ export function serializeInline(node: Node, ctx: SerializeCtx): string {
     const first = list[i]?.node.isText ? ((list[i]!.node.text ?? "")[0] ?? "") : "";
     const stars = m.type.name === "italic" ? "*" : "**";
     if (isAlnum(prev) || !first) return stars;
-    if (!ctx.inTable) return d;
     const end = i + runLength(list, i, m) - 1;
     const opensMark = list[end + 1]?.marks.some(mark => !mark.isInSet(list[end]!.marks));
     // Code fences separate runs.
     const opensCode = list[end + 1]?.node.marks.some(mark => mark.type === schema.marks.code);
     const next = opensMark || opensCode ? "" : nextChar(list, end);
-    return isAlnum(next) ? stars : d;
+    const last = list[end]!.node.text?.at(-1);
+    return isAlnum(next) && (!last || classifyCharacter(last.charCodeAt(0)) !== 2) ? stars : d;
   }
 }
 
@@ -519,7 +526,7 @@ function autolink(
   // A bare URL extends over following non-space text, so only write one when what follows ends it.
   const follow = next?.node.isText ? (next.node.text ?? "") : next ? "x" : "";
   const endsUrl = follow === "" || /^\s/.test(follow) || /^[).,;:!?*_~]+(\s|$)/.test(follow);
-  const bareOk = (isWs(prev) || /[*_~(]/.test(prev)) && endsUrl;
+  const bareOk = !next?.marks.length && (isWs(prev) || /[*_~(]/.test(prev)) && endsUrl;
   if (text === href) {
     if (
       bareOk &&
