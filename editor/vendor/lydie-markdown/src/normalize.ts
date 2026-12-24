@@ -178,7 +178,7 @@ function normalizeTextblock(node: Node, parent: Node | null): Node {
     if (
       !p.node.isText ||
       p.node.text === "\n" ||
-      p.marks.some((m) => m.type === schema.marks.code)
+      p.marks.some((m) => m.type === schema.marks.code || m.type === schema.marks.link)
     ) {
       trimmed.push(p);
       continue;
@@ -189,7 +189,7 @@ function normalizeTextblock(node: Node, parent: Node | null): Node {
     if (text) trimmed.push({ ...p, node: schema.text(text, p.node.marks) });
   }
   pieces = trimmed;
-  // Collapse runs of line breaks, drop breaks at the edges.
+  // A leading hard break is visible when followed by content.
   const collapsed: Piece[] = [];
   for (let i = 0; i < pieces.length; i++) {
     const p = pieces[i]!;
@@ -199,7 +199,7 @@ function normalizeTextblock(node: Node, parent: Node | null): Node {
   }
   pieces = collapsed;
   while (pieces.length && isBreak(pieces[pieces.length - 1])) pieces.pop();
-  while (pieces.length && isBreak(pieces[0])) pieces.shift();
+  while (pieces[0]?.node.text === "\n") pieces.shift();
   // Whitespace may not sit just inside emphasis delimiters.
   pieces = trimMarkEdges(pieces);
   return node.type.create(node.attrs, Fragment.fromArray(pieces.map((p) => p.node)), node.marks);

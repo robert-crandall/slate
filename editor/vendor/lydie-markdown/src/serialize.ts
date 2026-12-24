@@ -3,6 +3,7 @@
 // Every block serializer returns text whose first line carries no prefix and whose later lines
 // already carry `ctx.prefix` (the absolute container prefix: indentation, `> ` markers). That lets
 // containers mix freshly serialised children with verbatim slices of the original source.
+import { classifyCharacter } from "micromark-util-classify-character";
 import type { Mark, Node } from "prosemirror-model";
 
 import { asParagraph, escapeTablePipes, normalizeForMarkdown } from "./normalize";
@@ -159,7 +160,8 @@ function heading(node: Node, ctx: SerializeCtx): string {
     const lines = escapeLineStarts(text.split("\n"));
     return joinLines([...lines, level === 1 ? "===" : "---"], ctx.prefix, ctx.eol);
   }
-  const flat = text.replace(/\n/g, " ");
+  // ATX headings can't keep a leading hard break. Don't leave its marker behind.
+  const flat = text.replace(/^(?:\\\n)+/, "").replace(/\n/g, " ");
   if (flat === "") return "#".repeat(level);
   // A trailing run of `#` after a space would be read as the closing sequence.
   const safe = flat.replace(/(^|[ \t])(#+)$/, "$1\\$2");
@@ -346,6 +348,12 @@ function isAlnum(ch: string): boolean {
 
 type Item = { node: Node; marks: readonly Mark[] };
 
+// A character reference puts punctuation next to the delimiter without changing the text.
+// Micromark sees UTF-16 units, but the reference must encode the whole code point.
+function escapeFlank(ch: string): string {
+  return classifyCharacter(ch.charCodeAt(0)) ? ch : `&#${ch.codePointAt(0)};`;
+}
+
 const DELIM: Record<string, [string, string]> = {
   bold: ["**", "**"],
   italic: ["*", "*"],
@@ -394,6 +402,8 @@ export function serializeInline(node: Node, ctx: SerializeCtx): string {
     const { node: child, marks } = items[i]!;
     let keep = 0;
     while (keep < stack.length && marks.some((m) => m.eq(stack[keep]!.mark))) keep++;
+    const closing = stack[keep]?.mark;
+    const left = out;
     closeFrom(keep);
 
     // Autolinks: a link whose only content is its own URL is written without brackets.
@@ -421,7 +431,19 @@ export function serializeInline(node: Node, ctx: SerializeCtx): string {
     for (const m of opening) open(m, i);
     const insideLink = stack.some(({ mark }) => mark.type === schema.marks.link);
     const after = nextChar(items, i);
-    out += inlineAtom(child, ctx, lastChar(out), after, insideLink);
+    let atom = inlineAtom(child, ctx, lastChar(out), after, insideLink);
+    if (
+      closing && !opening.length && closing.type !== schema.marks.link && child.isText &&
+      classifyCharacter(left.charCodeAt(left.length - 1)) === 2
+    ) {
+      atom = atom.replace(/^./u, escapeFlank);
+    } else if (
+      !closing && opening.length && opening[0]!.type !== schema.marks.link &&
+      items[i - 1]?.node.isText && classifyCharacter(atom.charCodeAt(0)) === 2
+    ) {
+      out = left.replace(/.$/u, escapeFlank) + out.slice(left.length);
+    }
+    out += atom;
   }
   closeFrom(0);
   return out;
@@ -553,7 +575,7 @@ function inlineAtom(
       return escapeText(text, ctx, before, after, insideLink);
     }
     case "hardBreak":
-      return ctx.hints?.hardBreak === "  " ? "  \n" : "\\\n";
+      return before && before !== "\n" && ctx.hints?.hardBreak === "  " ? "  \n" : "\\\n";
     case "image": {
       const alt = ((node.attrs.alt as string | null) ?? "").replace(/([\\[\]])/g, "\\$1");
       const title = node.attrs.title as string | null;
@@ -562,6 +584,10 @@ function inlineAtom(
     case "wikiLink":
       return wikiSyntax(node, ctx.inTable);
     case "mathInline":
+      // A leading dollar merges with the opener. TeX's \$ would add a literal
+      // backslash to the editor's formula, so keep the typed text instead.
+      if (node.textContent.startsWith("$"))
+        return escapeText(node.textContent, { ...ctx, aggressive: true }, before, after, insideLink);
       return `$${node.textContent}$`;
     case "footnoteReference":
       return `[^${node.attrs.label as string}]`;

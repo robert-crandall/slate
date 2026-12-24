@@ -131,8 +131,10 @@ function saveWith(input: SaveInput, regions: boolean): SaveResult {
     // A frontmatter-only file can end immediately after its closing fence.
     const separator = text && hasFrontmatter && !/[\r\n]$/.test(head) ? original.eol : "";
     const source = head + separator + text;
-    if (source === original.source) return { source, verified: true, parse: original };
     const bodyStart = head.length + separator.length;
+    if (source === original.source) {
+      return { source, verified: verify(original, bodyStart, edited, input.properties), parse: original };
+    }
     const quick = regions
       ? verifyRegions(original, source, bodyStart, layout, edited, input.properties)
       : null;

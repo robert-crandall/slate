@@ -3,6 +3,60 @@ import { parse, save, extract } from "../vendor/lydie-markdown/src/index";
 import { parseFragment } from "../vendor/lydie-markdown/src/parse";
 
 describe("vendored @lydie/markdown round-trip guarantees", () => {
+  const text = (text: string) => ({ type: "text", text });
+  const bold = (value: string) => ({ ...text(value), marks: [{ type: "bold" }] });
+  const math = (value: string) => ({ type: "mathInline", content: [text(value)] });
+  const br = { type: "hardBreak" };
+
+  test.each([
+    { name: "closing punctuation", content: [bold(","), text("ox")], markdown: "**,**&#111;x" },
+    { name: "both flanks", content: [text("a"), bold("。"), text("𐐀x")], markdown: "&#97;**。**&#66560;x" },
+    { name: "opening punctuation", content: [text("a𐐀"), bold("!")], markdown: "a&#66560;**!**" },
+    { name: "valid flanks", content: [text("("), bold(","), text(") ox")], markdown: "(**,**) ox" },
+    { name: "shared flank", content: [bold(","), text("x"), bold("!")], markdown: "**,**&#120;**!**" },
+    { name: "escaped TeX", content: [math("\\$1")], markdown: "$\\$1$" },
+    { name: "literal fallback", content: [math("$1")], markdown: "\\$1", reopened: [text("$1")] },
+    {
+      name: "identical bytes after a failed save", content: [{ type: "rawInline", attrs: { source: "plain" } }],
+      markdown: "plain", reopened: [text("plain")],
+    },
+    {
+      name: "space-only link",
+      content: [{ ...text(" "), marks: [{ type: "link", attrs: { href: "dest", title: null, angle: false } }] }],
+      markdown: "[ ](dest)",
+    },
+    { name: "leading break", content: [br, text("next")], markdown: "\\\nnext" },
+    {
+      name: "leading break with two-space hint",
+      original: "old  \nline", content: [br, text("next"), br, text("line")], markdown: "\\\nnext  \nline",
+    },
+  ])("round-trips $name without rewriting neighbors", ({ original, content, markdown, reopened }) => {
+    const note = (line: string) => "## Keep  \n\n" + line + "\n\n* untouched  \n";
+    const parsed = parse(note(original ?? "old"));
+    const doc = parsed.doc.toJSON();
+    doc.content[1].content = content;
+    const result = save({ original: parsed, doc });
+    expect(result.source).toBe(note(markdown));
+    expect(result.verified).toBe(!reopened);
+    const read = parse(result.source);
+    expect(read.doc.child(1).toJSON()).toEqual({ type: "paragraph", content: reopened ?? content });
+    const again = save({ original: result.parse, doc });
+    expect(again.source).toBe(result.source);
+    expect(again.verified).toBe(result.verified);
+    expect(save({ original: read, doc: read.doc }).source).toBe(result.source);
+  });
+
+  test("a leading break in a single-line heading doesn't add a literal backslash", () => {
+    const original = parse("### old\n");
+    const doc = original.doc.toJSON();
+    doc.content[0].content = [br, text("next")];
+    const result = save({ original, doc });
+    expect(result.source).toBe("### next\n");
+    expect(result.verified).toBe(false);
+    expect(parse(result.source).doc.textContent).toBe("next");
+    expect(save({ original: result.parse, doc }).source).toBe(result.source);
+  });
+
   test("preserves untouched lines byte-for-byte and never injects YAML frontmatter", () => {
     const original = [
       "# Project Notes",
