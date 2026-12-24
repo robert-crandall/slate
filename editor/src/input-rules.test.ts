@@ -1225,6 +1225,56 @@ for (const marker of ["- [ ]", "- [x]", "[]", "[ ]"]) {
   });
 }
 
+function typeAtBullet(editor: Editor, label: string, text: string) {
+  editor.state.doc.descendants((node, pos) => {
+    if (node.text === label) editor.commands.setTextSelection(pos);
+  });
+  type(editor, text);
+}
+
+test.each([["first", "second"], ["second", "first"]])("converting %s then %s saves one tight checklist", (a, b) => {
+  const { editor, original } = createEditor("- first\n- second\n");
+  typeAtBullet(editor, a, "[ ] ");
+  typeAtBullet(editor, b, "[x] ");
+  expect(editor.state.doc.childCount).toBe(1);
+  expect(editor.state.selection.$from.parent.textContent).toBe(b);
+  const saved = save({ original, doc: editor.getJSON() });
+  expect(saved.source).toBe(a === "first" ? "- [ ] first\n- [x] second\n" : "- [x] first\n- [ ] second\n");
+  expect(saved.verified).toBe(true);
+  const reopened = createEditor(saved.source);
+  expect(reopened.editor.getJSON()).toEqual(editor.getJSON());
+  expect(save({ original: reopened.original, doc: reopened.editor.getJSON() }).source).toBe(saved.source);
+});
+
+test("Tab can indent the newly converted second task under the first", () => {
+  const { editor } = createEditor("- first\n- second");
+  typeAtBullet(editor, "first", "[ ] ");
+  typeAtBullet(editor, "second", "[x] ");
+  expect(editor.commands.sinkListItem("taskItem")).toBe(true);
+  expect(editor.getJSON()).toEqual(createEditor("- [ ] first\n  - [x] second").editor.getJSON());
+});
+
+test("converting the gap joins both checklists with children and undoes in one step", () => {
+  const { editor } = createEditor("- first\n- middle\n  - child\n- last\n");
+  typeAtBullet(editor, "first", "[x] ");
+  typeAtBullet(editor, "last", "[x] ");
+  editor.registerPlugin(history());
+  typeAtBullet(editor, "middle", "[ ]");
+  const withLiteralMarker = editor.state.tr.insertText(" ").doc;
+  type(editor, " ");
+  expect(editor.getJSON()).toEqual(createEditor("- [x] first\n- [ ] middle\n  - child\n- [x] last\n").editor.getJSON());
+  expect(editor.commands.undo()).toBe(true);
+  expect(editor.state.doc.eq(withLiteralMarker)).toBe(true);
+});
+
+test("conversion stops at preexisting list boundaries, plain bullets and paragraphs", () => {
+  const prefix = "- [ ] old\n\n* [x] near";
+  const suffix = "\n\n- plain\n\n* [ ] other\n\nBreak\n\n- [ ] after";
+  const { editor } = createEditor(prefix + "\n\n- target" + suffix);
+  typeAtBullet(editor, "target", "[ ] ");
+  expect(editor.getJSON()).toEqual(createEditor(prefix + "\n* [ ] target" + suffix).editor.getJSON());
+});
+
 test("converting a middle bullet keeps siblings, child blocks and the cursor before existing text", () => {
   const { editor, original } = createEditor("- before\n- middle\n  - child\n- after\n");
   editor.state.doc.descendants((node, pos) => {

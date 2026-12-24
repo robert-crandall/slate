@@ -2,6 +2,7 @@ import { Extension, InputRule, Node, findParentNodeClosestToPos, getMarkRange, m
 import { DOMSerializer, NodeRange } from "@tiptap/pm/model";
 import type { NodeViewConstructor } from "@tiptap/pm/view";
 import { Plugin, PluginKey, type Transaction } from "@tiptap/pm/state";
+import { canJoin } from "@tiptap/pm/transform";
 import StarterKit from "@tiptap/starter-kit";
 import Code from "@tiptap/extension-code";
 import CodeBlock from "@tiptap/extension-code-block";
@@ -55,11 +56,18 @@ const ChecklistTaskItem = TaskItem.extend({
             tr.doc.resolve(tr.mapping.map(blocks.end, -1)),
             parentDepth,
           );
+          const taskList = schema.nodes[this.options.taskListTypeName];
           tr.wrap(lifted, [
-            { type: schema.nodes[this.options.taskListTypeName] },
+            { type: taskList },
             { type: this.type, attrs: { checked: match[1] === "x" } },
           ]);
           tr.delete(tr.mapping.map(range.from), tr.mapping.map(range.to));
+
+          // Join the new wrapper's right edge first so its left edge stays put.
+          const start = lifted.start;
+          const end = start + tr.doc.nodeAt(start)!.nodeSize;
+          if (tr.doc.nodeAt(end)?.type === taskList && canJoin(tr.doc, end)) tr.join(end);
+          if (tr.doc.resolve(start).nodeBefore?.type === taskList && canJoin(tr.doc, start)) tr.join(start);
         },
       }),
       ...(this.parent?.() ?? []),
