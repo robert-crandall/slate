@@ -1159,6 +1159,35 @@ for (const prefix of ["!", "\\", "code", "codeBlock", "``` ", "~~~ "]) {
   });
 }
 
+test.each([
+  ["1. [x]", "orderedList", "[x]hello"],
+  ["3) [ ]", "orderedList", "[ ]hello"],
+  ["- [ ]\n- plain\n- [x] done", "bulletList", "[ ]hello"],
+])("marker-only text stays editable in a non-task list: %s", (source, kind, edited) => {
+  const { editor, original } = createEditor(source);
+  expect(save({ original, doc: editor.getJSON() }).source).toBe(source);
+  editor.commands.selectTextblockEnd();
+  type(editor, "hello");
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.verified).toBe(true);
+  const list = parse(result.source).doc.firstChild!;
+  expect(list.type.name).toBe(kind);
+  expect(list.firstChild!.textContent).toBe(edited);
+});
+
+test.each(["[]", "[ ]", "[x]"])("typing %s and saving before adding text keeps the checkbox", marker => {
+  const { editor, original } = createEditor();
+  type(editor, marker + " ");
+  const checked = marker === "[x]";
+  expect(editor.isActive("taskItem", { checked })).toBe(true);
+  const result = save({ original, doc: editor.getJSON() });
+  expect(result.source).toBe(checked ? "- [x] \n" : "- [ ] \n");
+  expect(result.verified).toBe(true);
+  const reopened = createEditor(result.source);
+  expect(reopened.editor.getJSON()).toEqual(editor.getJSON());
+  expect(save({ original: reopened.original, doc: reopened.editor.getJSON() }).source).toBe(result.source);
+});
+
 for (const marker of ["- [ ]", "- [x]", "[]", "[ ]"]) {
   test(`typing ${marker} and a space creates a task that saves and reloads`, () => {
     const { editor, original } = createEditor();

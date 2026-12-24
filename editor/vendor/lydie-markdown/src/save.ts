@@ -545,8 +545,10 @@ function spliceContainer(edited: Node, orig: Node, span: Span, ctx: SpliceCtx): 
     isListContainer && kids.length >= 2 ? source.slice(kids[0]!.to, kids[1]!.from) : null;
 
   let pre = source.slice(span.from, kids[0]!.from);
-  if (edited.type === schema.nodes.taskItem && edited.attrs.checked !== orig.attrs.checked) {
-    pre = pre.replace(/\[[ xX]\]/, edited.attrs.checked ? "[x]" : "[ ]");
+  if (edited.type === schema.nodes.taskItem) {
+    const toggled = edited.attrs.checked !== orig.attrs.checked;
+    if (toggled) pre = pre.replace(/\[[ xX]\]/, edited.attrs.checked ? "[x]" : "[ ]");
+    if (pre.endsWith("]") && (toggled || edited.firstChild!.content.size > 0)) pre += " ";
   } else if (edited.type === schema.nodes.callout && !deepEqual(edited.attrs, orig.attrs)) {
     const at = pre.indexOf("[!");
     const lineEnd = pre.search(/\r\n|\n|\r/);

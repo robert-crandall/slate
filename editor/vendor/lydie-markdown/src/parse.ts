@@ -529,11 +529,27 @@ function calloutBody(
   }
 }
 
+// GFM leaves a checkbox without a label as paragraph text. Check the source too:
+// escaped brackets decode to the same text, and [x] can be a shortcut reference.
+function recognizeEmptyTask(ctx: Ctx, item: M.ListItem): M.ListItem {
+  const first = item.children[0];
+  if (item.checked != null || first?.type !== "paragraph" || first.children[0]?.type !== "text")
+    return item;
+  const line = ctx.source.slice(start(ctx, item), end(ctx, first));
+  const box = /^[-*+][ \t]+\[([ xX])\][ \t]*$/.exec(line);
+  if (!box) return item;
+
+  // Keep the marker in the item prefix so edits can splice the label independently.
+  const at = first.position!.end;
+  const label: M.Paragraph = { type: "paragraph", children: [], position: { start: at, end: at } };
+  return { ...item, checked: box[1] !== " ", children: [label, ...item.children.slice(1)] };
+}
+
 function list(ctx: Ctx, node: M.List): Out {
   const from = start(ctx, node);
   const to = end(ctx, node);
-  const items = node.children;
-  const allTasks = !node.ordered && items.every((i) => i.checked === true || i.checked === false);
+  const candidates = node.ordered ? node.children : node.children.map(item => recognizeEmptyTask(ctx, item));
+  const allTasks = !node.ordered && candidates.every(item => item.checked != null);
   const hints: Hints = {};
   const markerText = ctx.source.slice(from, to);
   const marker = /^([-*+]|\d{1,9}([.)]))/.exec(markerText);
@@ -545,7 +561,7 @@ function list(ctx: Ctx, node: M.List): Out {
   const spans: Span[] = [];
   ctx.depth++;
   try {
-    for (const item of items) {
+    for (const item of allTasks ? candidates : node.children) {
       const iFrom = start(ctx, item);
       const iTo = end(ctx, item);
       const itemSource = ctx.source.slice(iFrom, iTo);

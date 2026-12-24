@@ -8,6 +8,70 @@ describe("vendored @lydie/markdown round-trip guarantees", () => {
   const math = (value: string) => ({ type: "mathInline", content: [text(value)] });
   const br = { type: "hardBreak" };
 
+  test("clearing parent, nested and sibling task labels keeps every checkbox in place", () => {
+    const original = parse("- [ ] first\n  - [x] keep\n  - [ ] child\n    - [x] deep\n- [X] done\n- [ ] last\n");
+    const doc = original.doc.toJSON();
+    const [first, middle, last] = doc.content[0].content;
+    const child = first.content[1].content[1];
+    for (const item of [first, child, child.content[1].content[0], middle, last]) {
+      item.content[0] = { type: "paragraph" };
+    }
+    const result = save({ original, doc });
+    expect(result.verified).toBe(true);
+    expect(result.source).toBe("- [ ] \n  - [x] keep\n  - [ ] \n    - [x] \n- [X] \n- [ ] \n");
+    expect(parse(result.source).doc.toJSON()).toEqual(doc);
+    expect(save({ original: result.parse, doc }).source).toBe(result.source);
+  });
+
+  test.each(["-", "*", "+"])("bare %s tasks can be toggled and filled without rewriting neighbors", marker => {
+    const source = marker + " [ ]\r\n  *  child  \r\n" + marker + " [x]\r\n";
+    const original = parse(source);
+    const doc = original.doc.toJSON();
+    const [parent, sibling] = doc.content[0].content;
+    expect(parent).toMatchObject({ type: "taskItem", attrs: { checked: false } });
+    expect(sibling).toMatchObject({ type: "taskItem", attrs: { checked: true } });
+    expect(save({ original, doc }).source).toBe(source);
+    parent.attrs.checked = true;
+    const toggled = save({ original, doc });
+    expect(toggled.source).toBe(source.replace("[ ]", "[x] "));
+    expect(toggled.verified).toBe(true);
+    sibling.content[0].content = [text("done")];
+    const filled = save({ original: toggled.parse, doc });
+    expect(filled.source).toBe(toggled.source.replace("[x]\r\n", "[x] done\r\n"));
+    expect(filled.verified).toBe(true);
+    expect(parse(filled.source).doc.toJSON()).toEqual(doc);
+  });
+
+  test.each(["[ ]", "[x]", "[X]"])("a new bullet containing only %s stays literal", box => {
+    const doc = parse("- plain").doc.toJSON();
+    doc.content[0].content[0].content[0].content = [text(box)];
+    const result = save({ original: "", doc });
+    expect(result.source).toBe("- \\" + box + "\n");
+    expect(result.verified).toBe(true);
+    const reopened = parse(result.source);
+    expect(reopened.doc.toJSON()).toEqual(doc);
+    expect(save({ original: reopened, doc }).source).toBe(result.source);
+  });
+
+  test.each(["[ ]", "[x]"])("escaped %s and code stay literal", box => {
+    const source = "- \\" + box + "\n\n* `" + box + "`\n\n```\n- " + box + "\n```";
+    const original = parse(source);
+    const [escaped, inline, fence] = original.doc.children;
+    expect(escaped.type.name).toBe("bulletList");
+    expect(escaped.textContent).toBe(box);
+    expect(inline.type.name).toBe("bulletList");
+    expect(inline.textContent).toBe(box);
+    expect(fence.type.name).toBe("codeBlock");
+    expect(fence.textContent).toBe("- " + box);
+    expect(save({ original, doc: original.doc }).source).toBe(source);
+  });
+
+  test("a resolved shortcut reference is not an empty task", () => {
+    const original = parse("- [x]\n\n[x]: /guide");
+    expect(original.doc.firstChild!.type.name).toBe("bulletList");
+    expect(original.doc.firstChild!.firstChild!.firstChild!.firstChild!.attrs.source).toBe("[x]");
+  });
+
   test.each([
     ["&#32;\n\nA\n\nB", "A\n\nEdited"],
     ["A  \r\n\r\n&#32;\r\n\r\nB", "A  \r\n\r\nEdited"],
