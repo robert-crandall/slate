@@ -693,6 +693,98 @@ test("bold delimiters around a typed link format the link, not the surrounding t
   expect(save({ original, doc: editor.getJSON() }).source.trimEnd()).toBe(source);
 });
 
+test.each(["Format", "/code", "```ts ", "~~~ "])("%s preserves linked runs as literal code in one undo", trigger => {
+  const source = 'See [site](Guide.md), [the **guide**](<Guide.md> "Start") and [[Plan|alias]], [next](<My Notes.md>) here.';
+  const { editor, original } = createEditor(source);
+  const before = editor.state.doc.firstChild!;
+  editor.registerPlugin(history());
+  if (trigger === "Format") {
+    editor.commands.setTextSelection(6);
+    editor.commands.toggleCodeBlock();
+  } else if (trigger === "/code") {
+    type(editor, trigger);
+    editor.chain().deleteRange({ from: 1, to: 6 }).toggleCodeBlock().run();
+  } else {
+    type(editor, trigger);
+  }
+  expect(editor.isActive("codeBlock")).toBe(true);
+  expect(editor.state.doc.textContent).toBe(source);
+  expect(editor.state.doc.firstChild?.firstChild?.marks).toHaveLength(0);
+  expect(linkTarget(editor.state)).toBeNull();
+  const saved = save({ original, doc: editor.getJSON() });
+  expect(saved.verified).toBe(true);
+  expect(saved.source).toContain("\n" + source + "\n");
+  expect(parse(saved.source).doc.firstChild?.textContent).toBe(source);
+  expect(editor.commands.undo()).toBe(true);
+  // TipTap undoes the input rule first, leaving the typed fence before the paragraph.
+  const prefix = trigger.endsWith(" ") ? trigger : "";
+  expect(editor.state.doc.textContent).toBe(prefix + before.textContent);
+  expect(editor.state.doc.firstChild?.cut(prefix.length).eq(before)).toBe(true);
+});
+
+test("a fence typed directly before a linked label is not part of the label", () => {
+  const source = "[one](First.md)[two](Second.md)";
+  const { editor, original } = createEditor(source);
+  type(editor, "~~~ ");
+  expect(editor.state.doc.textContent).toBe(source);
+  expect(save({ original, doc: editor.getJSON() }).source).toContain("\n" + source + "\n");
+});
+
+test("changing a link from optional to required angle brackets reopens without losing the destination", () => {
+  const { editor, original } = createEditor("[site](<Guide.md>)");
+  const target = linkTarget(editor.state)!;
+  editor.view.dispatch(changeLink(editor.state, target, { text: "site", url: "New).md" })!);
+  const saved = save({ original, doc: editor.getJSON() });
+  expect(saved.verified).toBe(true);
+  expect(saved.source).toBe("[site](<New).md>)");
+  expect(createEditor(saved.source).editor.getJSON()).toEqual(editor.getJSON());
+});
+
+test.each(["heading", "blockquote", "bulletList"])("%s keeps a clickable link", block => {
+  const { editor, original } = createEditor("See [site](Guide.md)");
+  if (block === "heading") editor.commands.toggleHeading({ level: 2 });
+  else if (block === "blockquote") editor.commands.toggleBlockquote();
+  else editor.commands.toggleBulletList();
+  const saved = save({ original, doc: editor.getJSON() });
+  expect(saved.source).toContain("See [site](Guide.md)");
+  expect(parse(saved.source).doc.firstChild?.type.name).toBe(block);
+  expect(createEditor(saved.source).editor.getJSON()).toEqual(editor.getJSON());
+});
+
+test.each(["bulletList", "orderedList", "taskList"])("%s in a table reopens with its link and undoes in one step", block => {
+  const source = '| Header |\n| --- |\n| See [the **site**](<Guide.md> "Start") here |\n';
+  const { editor, original } = createEditor(source);
+  const before = editor.getJSON();
+  editor.registerPlugin(history());
+  editor.state.doc.descendants((node, pos) => {
+    if (node.text === "See ") editor.commands.setTextSelection(pos);
+  });
+  if (block === "bulletList") editor.commands.toggleBulletList();
+  else if (block === "orderedList") editor.commands.toggleOrderedList();
+  else editor.commands.toggleTaskList();
+  expect(editor.isActive(block)).toBe(true);
+  const saved = save({ original, doc: editor.getJSON() });
+  expect(saved.verified).toBe(true);
+  expect(saved.source).toBe(source);
+  expect(createEditor(saved.source).editor.getJSON()).toEqual(before);
+  expect(editor.commands.undo()).toBe(true);
+  expect(editor.getJSON()).toEqual(before);
+});
+
+test("a typed table list keeps raw links and clickable destinations when the row changes", () => {
+  const source = "| Header |\n| --- |\n| See [site](<Guide.md>) and [](Other.md) here |\n";
+  const { editor, original } = createEditor(source);
+  editor.state.doc.descendants((node, pos) => {
+    if (node.text === "See ") editor.commands.setTextSelection(pos);
+  });
+  type(editor, "- Also ");
+  expect(editor.isActive("bulletList")).toBe(true);
+  const saved = save({ original, doc: editor.getJSON() });
+  expect(saved.verified).toBe(true);
+  expect(saved.source).toBe(source.replace("See", "Also See"));
+  expect(parse(saved.source).doc.textContent).toBe("HeaderAlso See site and  here");
+});
+
 test("plain text copy and Code Block keep the full syntax of links around the cursor", () => {
   const { editor, original } = createEditor();
   const source = "See [[One#Heading|alias]] and [[Two#^block]]";

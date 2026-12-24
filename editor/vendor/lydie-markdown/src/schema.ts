@@ -117,7 +117,7 @@ export const schema = new Schema({
     rawInline: { group: "inline", inline: true, ...atom, attrs: { source: { default: "" } } },
   },
   marks: {
-    link: { attrs: { href: { default: "" }, title: { default: null } }, inclusive: false },
+    link: { attrs: { href: { default: "" }, title: { default: null }, angle: { default: false } }, inclusive: false },
     bold: {},
     italic: {},
     strike: {},
