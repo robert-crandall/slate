@@ -54,6 +54,20 @@ for (const source of [
   });
 }
 
+test("typing a space and undoing a word keeps both visible paragraphs", () => {
+  const { editor, original } = createEditor("&#32;\n\nA\n\nB");
+  editor.registerPlugin(history());
+  editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+  type(editor, " ");
+  const spaced = save({ original, doc: editor.getJSON() });
+  expect(spaced.source).toBe(original.source);
+  type(editor, "more");
+  const saved = save({ original: spaced.parse, doc: editor.getJSON() });
+  expect(saved.source).toBe("A\n\nB more");
+  expect(editor.commands.undo()).toBe(true);
+  expect(save({ original: saved.parse, doc: editor.getJSON() }).source).toBe("A\n\nB");
+});
+
 test("reloading renamed links preserves the cursor but drops stale undo and redo", () => {
   const { editor, original } = createEditor("See [[Old]] here");
   editor.registerPlugin(history());
