@@ -95,7 +95,8 @@ function normalizeNode(node: Node, parent: Node | null): Node {
           else if (leaf.type === schema.nodes.embed) inline.push(schema.nodes.rawInline.create({ source: "!" + wikiSyntax(leaf, true) }));
           else if (leaf.type === schema.nodes.rawInline) {
             const source = leaf.attrs.source;
-            if (/^\[[ xX]\][ \t]?$/.test(source)) inline.push(schema.text(source));
+            // A mixed-list checkbox includes its space; a shortcut reference like [x] does not.
+            if (/^\[[ xX]\][ \t]$/.test(source)) inline.push(schema.text(source));
             else if (source.startsWith("![[") || source.startsWith("[")) inline.push(leaf);
           }
         };

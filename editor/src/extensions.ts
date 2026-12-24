@@ -237,7 +237,9 @@ function keepCodeLinks<T>(tr: Transaction, convert: () => T, afterFence = 0): T 
         prefix: "", eol: "\n", literalCode: true,
       });
       const mapping = tr.mapping.slice(firstStep);
-      tr.replaceWith(mapping.map(begin), mapping.map(end, -1), schema.text(source));
+      // Adjacent removed atoms can collapse to one position. Both ends must
+      // follow the preceding link when we put its source back.
+      tr.replaceWith(mapping.map(begin), mapping.map(end), schema.text(source));
       tr.setMeta("labeledLink", true);
     });
     return false;

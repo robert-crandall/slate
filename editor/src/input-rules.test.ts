@@ -722,13 +722,20 @@ test.each(["Format", "/code", "```ts ", "~~~ "])("%s preserves linked runs as li
   expect(editor.state.doc.firstChild?.cut(prefix.length).eq(before)).toBe(true);
 });
 
-test("code conversion keeps destinations even when Markdown could infer them", () => {
-  const source = "[www.example.com](http://www.example.com) [a@example.com](mailto:a@example.com)";
+test.each([
+  "[www.example.com](http://www.example.com) [a@example.com](mailto:a@example.com)",
+  "[https://example.com](https://example.com)tail",
+  "[$x$](A.md)[$y$](B.md)",
+])("code conversion preserves adjacent link boundaries: %s", source => {
   const { editor, original } = createEditor(source);
+  const before = editor.state.doc;
+  editor.registerPlugin(history());
   editor.commands.toggleCodeBlock();
   const saved = save({ original, doc: editor.getJSON() });
   expect(saved.source).toContain(source);
   expect(parse(saved.source).doc.textContent).toBe(source);
+  editor.commands.undo();
+  expect(editor.state.doc.eq(before)).toBe(true);
 });
 
 test("undo separates typing at the end of a converted link from changing the block", () => {
@@ -826,7 +833,7 @@ test.each(["bulletList", "orderedList", "taskList"])("%s in a table reopens with
 });
 
 test("a typed table list keeps raw links and clickable destinations when the row changes", () => {
-  const source = "| Header |\n| --- |\n| See [site](<Guide.md>) and [](Other.md) here |\n";
+  const source = "| Header |\n| --- |\n| See [site](<Guide.md>) and [](Other.md) [x] here |\n\n[x]: Plan.md\n";
   const { editor, original } = createEditor(source);
   editor.state.doc.descendants((node, pos) => {
     if (node.text === "See ") editor.commands.setTextSelection(pos);
@@ -836,7 +843,7 @@ test("a typed table list keeps raw links and clickable destinations when the row
   const saved = save({ original, doc: editor.getJSON() });
   expect(saved.verified).toBe(true);
   expect(saved.source).toBe(source.replace("See", "Also See"));
-  expect(parse(saved.source).doc.textContent).toBe("HeaderAlso See site and  here");
+  expect(parse(saved.source).doc.textContent).toBe("HeaderAlso See site and   here");
 });
 
 test("plain text copy and Code Block keep the full syntax of links around the cursor", () => {
