@@ -23,6 +23,26 @@ describe("vendored @lydie/markdown round-trip guarantees", () => {
     expect(save({ original: result.parse, doc }).source).toBe(expected);
   });
 
+  test("converting a heading after an empty block keeps the following paragraph separate", () => {
+    const original = parse("&#32;\r\n# A\r\n\r\nB");
+    const doc = original.doc.toJSON();
+    expect(save({ original, doc }).source).toBe(original.source);
+    doc.content[1] = { type: "paragraph", content: [text("A")] };
+    const result = save({ original, doc });
+    expect(parse(result.source).doc.children.map(p => p.textContent)).toEqual(["A", "B"]);
+    expect(result.verified).toBe(true);
+  });
+
+  test("editing past an empty block keeps a paragraph from becoming a link title", () => {
+    const original = parse("[a]: /u\n&#32;\n\n(see below)\n\nC");
+    const doc = original.doc.toJSON();
+    expect(save({ original, doc }).source).toBe(original.source);
+    doc.content.at(-1).content = [text("Edited")];
+    const result = save({ original, doc });
+    expect(parse(result.source).doc.children.map(p => p.textContent)).toEqual(["", "(see below)", "Edited"]);
+    expect(result.verified).toBe(true);
+  });
+
   test.each([
     { name: "closing punctuation", content: [bold(","), text("ox")], markdown: "**,**&#111;x" },
     { name: "both flanks", content: [text("a"), bold("。"), text("𐐀x")], markdown: "&#97;**。**&#66560;x" },

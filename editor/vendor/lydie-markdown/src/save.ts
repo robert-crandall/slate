@@ -118,24 +118,30 @@ function saveWith(input: SaveInput, regions: boolean): SaveResult {
     return { source: result.source, verified: true, parse: result };
   }
 
-  const attempts: Options[] = [
+  const editedAfterDrop = origDoc.childCount !== original.doc.childCount && !origDoc.eq(edited);
+  const attempts: (Options | null)[] = [
     { recurse: true, aggressive: false, blankGaps: false },
     { recurse: false, aggressive: false, blankGaps: false },
     { recurse: false, aggressive: false, blankGaps: true },
     { recurse: false, aggressive: true, blankGaps: true },
   ];
+  // Dropped blocks can leave unsafe gaps even between unchanged neighbors.
+  // If no splice verifies, keep the full rewrite instead of the first failed splice.
+  if (editedAfterDrop) attempts.push(null);
   let first: ParseResult | null = null;
   for (const options of attempts) {
     const layout: Layout = { pieces: [], seams: [] };
-    const text = body(original, origDoc, edited, { ...options, deleted }, layout);
+    const text = options
+      ? body(original, origDoc, edited, { ...options, deleted }, layout)
+      : serializeBody(edited, original.eol);
     // A frontmatter-only file can end immediately after its closing fence.
     const separator = text && hasFrontmatter && !/[\r\n]$/.test(head) ? original.eol : "";
     const source = head + separator + text;
     const bodyStart = head.length + separator.length;
-    if (source === original.source) {
+    if (source === original.source && !editedAfterDrop) {
       return { source, verified: verify(original, bodyStart, edited, input.properties), parse: original };
     }
-    const quick = regions
+    const quick = regions && !editedAfterDrop
       ? verifyRegions(original, source, bodyStart, layout, edited, input.properties)
       : null;
     if (quick) {
@@ -147,8 +153,9 @@ function saveWith(input: SaveInput, regions: boolean): SaveResult {
     if (reparsed.frontmatter && !hasFrontmatter) {
       reparsed = parse(source.replace("---", "***"));
     }
-    first ??= reparsed;
     if (verify(reparsed, bodyStart, edited, input.properties)) return verified(reparsed);
+    if (!options) return { source: reparsed.source, verified: false, parse: reparsed };
+    first ??= reparsed;
   }
   return { source: first!.source, verified: false, parse: first! };
 }
