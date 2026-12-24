@@ -755,6 +755,7 @@ function inline(ctx: Ctx, node: M.PhrasingContent, marks: readonly Mark[], out: 
 
 function inlineHints(ctx: Ctx, node: M.Parent): Hints {
   const hints: Hints = {};
+  let hasContent = false;
   const visit = (n: M.Node) => {
     if (n.type === "emphasis" && !hints.em) {
       const c = ctx.source[start(ctx, n)];
@@ -762,11 +763,12 @@ function inlineHints(ctx: Ctx, node: M.Parent): Hints {
     } else if (n.type === "strong" && !hints.strong) {
       const c = ctx.source[start(ctx, n)];
       if (c === "*" || c === "_") hints.strong = c === "*" ? "**" : "__";
-    } else if (n.type === "break" && !hints.hardBreak && n !== node.children[0]) {
+    } else if (n.type === "break" && !hints.hardBreak && hasContent) {
       // A forced leading backslash doesn't describe the other breaks in this paragraph.
       hints.hardBreak = ctx.source[start(ctx, n)] === "\\" ? "\\" : "  ";
     }
     if ("children" in n) for (const c of (n as M.Parent).children) visit(c);
+    else if (n.type !== "break") hasContent = true;
   };
   for (const c of node.children) visit(c);
   return hints;

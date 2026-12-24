@@ -76,17 +76,22 @@ describe("vendored @lydie/markdown round-trip guarantees", () => {
     expect(save({ original: result.parse, doc }).source).toBe(result.source);
   });
 
-  test("undo after a forced leading break keeps ordinary two-space breaks", () => {
-    const original = parse("old  \nnext  \ntail\n");
+  test.each([
+    ["old  \nnext", "\\\nnext"],
+    ["**old  \nnext**", "**\\\nnext**"],
+  ])("undo keeps ordinary two-space breaks after %s", (before, after) => {
+    const original = parse(before + "  \ntail\n");
     const doc = original.doc.toJSON();
     doc.content[0].content.shift();
     const result = save({ original, doc });
-    expect(result.source).toBe("\\\nnext  \ntail\n");
+    expect(result.source).toBe(after + "  \ntail\n");
     expect(save({ original: result.parse, doc: original.doc }).source).toBe(original.source);
   });
 
-  test.each(["🙂", "<https://example.com>"])("keeps adjacent marks before %s", suffix => {
-    const original = parse("*one***two**" + suffix + " ok\n");
+  test.each([
+    "*one***two**🙂", "*one,***!two**🙂", "*Sale:***$5**<https://example.com>",
+  ])("keeps adjacent marks in %s", prefix => {
+    const original = parse(prefix + " ok\n");
     const doc = original.doc.toJSON();
     const last = doc.content[0].content.at(-1);
     last.text = last.text.replace("ok", "yes");

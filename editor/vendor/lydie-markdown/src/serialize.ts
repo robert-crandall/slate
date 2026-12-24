@@ -413,7 +413,7 @@ export function serializeInline(node: Node, ctx: SerializeCtx): string {
 
     // Autolinks: a link whose only content is its own URL is written without brackets.
     const linkMark = marks.find((m) => m.type === schema.marks.link);
-    if (!ctx.literalCode && linkMark && !stack.some(({ mark }) => mark.eq(linkMark))) {
+    if (!ctx.literalCode && !closing && linkMark && !stack.some(({ mark }) => mark.eq(linkMark))) {
       const auto = autolink(items, i, linkMark, out);
       if (auto && (!ctx.inTable || escapeTablePipes(auto.text) === auto.text)) {
         // Marks other than the link still open around it.
@@ -478,7 +478,8 @@ export function serializeInline(node: Node, ctx: SerializeCtx): string {
     const opensCode = list[end + 1]?.node.marks.some(mark => mark.type === schema.marks.code);
     const next = opensMark || opensCode ? "" : nextChar(list, end);
     const last = list[end]!.node.text?.at(-1);
-    return isAlnum(next) && (!last || classifyCharacter(last.charCodeAt(0)) !== 2) ? stars : d;
+    const intraword = next && !classifyCharacter(next.charCodeAt(0));
+    return intraword && (!last || classifyCharacter(last.charCodeAt(0)) !== 2) ? stars : d;
   }
 }
 
