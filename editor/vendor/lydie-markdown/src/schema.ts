@@ -118,7 +118,10 @@ export const schema = new Schema({
     column: { content: "block+", isolating: true, attrs: { width: { default: null } } },
     // Verbatim source of anything without a node of its own (HTML, definitions, comments, ...).
     rawBlock: { group: "block", ...atom, attrs: { source: { default: "" } } },
-    rawInline: { group: "inline", inline: true, ...atom, attrs: { source: { default: "" } } },
+    rawInline: {
+      group: "inline", inline: true, ...atom,
+      attrs: { source: { default: "" }, markdownCheckbox: { default: null } },
+    },
   },
   marks: {
     link: { attrs: { href: { default: "" }, title: { default: null }, angle: { default: false } }, inclusive: false, excludes: "link unlinked" },

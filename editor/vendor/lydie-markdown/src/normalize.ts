@@ -72,8 +72,8 @@ export function taskFromBullet(item: Node): Node | null {
   const marker = /^\[([ xX])\]([ \t]?)$/.exec(source);
   if (!marker) return null;
   if (box.isText || !marker[2]) {
-    const bare = item.attrs.markdownCheckbox ?? literalCheckboxes.get(item);
-    if (box.isText && label.childCount !== 1) return null;
+    const bare = box.attrs.markdownCheckbox ?? item.attrs.markdownCheckbox ?? literalCheckboxes.get(item);
+    if (label.childCount !== 1 && !box.attrs.markdownCheckbox) return null;
     if (bare?.type !== box.type.name || bare.source !== source) return null;
   }
   const checked = marker[1] !== " ";

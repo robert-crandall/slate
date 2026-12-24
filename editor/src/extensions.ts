@@ -1,4 +1,4 @@
-import { Extension, InputRule, Node, findParentNodeClosestToPos, getMarkRange, mergeAttributes, type Attribute, type Attributes } from "@tiptap/core";
+import { Extension, InputRule, Node, combineTransactionSteps, findParentNodeClosestToPos, getChangedRanges, getMarkRange, mergeAttributes, type Attribute, type Attributes } from "@tiptap/core";
 import { DOMSerializer, NodeRange, type Node as PMNode } from "@tiptap/pm/model";
 import type { NodeViewConstructor } from "@tiptap/pm/view";
 import { Plugin, PluginKey, type Transaction } from "@tiptap/pm/state";
@@ -30,10 +30,29 @@ export interface EditorCallbacks {
   mountedEmbeds?: Set<() => void>;
 }
 
+// A bare checkbox is editable text. Once edited, retyping it must not revive the parser's hint.
+export const checkboxProvenance = new Plugin({
+  appendTransaction(transactions, previous, state) {
+    const changes = transactions.length === 1 ? transactions[0] : combineTransactionSteps(previous.doc, [...transactions]);
+    const tr = state.tr;
+    for (const { newRange } of getChangedRanges(changes)) {
+      state.doc.nodesBetween(newRange.from, newRange.to, (node, pos) => {
+        if (node.type === state.schema.nodes.listItem && node.attrs.markdownCheckbox && !taskFromBullet(node)) {
+          tr.setNodeAttribute(pos, "markdownCheckbox", null);
+        }
+      });
+    }
+    return tr.docChanged ? tr : null;
+  },
+});
+
 const ChecklistTaskItem = TaskItem.extend({
+  addProseMirrorPlugins() {
+    return [...(this.parent?.() ?? []), checkboxProvenance];
+  },
   addGlobalAttributes() {
     return [{
-      types: ["listItem"],
+      types: ["listItem", "rawInline"],
       attributes: {
         markdownCheckbox: { default: null, rendered: false, keepOnSplit: false, parseHTML: () => null },
       },
