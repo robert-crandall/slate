@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parse, save, extract, normalizeForMarkdown } from "../vendor/lydie-markdown/src/index";
+import { parse, save, extract, normalizeForMarkdown, type DocInput } from "../vendor/lydie-markdown/src/index";
 import { parseFragment } from "../vendor/lydie-markdown/src/parse";
 import { saveVerifiedInFull } from "../vendor/lydie-markdown/src/save";
 
@@ -9,23 +9,53 @@ describe("vendored @lydie/markdown round-trip guarantees", () => {
   const math = (value: string) => ({ type: "mathInline", content: [text(value)] });
   const br = { type: "hardBreak" };
 
-  test.each([
-    "&#32;\n\nA\n\nB",
-    "A  \r\n\r\n&#9;\r\n\r\nB\r\n\r\n* Keep  \r\n",
-    "&#10;\n\nA\n\nB\n\n**&#32;**\n",
-    "> * start\n>\n>   &#32;\n>\n>   A  \n>\n>   B\n",
-  ])("keeps collapsed paragraphs and their neighbors in %j", source => {
+  function checkSplice(source: string, expected: string, doc: DocInput = parseFragment(expected).doc) {
     const original = parse(source);
-    const expected = source.replace("B", "Edited");
-    const doc = parseFragment(expected).doc;
     for (const write of [save, saveVerifiedInFull]) {
       const result = write({ original, doc });
       expect(result.source).toBe(expected);
       expect(result.verified).toBe(true);
-      expect(parseFragment(result.source).doc.eq(doc)).toBe(true);
+      const reopened = parseFragment(result.source);
+      expect(result.parse.doc.eq(reopened.doc)).toBe(true);
+      expect(write({ original: reopened, doc: reopened.doc }).source).toBe(expected);
       expect(write({ original: result.parse, doc }).source).toBe(expected);
-      expect(write({ original: result.parse, doc: original.doc }).source).toBe(source);
+      const undo = write({ original: result.parse, doc: original.doc });
+      expect(undo.source).toBe(source);
+      expect(undo.verified).toBe(true);
     }
+  }
+
+  test.each([
+    "&#32;\n\nA\n\nB",
+    "B\n\nA  \n\n&#32;\n\n## Keep  \n",
+    "A  \r\n\r\n&#9;\r\n\r\nB\r\n\r\n* Keep  \r\n",
+    "&#10;\n\nA\n\nB\n\n**&#32;**\n",
+    "> * start\n>\n>   &#32;\n>\n>   A  \n>\n>   B\n",
+  ])("keeps collapsed paragraphs and their neighbors in %j", source => {
+    checkSplice(source, source.replace("B", "Edited"));
+  });
+
+  test.each([
+    ["> &#32;\n>\n> # Head\n> text", "> &#32;\n>\n> Head\n>\n> text"],
+    ["> &#x20;\r\n>\r\n> # Head\r\n> text", "> &#x20;\r\n>\r\n> Head\r\n>\r\n> text"],
+  ])("removing a quoted heading keeps paragraphs separate in %j", (source, expected) => {
+    checkSplice(source, expected);
+  });
+
+  test.each(["**&#32;**", "&#x20;"])("editing a mixed checkbox keeps %s verbatim", space => {
+    const source = `- [x] one\n\n  ${space}\n- plain`;
+    checkSplice(source, source.replace("one", "two"));
+  });
+
+  test("rewriting an ordered list keeps a marked space instead of literal delimiters", () => {
+    checkSplice("1. one\n\n   **&#32;**", "2. one\n\n   **&#32;**");
+  });
+
+  test("disposable paragraphs do not move a source space across an edit", () => {
+    const content = [" ", "A!", " ", "B", ""].map(value => ({
+      type: "paragraph", content: value ? [text(value)] : [],
+    }));
+    checkSplice("A\n\n&#32;\n\nB", "A!\n\n&#32;\n\nB", { type: "doc", content });
   });
 
   test("a no-op save keeps source spaces without changing public normalization", () => {
@@ -33,6 +63,13 @@ describe("vendored @lydie/markdown round-trip guarantees", () => {
     expect(original.doc.firstChild!.textContent).toBe(" ");
     expect(normalizeForMarkdown(original.doc).eq(parse("A\n\nB").doc)).toBe(true);
     expect(save({ original, doc: original.doc }).source).toBe(original.source);
+  });
+
+  test("duplicating a space paragraph does not give the copy a source span", () => {
+    const original = parse("&#32;\n\nA\n\nB");
+    const { content, firstChild } = original.doc;
+    const doc = original.doc.copy(content.append(content.cut(0, firstChild!.nodeSize)));
+    expect(save({ original, doc }).source).toBe(original.source);
   });
 
   test("an incomplete source map falls back to the entire edited document", () => {

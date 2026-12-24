@@ -7,7 +7,7 @@ import { deepEqual, editYaml, serializeFrontmatter, splitFrontmatter } from "./f
 import type { Properties } from "./frontmatter";
 import { fingerprint, importDoc, normalizeForSplice, rowIds } from "./normalize";
 import type { DocInput } from "./normalize";
-import { detectEol, parse, parseFragment, rememberParse } from "./parse";
+import { detectEol, normalizeEol, parse, parseFragment, rememberParse } from "./parse";
 import type { Fallback, ParseResult, Span } from "./parse";
 import { schema } from "./schema";
 import {
@@ -72,7 +72,11 @@ export function saveVerifiedInFull(input: SaveInput): SaveResult {
 // now looks identical to another one. Keep that identity out of the shared parse cache.
 type DeletedSource = Map<string, { node: Node; text: string; prefix: string }>;
 const MAX_DELETED_BLOCKS = 100;
-const savedTables = new WeakMap<ParseResult, { doc: Node; deleted: DeletedSource }>();
+const saveHistory = new WeakMap<ParseResult, {
+  doc: Node;
+  deleted: DeletedSource;
+  beforeGapRepair?: ParseResult;
+}>();
 
 function historyKey(node: Node) {
   if (node.type === schema.nodes.tableRow) return rowIds.get(node);
@@ -104,22 +108,28 @@ function containsTable(node: Node): boolean {
 function saveWith(input: SaveInput, regions: boolean): SaveResult {
   const original = typeof input.original === "string" ? parse(input.original) : input.original;
   const edited = normalizeForSplice(importDoc(input.doc), original.doc);
-  const previous = savedTables.get(original);
+  const previous = saveHistory.get(original);
   const origDoc = previous?.doc ?? normalized(original.doc);
   const deleted = new Map(previous?.deleted);
   const head = frontmatterText(original, input.properties);
   const hasFrontmatter = head !== "" && head !== "\uFEFF";
 
-  function verified(result: ParseResult): SaveResult {
-    if (deleted.size || containsTable(edited)) {
+  function verified(result: ParseResult, repairedGaps = false): SaveResult {
+    if (repairedGaps || deleted.size || containsTable(edited)) {
       result = { ...result };
-      savedTables.set(result, { doc: edited, deleted });
+      // Undo can restore tight seams. Keep only one snapshot, not a chain of save results.
+      saveHistory.set(result, { doc: edited, deleted, beforeGapRepair: repairedGaps ? { ...original } : undefined });
     }
     return { source: result.source, verified: true, parse: result };
   }
 
+  const before = previous?.beforeGapRepair;
+  if (before && head === before.source.slice(0, before.body.from) && verify(before, head.length, edited, input.properties))
+    return verified(before);
+
   const attempts: Options[] = [
     { recurse: true, aggressive: false, blankGaps: false },
+    { recurse: true, aggressive: false, blankGaps: true },
     { recurse: false, aggressive: false, blankGaps: false },
     { recurse: false, aggressive: false, blankGaps: true },
     { recurse: false, aggressive: true, blankGaps: true },
@@ -140,7 +150,7 @@ function saveWith(input: SaveInput, regions: boolean): SaveResult {
       : null;
     if (quick) {
       rememberParse(quick);
-      return verified(quick);
+      return verified(quick, options.blankGaps);
     }
     let reparsed = parse(source);
     // A reused opening rule can become a YAML fence when an edit adds a closing fence.
@@ -148,7 +158,7 @@ function saveWith(input: SaveInput, regions: boolean): SaveResult {
       reparsed = parse(source.replace("---", "***"));
     }
     first ??= reparsed;
-    if (verify(reparsed, bodyStart, edited, input.properties)) return verified(reparsed);
+    if (verify(reparsed, bodyStart, edited, input.properties)) return verified(reparsed, options.blankGaps);
   }
   return { source: first!.source, verified: false, parse: first! };
 }
@@ -692,11 +702,9 @@ function spliceContainer(edited: Node, orig: Node, span: Span, ctx: SpliceCtx): 
       // Pieces standing in for neighbouring original ranges keep the original gap between them.
       const gap = prev.hi !== null && p.lo !== null && prev.hi < p.lo ? gapAt(prev.hi + 1) : null;
       if (gap !== null) {
-        const blank = /(\r\n|\n|\r)[ \t>]*(\r\n|\n|\r)/.test(gap);
-        out +=
-          ctx.blankGaps && !tight && !blank && (changed[i] || changed[i - 1])
-            ? blankSeparator(childPrefix, eol)
-            : gap;
+        const separate = ctx.blankGaps && !tight && (changed[i] || changed[i - 1]) &&
+          !/\n[ \t>]*\n/.test(normalizeEol(gap));
+        out += separate ? blankSeparator(childPrefix, eol) : gap;
       } else if (isListContainer) {
         out += listGap ?? eol + childPrefix;
       } else if (tight) {

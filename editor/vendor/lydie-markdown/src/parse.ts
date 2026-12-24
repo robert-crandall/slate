@@ -556,7 +556,7 @@ function list(ctx: Ctx, node: M.List): Out {
       let [children, childSpans] = blockChildren(ctx, item.children, true);
       if (!allTasks && item.checked !== null && item.checked !== undefined && children[0]) {
         // A checkbox in a list that is not entirely a task list stays verbatim at the start of the item.
-        const box = /\[[ xX]\][ \t]?/.exec(itemSource.slice(check ? check.index : 0));
+        const box = /\[[ xX]\][ \t]?/.exec(itemSource);
         if (!box) throw new Escalate("task-checkbox");
         const first = children[0];
         const rawBox = schema.nodes.rawInline.create({ source: box[0] });
@@ -565,8 +565,8 @@ function list(ctx: Ctx, node: M.List): Out {
           ...children.slice(1),
         ];
         ctx.fallbacks.push({ kind: "mixed-task-list-checkbox", from: iFrom, to: iTo });
-        // The first child's range no longer covers the checkbox, so the item is re-serialised whole.
-        childSpans = undefined;
+        // GFM starts the paragraph after the checkbox. Our raw inline owns it too.
+        if (childSpans) childSpans[0]!.from = iFrom + box.index;
       }
       const type = allTasks ? schema.nodes.taskItem : schema.nodes.listItem;
       const attrs = allTasks ? { checked: item.checked === true } : null;

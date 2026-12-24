@@ -78,35 +78,40 @@ export function normalizeForMarkdown(doc: Node): Node {
 // A paragraph that trims to nothing can still own a source span. Keep its original
 // content as the splice key, but don't give newly typed whitespace a block of its own.
 export function normalizeForSplice(doc: Node, source = doc): Node {
-  let matched: Set<Node> | undefined;
-  return normalizeNode(doc, null, paragraph => {
-    if (source === doc) return true;
-    if (!matched) {
-      matched = new Set();
-      matchParagraphs(source, doc, matched);
-    }
-    return matched.has(paragraph);
-  });
+  return normalizeNode(doc, null, () => source);
 }
 
-function matchParagraphs(source: Node, edited: Node, matched: Set<Node>) {
+function keepChild(parent: Node, child: Node, index: number): boolean {
+  return child.type !== schema.nodes.paragraph || child.childCount > 0 ||
+    (index === 0 && (parent.type === schema.nodes.listItem || parent.type === schema.nodes.taskItem));
+}
+
+function matchingChildren(source: Node | undefined, edited: Node): readonly (Node | undefined)[] {
+  if (!source) return [];
+  if (source === edited) return source.children;
+  // Ignore empty editor blocks before aligning, so they don't break an unchanged suffix.
+  const positions: number[] = [];
+  edited.forEach((child, _, i) => {
+    if (keepChild(edited, child, i)) positions.push(i);
+  });
+  const matches: Node[] = [];
   const ops = align(
-    source.children.map(fingerprint), edited.children.map(fingerprint),
-    source.children.map(c => c.type.name), edited.children.map(c => c.type.name),
+    source.children.map(fingerprint), positions.map(i => fingerprint(edited.child(i))),
+    source.children.map(c => c.type.name), positions.map(i => edited.child(i).type.name),
   );
   for (const op of ops) {
-    if (op.kind !== "keep" && op.kind !== "change") continue;
-    const child = edited.child(op.b);
-    if (child.type === schema.nodes.paragraph && op.kind === "keep") matched.add(child);
-    else if (!child.isTextblock && !child.isLeaf) matchParagraphs(source.child(op.a), child, matched);
+    if (op.kind === "keep" || op.kind === "change") matches[positions[op.b]!] = source.child(op.a);
   }
+  return matches;
 }
 
-function normalizeNode(node: Node, parent: Node | null, keepCollapsed?: (node: Node) => boolean): Node {
+function normalizeNode(node: Node, parent: Node | null, source?: () => Node | undefined): Node {
   if (node.isTextblock) {
     const normalized = normalizeTextblock(node, parent);
-    if (node.type === schema.nodes.paragraph && node.childCount && !normalized.childCount && keepCollapsed?.(node))
-      return node;
+    if (node.type === schema.nodes.paragraph && node.childCount && !normalized.childCount) {
+      const original = source?.();
+      if (original && node.eq(original)) return node;
+    }
     return normalized;
   }
   if (node.isLeaf) return node;
@@ -145,15 +150,14 @@ function normalizeNode(node: Node, parent: Node | null, keepCollapsed?: (node: N
     return node.type.create(node.attrs, p, node.marks);
   }
   const children: Node[] = [];
-  node.forEach((child) =>
-    children.push(
-      child.isInline ? normalizeTextblock(asParagraph(child), node) : normalizeNode(child, node, keepCollapsed),
-    ),
-  );
+  // Only align siblings on paths where a paragraph actually collapsed.
+  let matches: readonly (Node | undefined)[] | undefined;
+  node.forEach((child, _, i) => {
+    const original = source && (() => (matches ??= matchingChildren(source(), node))[i]);
+    children.push(child.isInline ? normalizeTextblock(asParagraph(child), node) : normalizeNode(child, node, original));
+  });
   const isItem = node.type === schema.nodes.listItem || node.type === schema.nodes.taskItem;
-  let kept = children.filter(
-    (c, i) => !(c.type === schema.nodes.paragraph && c.childCount === 0) || (isItem && i === 0),
-  );
+  let kept = children.filter((child, i) => keepChild(node, child, i));
   if (!kept.length) kept = [schema.nodes.paragraph.create()];
   if (isItem && kept[0]!.type !== schema.nodes.paragraph)
     kept.unshift(schema.nodes.paragraph.create());
