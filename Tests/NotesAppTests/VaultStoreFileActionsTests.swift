@@ -2730,6 +2730,99 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(try NoteFile.read(vaultRoot.appendingPathComponent("A (Slate conflict).md")), "newer edit")
     }
 
+    private final class ToggleWebView: WKWebView {
+        var flushID: UUID?
+
+        override func evaluateJavaScript(
+            _ javaScriptString: String,
+            completionHandler: (@MainActor @Sendable (Any?, Error?) -> Void)? = nil
+        ) {
+            if javaScriptString.hasPrefix("window.notesBridge.flushSave('"),
+               let id = javaScriptString.split(separator: "'").dropFirst().first {
+                flushID = UUID(uuidString: String(id))
+            }
+            completionHandler?(nil, nil)
+        }
+    }
+
+    private func switchToMarkdownDuringUndo(
+        navigationSucceeds: Bool, unrelatedError: ErrorBanner? = nil,
+        afterUndo: (VaultStore) throws -> Void = { _ in }
+    ) throws -> VaultStore {
+        let url = try writeNote("A.md", content: "baseline")
+        var finish: (@MainActor (Bool) -> Void)?
+        let store = makeStore { finish = $0 }
+        store.selectNote(try XCTUnwrap(store.allNotes.first { $0.id == "A.md" }))
+        let web = ToggleWebView()
+        store.editorController.attach(webView: web)
+        store.editorController.markReady()
+        defer { store.editorController.detach(webView: web) }
+
+        let fm = FileManager.default
+        try fm.removeItem(at: url)
+        let originalMode = try permissions(vaultRoot)
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: vaultRoot.path)
+        store.handleWebEditorContentChanged(
+            path: "A.md", markdown: "draft", headings: [], wordCount: nil, lineCount: nil
+        )
+        try fm.setAttributes([.posixPermissions: originalMode], ofItemAtPath: vaultRoot.path)
+        XCTAssertNotNil(store.errorBanner?.retryAction)
+        if let unrelatedError { store.errorBanner = unrelatedError }
+
+        store.toggleEditorSurfaceMode()
+        let toggleID = try XCTUnwrap(web.flushID)
+        XCTAssertEqual(store.editorSurfaceMode, .wysiwyg)
+        XCTAssertNil(finish)
+        store.handleWebEditorContentChanged(
+            path: "A.md", markdown: "baseline", headings: [], wordCount: nil, lineCount: nil
+        )
+        let finishNavigation = try XCTUnwrap(finish)
+        XCTAssertEqual(store.selectedNoteID, "A.md")
+        try afterUndo(store)
+        store.editorController.finishFlush(toggleID, success: true)
+        XCTAssertEqual(store.editorSurfaceMode, .source)
+        XCTAssertFalse(store.allNotes.contains { $0.id == "A.md" })
+        XCTAssertEqual(store.errorBanner, unrelatedError)
+        finishNavigation(navigationSucceeds)
+        XCTAssertEqual(store.errorBanner, unrelatedError)
+        XCTAssertFalse(fm.fileExists(atPath: url.path))
+        return store
+    }
+
+    func testMarkdownSwitchDuringUndoClearsDeletedNoteBeforeLateNavigation() throws {
+        for success in [true, false] {
+            let store = try switchToMarkdownDuringUndo(navigationSucceeds: success)
+            XCTAssertTrue(store.allNotes.isEmpty)
+            XCTAssertTrue(store.rootLooseNotes.isEmpty)
+            XCTAssertTrue(store.recentNotes.isEmpty)
+            XCTAssertNil(store.selectedNoteID)
+            XCTAssertEqual(store.editorText, "")
+        }
+    }
+
+    func testMarkdownSwitchDuringUndoKeepsNewerTypingSelected() throws {
+        let store = try switchToMarkdownDuringUndo(navigationSucceeds: false) { store in
+            store.handleWebEditorContentChanged(
+                path: "A.md", markdown: "newer edit", headings: [], wordCount: nil, lineCount: nil
+            )
+        }
+        XCTAssertEqual(store.selectedNoteID, "A (Slate conflict).md")
+        XCTAssertEqual(store.editorText, "newer edit")
+        XCTAssertEqual(try NoteFile.read(vaultRoot.appendingPathComponent("A (Slate conflict).md")), "newer edit")
+    }
+
+    func testMarkdownSwitchDuringUndoKeepsLastSelectionAndUnrelatedError() throws {
+        try writeNote("_archive/B.md", content: "second")
+        try writeNote("C.md", content: "third")
+        let error = ErrorBanner(summary: "Other failure", details: "", retryAction: {})
+        let store = try switchToMarkdownDuringUndo(navigationSucceeds: true, unrelatedError: error) { store in
+            store.selectNote(try XCTUnwrap(store.allNotes.first { $0.id == "C.md" }))
+            store.selectNote(try XCTUnwrap(store.allNotes.first { $0.id == "_archive/B.md" }))
+        }
+        XCTAssertEqual(store.selectedNoteID, "_archive/B.md")
+        XCTAssertEqual(store.editorText, "second")
+    }
+
     func testRenameIntoDeletedDraftRestoresDraftAndPreservesNewerTyping() throws {
         let destination = try writeNote("A.md", content: "old A")
         try writeNote("B.md", content: "B")
