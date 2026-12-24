@@ -223,6 +223,12 @@ function indexHeadings(parsed: ParseResult): HeadingPayload[] {
   }));
 }
 
+function flushPendingSave() {
+  if (saveTimer === null) return;
+  window.clearTimeout(saveTimer);
+  emitSave();
+}
+
 function emitSave() {
   if (!lastParse) return;
   const result = save({
@@ -258,6 +264,8 @@ function refreshImageEmbeds() {
 function linkedHeadingIndex(heading: string, preferSlug: boolean) {
   const key = heading.trim().toLowerCase();
   if (!key) return -1;
+  // A paste can introduce new reference definitions before the debounced save.
+  flushPendingSave();
   const names: { text: string; slugText: string }[] = [];
   editor.state.doc.descendants(node => {
     if (node.type.name !== "heading") return !node.isTextblock;
@@ -358,10 +366,7 @@ window.notesBridge = {
       refreshImageEmbeds();
       return;
     }
-    if (saveTimer !== null) {
-      window.clearTimeout(saveTimer);
-      emitSave();
-    }
+    flushPendingSave();
     slashMenu.reset();
     isLoading = true;
     currentPath = path;
@@ -475,10 +480,7 @@ window.notesBridge = {
 
   flushSave(id) {
     const finish = () => {
-      if (saveTimer !== null) {
-        window.clearTimeout(saveTimer);
-        emitSave();
-      }
+      flushPendingSave();
       postToSwift({ type: "flushed", id });
     };
     // Quit can arrive before FileReader or the native save has produced a transaction.

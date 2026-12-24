@@ -275,7 +275,7 @@ final class VaultStoreFileActionsTests: XCTestCase {
 
             ## [**Read** `More`!][]
 
-            ## ![Badge][guide] Roadmap
+            ## ![<kbd>Badge</kbd>][guide] Roadmap
 
             \(filler)
             [guide]: https://example.org
@@ -293,6 +293,21 @@ final class VaultStoreFileActionsTests: XCTestCase {
             try await assertEditorScroll(web, at: "h2:nth-of-type(\(heading))")
         }
         XCTAssertEqual(store.headings.map(\.text), ["Setup", "Setup", "Read More!", "Badge Roadmap"])
+    }
+
+    func testJumpImmediatelyAfterPastingReferenceHeading() async throws {
+        let filler = String(repeating: "Paragraph\n\n", count: 40)
+        try writeNote("Plan.md", content: "[Go](#setup)\n\n" + filler + "***\n\nreplace\n\n" + filler)
+        let store = makeStore()
+        store.openWikiLink("Plan")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        _ = try await web.callAsyncJavaScript("""
+            \(Self.pasteScript)
+            await replace('hr + p', '## [Setup][guide]\\n\\n[guide]: https://example.org');
+            editor.querySelector('a.md-link').click();
+            """, arguments: [:], in: nil, contentWorld: .page)
+        try await assertEditorScroll(web, at: "h2")
     }
 
     func testRenderedLinksIgnoreDragsAndSecondClicks() async throws {

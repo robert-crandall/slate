@@ -422,6 +422,15 @@ describe("vendored @lydie/markdown round-trip guarantees", () => {
     expect(result.source).toBe(source.replace("before", "after"));
   });
 
+  test("reference headings use wiki aliases and keep code literal outside tables", () => {
+    const source = [
+      "## [See [[Plan|Next]]][guide] [`a\\|b`][guide]",
+      "| Col |\n| --- |\n| [`a\\|b`][guide] |",
+      "[guide]: https://example.org",
+    ].join("\n\n");
+    expect(extract(source).headings[0]?.text).toBe("See Next a\\|b");
+  });
+
   test("extracts headings and wikilinks for the Inspector", () => {
     const md = "# Main\n\nSee [[Projects/Roadmap]] and [[Recipes/Chili|Chili]].\n\n## Details\n\nBody.\n";
     const info = extract(md);
