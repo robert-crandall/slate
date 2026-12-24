@@ -276,7 +276,7 @@ struct NoteListPaneView: View {
 
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Text(note.title)
+                Text(note.displayTitle)
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(palette.inkPrimary)
                     .lineLimit(1)
@@ -324,7 +324,7 @@ struct NoteListPaneView: View {
             store.selectNote(note)
         }
         .draggable(store.makeDragItem(for: note)) {
-            NoteDragPreview(title: note.title, isArchived: note.isArchived, palette: palette)
+            NoteDragPreview(title: note.displayTitle, isArchived: note.isArchived, palette: palette)
         }
         .contextMenu {
             NoteActionsMenuContent(note: note, store: store)
