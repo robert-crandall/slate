@@ -7,7 +7,7 @@ import { AddMarkStep } from "@tiptap/pm/transform";
 import { canStoreLink, literalLinkPrefix } from "./wiki-link";
 
 const domain = /^(?:[\w-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#]|$)/i;
-const autolinkSeparators = /(?<=https?):(?=\/\/)|(?<=www)\.|(?<=\S)@(?=[\w-]+\.)/gi;
+const autolinkSeparators = /(?<=https?):(?=\/\/)|(?<=www)\.|(?<=\S)@(?=[^\s@.]+\.)/gi;
 
 export function linkDestination(value: string, original?: string) {
   const url = value.trim();

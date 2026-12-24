@@ -530,26 +530,31 @@ function linkEditor(source = "") {
 }
 
 test.each([
-  "https://www.example.com/docs?a=1&b=2",
-  "http://example.org",
-  "www.example.org",
-  "me+notes@www.example.org",
-])("Remove keeps %s plain across saves and one undo restores the destination", label => {
+  ["https://www.example.com/docs?a=1&b=2", "https&#0000058;//www&#0000046;example.com/docs?a=1&b=2"],
+  ["http://example.org", "http&#0000058;//example.org"],
+  ["www.example.org", "www&#0000046;example.org"],
+  ["me+notes@www.example.org", "me+notes&#0000064;www&#0000046;example.org"],
+  ["me@école.fr", "me&#0000064;école.fr"],
+])("Remove keeps %s plain across saves and one undo restores the destination", (label, markdown) => {
   const neighbor = "\n\nSee https://example.net and a&#64;example.org  \n";
   const { editor, original, dispatch } = linkEditor(`[${label}](Guide.md "Docs")` + neighbor);
   editor.commands.setTextSelection(2);
   dispatch(changeLink(editor.state, linkTarget(editor.state)!, null)!);
   const saved = save({ original, doc: editor.getJSON() });
-  expect(saved.source).toEndWith(neighbor);
-  const reopened = createEditor(saved.source);
-  const paragraph = reopened.editor.state.doc.firstChild!;
-  expect(paragraph.textContent).toBe(label);
-  expect(paragraph.rangeHasMark(0, paragraph.content.size, reopened.editor.schema.marks.link)).toBe(false);
+  expect(saved.source).toBe(markdown + neighbor);
   expect(saved.verified).toBe(true);
   expect(save({ original: saved.parse, doc: editor.getJSON() }).source).toBe(saved.source);
-  expect(save({ original: reopened.original, doc: reopened.editor.getJSON() }).source).toBe(saved.source);
   expect(undo(editor.state, dispatch)).toBe(true);
   expect(save({ original: saved.parse, doc: editor.getJSON() }).source).toBe(original.source);
+
+  loadNoteContent(editor, parse("Another note"));
+  editor.commands.selectAll();
+  const reopened = parse(saved.source);
+  loadNoteContent(editor, reopened);
+  const paragraph = editor.state.doc.firstChild!;
+  expect(paragraph.textContent).toBe(label);
+  expect(paragraph.rangeHasMark(0, paragraph.content.size, editor.schema.marks.link)).toBe(false);
+  expect(save({ original: reopened, doc: editor.getJSON() }).source).toBe(saved.source);
 });
 
 test("whitespace after a reopened email leaves only the next typed URL linked", () => {
