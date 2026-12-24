@@ -31,7 +31,7 @@ describe("vendored @lydie/markdown round-trip guarantees", () => {
     expect(parent).toMatchObject({ type: "taskItem", attrs: { checked: false } });
     expect(sibling).toMatchObject({ type: "taskItem", attrs: { checked: true } });
     expect(save({ original, doc }).source).toBe(source);
-    parent.attrs.checked = true;
+    parent.attrs = { ...parent.attrs, checked: true };
     const toggled = save({ original, doc });
     expect(toggled.source).toBe(source.replace("[ ]", "[x] "));
     expect(toggled.verified).toBe(true);
@@ -40,6 +40,35 @@ describe("vendored @lydie/markdown round-trip guarantees", () => {
     expect(filled.source).toBe(toggled.source.replace("[x]\r\n", "[x] done\r\n"));
     expect(filled.verified).toBe(true);
     expect(parse(filled.source).doc.toJSON()).toEqual(doc);
+  });
+
+  test.each(["[[Buy]]", "**bold**"])("a bare task filled with %s can still be toggled after saving", label => {
+    const original = parse("- [ ]");
+    const doc = original.doc.toJSON();
+    const item = doc.content[0].content[0];
+    item.content[0] = parse(label).doc.firstChild!.toJSON();
+    const filled = save({ original, doc });
+    expect(filled.source).toBe("- [ ] " + label);
+    expect(filled.verified).toBe(true);
+    item.attrs = { ...item.attrs, checked: true };
+    const toggled = save({ original: filled.parse, doc });
+    expect(toggled.source).toBe("- [x] " + label);
+    expect(toggled.verified).toBe(true);
+    expect(parse(toggled.source).doc.toJSON()).toEqual(doc);
+  });
+
+  test.each([
+    ["- [ ]\n- [ ] milk\n\n[x]: /guide", "- [x] \n- [ ] milk\n\n[x]: /guide"],
+    ["- [ ]\t", "- [x] "],
+  ])("toggling an empty task saves a space and reopens as checked: %s", (source, expected) => {
+    const original = parse(source);
+    const doc = original.doc.toJSON();
+    const item = doc.content[0].content[0];
+    item.attrs = { ...item.attrs, checked: true };
+    const toggled = save({ original, doc });
+    expect(toggled.source).toBe(expected);
+    expect(toggled.verified).toBe(true);
+    expect(parse(toggled.source).doc.toJSON()).toEqual(doc);
   });
 
   test.each(["[ ]", "[x]", "[X]"])("a new bullet containing only %s stays literal", box => {
