@@ -16,7 +16,7 @@ import TaskItem from "@tiptap/extension-task-item";
 import { FindHighlightExtension } from "./find-bar";
 import { closeLanguagePicker, languageBlockAt, openLanguagePicker } from "./code-language";
 import { codeSyntaxPlugin, codeTag } from "./code-syntax";
-import { MarkdownPaste } from "./markdown-paste";
+import { clipboardEmbed, MarkdownPaste } from "./markdown-paste";
 import { preventWikiAutolink, wikiLinkInputRule } from "./wiki-link";
 import { wikiSyntax } from "../vendor/lydie-markdown/src/wiki";
 import { parseWikiTarget } from "../vendor/lydie-markdown/src/parse";
@@ -124,25 +124,6 @@ const CalloutNode = Node.create({
   },
 });
 
-function wikiAttributes(): Record<string, Attribute> {
-  return {
-    target: { default: "", parseHTML: el => el.getAttribute("target") },
-    heading: { default: null, parseHTML: el => el.getAttribute("heading") },
-    blockId: { default: null, parseHTML: el => el.getAttribute("blockId") },
-    alias: { default: null, parseHTML: el => el.getAttribute("alias") },
-  };
-}
-
-function wikiClipboardAttrs(el: HTMLElement) {
-  const target = el.getAttribute("target");
-  const heading = el.getAttribute("heading");
-  const blockId = el.getAttribute("blockId");
-  // A local heading or block has an explicit empty target. Ignore incomplete HTML wrappers.
-  if (target === null || (heading !== null && blockId !== null) ||
-      !(target.trim() || heading?.trim() || blockId?.trim())) return false;
-  return null;
-}
-
 function createWikiLinkNode() {
   return Node.create({
     name: "wikiLink",
@@ -165,9 +146,16 @@ function createWikiLinkNode() {
     renderText(props) {
       return "range" in props ? wikiSyntax(props.node) : "\ufffc";
     },
-    addAttributes: wikiAttributes,
+    addAttributes() {
+      return {
+        target: { default: "", parseHTML: el => el.getAttribute("target") },
+        heading: { default: null, parseHTML: el => el.getAttribute("heading") },
+        blockId: { default: null, parseHTML: el => el.getAttribute("blockId") },
+        alias: { default: null, parseHTML: el => el.getAttribute("alias") },
+      };
+    },
     parseHTML() {
-      return [{ tag: "span[data-wiki-link]", getAttrs: wikiClipboardAttrs }];
+      return [{ tag: "span[data-wiki-link]", getAttrs: el => el.getAttribute("target") === null ? false : null }];
     },
     renderHTML({ node, HTMLAttributes }) {
       const display =
@@ -190,17 +178,21 @@ const EmbedNode = Node.create({
   group: "block",
   atom: true,
   selectable: true,
-  addAttributes: wikiAttributes,
+  addAttributes() {
+    // Don't let TipTap overwrite the visible Markdown with partial HTML attributes.
+    const optional = { default: null, parseHTML: () => null };
+    return { target: { ...optional, default: "" }, heading: optional, blockId: optional, alias: optional };
+  },
   renderText({ node }) {
     return "!" + wikiSyntax(node);
   },
   parseHTML() {
-    return [{ tag: "div[data-embed]", getAttrs: wikiClipboardAttrs }];
+    return [{ tag: "div[data-embed]", getAttrs: el => clipboardEmbed(el.textContent) }];
   },
-  renderHTML({ node, HTMLAttributes }) {
+  renderHTML({ node }) {
     return [
       "div",
-      mergeAttributes(HTMLAttributes, { "data-embed": node.attrs.target, class: "embed-chip" }),
+      { "data-embed": node.attrs.target, class: "embed-chip" },
       "!" + wikiSyntax(node),
     ];
   },
@@ -424,12 +416,13 @@ const RawInlineNode = Node.create({
   addAttributes() {
     return { source: { default: "", parseHTML: el => el.textContent } };
   },
-  renderText({ node }) {
-    return node.attrs.source;
+  renderText(props) {
+    const source = props.node.attrs.source;
+    return "range" in props && clipboardEmbed(source) ? source : "";
   },
   parseHTML() {
-    // Match the source chip before the generic code mark.
-    return [{ tag: "code[data-raw-inline]", priority: 60, getAttrs: el => el.textContent ? null : false }];
+    // Only embeds take precedence over the generic code mark.
+    return [{ tag: "code[data-raw-inline]", priority: 60, getAttrs: el => clipboardEmbed(el.textContent) ? null : false }];
   },
   renderHTML({ node }) {
     return ["code", { "data-raw-inline": "", class: "raw-inline" }, String(node.attrs.source || "")];

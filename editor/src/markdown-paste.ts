@@ -2,13 +2,20 @@ import { Extension, isMarkActive } from "@tiptap/core";
 import { closeHistory } from "@tiptap/pm/history";
 import { NodeRange, Slice, type Schema } from "@tiptap/pm/model";
 import { NodeSelection, Plugin, Selection, TextSelection, type Transaction } from "@tiptap/pm/state";
-import { isInTable } from "@tiptap/pm/tables";
+import { CellSelection, handlePaste as pasteCells, isInTable } from "@tiptap/pm/tables";
 import { importDoc, normalizeForMarkdown } from "../vendor/lydie-markdown/src/normalize";
-import { parseFragment, type ParseResult } from "../vendor/lydie-markdown/src/parse";
+import { parseFragment, parseWikiTarget, type ParseResult } from "../vendor/lydie-markdown/src/parse";
 import { serializeInline } from "../vendor/lydie-markdown/src/serialize";
 import { wikiSyntax } from "../vendor/lydie-markdown/src/wiki";
 import { linkDestination } from "./labeled-link";
 import { normalizePastedTables } from "./table-controls";
+
+export function clipboardEmbed(source: string) {
+  const match = /^!\[\[((?:\\[^\[\r\n]|[^\[\]\\\r\n])+)\]\]$/.exec(source);
+  if (!match) return false;
+  const attrs = parseWikiTarget(match[1]);
+  return attrs.target.trim() || attrs.heading?.trim() || attrs.blockId?.trim() ? attrs : false;
+}
 
 function htmlKind(html: string) {
   if (!html) return null;
@@ -160,8 +167,19 @@ export const MarkdownPaste = Extension.create({
           if (!text) return false;
           const { $from, $to } = selection;
           const inTable = isInTable(view.state);
-          if (slice.content.firstChild?.type.spec.tableRole) return false;
-          if (inTable && (!(selection instanceof TextSelection) || !$from.sameParent($to))) return false;
+          if (first?.type.spec.tableRole) return false;
+          if (inTable && !(selection instanceof TextSelection)) {
+            if (!embed && !clipboardEmbed(text)) return false;
+            if (selection instanceof CellSelection) {
+              // prosemirror-tables dispatches its own transaction without uiEvent=paste.
+              view.dispatch(closeHistory(tr));
+              const handled = pasteCells(view, event, slice);
+              view.dispatch(closeHistory(view.state.tr));
+              return handled;
+            }
+            if (!(selection instanceof NodeSelection && selection.node.isInline)) return false;
+          }
+          if (inTable && !$from.sameParent($to)) return false;
           const html = htmlKind(data.getData("text/html"));
           // Markdown code spans can't preserve line breaks or structured clipboard content.
           if (!html && !/[\r\n]/.test(text) && isMarkActive(view.state, "code")) {
