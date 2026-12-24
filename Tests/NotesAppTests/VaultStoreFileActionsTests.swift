@@ -925,9 +925,11 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertTrue(saved.contains(#"| - \[x] task | 1. keep |"#), saved)
     }
 
+    private static let pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+
     private static let imageScript = """
         \(pasteScript)
-        const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), c => c.charCodeAt(0));
+        const bytes = Uint8Array.from(atob('\(pngBase64)'), c => c.charCodeAt(0));
         const transfer = (...names) => {
           const data = new DataTransfer();
           for (const name of names) data.items.add(new File([bytes], name, {type: 'image/png'}));
@@ -1120,18 +1122,7 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(try NoteFile.read(note), "---\n\n![](photo.png)\n")
     }
 
-    func testNativeDropLinksOnlyTheActualVaultSource() async throws {
-        let note = try writeNote("Work/Draft.md", content: "target\n")
-        let inside = try writeNote("Media/example.png")
-        let outside = try writeNote("example.png", in: tempRoot)
-        let png = try XCTUnwrap(Data(base64Encoded:
-            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
-        try png.write(to: inside)
-        try png.write(to: outside)
-        let store = makeStore()
-        store.openWikiLink("Work/Draft")
-        let web = try await bundledEditor(for: store)
-        defer { store.editorController.detach(webView: web) }
+    private func dropAtStart(_ files: [URL], in web: WKWebView) async throws {
         let coordinates = try await web.evaluateJavaScript("""
             (() => { const p = document.querySelector('.ProseMirror p').getBoundingClientRect();
               return [p.left + 1, p.top + p.height / 2]; })()
@@ -1140,9 +1131,58 @@ final class VaultStoreFileActionsTests: XCTestCase {
         let coordinator = try XCTUnwrap((web as? ImageDropWebView)?.coordinator)
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
-        XCTAssertTrue(board.writeObjects([inside as NSURL, outside as NSURL]))
+        XCTAssertTrue(board.writeObjects(files.map { $0 as NSURL }))
         let urls = try XCTUnwrap(ImageDropWebView.images(from: board))
         XCTAssertTrue(coordinator.dropImages(urls, at: CGPoint(x: point[0], y: point[1])))
+    }
+
+    func testNativeDropRetryAfterUnreadableImage() async throws {
+        let note = try writeNote("Draft.md", content: "target\n")
+        let first = tempRoot.appendingPathComponent("z.png")
+        let second = tempRoot.appendingPathComponent("a.png")
+        let png = try XCTUnwrap(Data(base64Encoded: Self.pngBase64))
+        try png.write(to: first)
+        try png.write(to: second)
+        let manager = FileManager.default
+        try manager.setAttributes([.posixPermissions: 0o000], ofItemAtPath: second.path)
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+
+        try await dropAtStart([first, second], in: web)
+        for _ in 0..<100 where store.errorBanner == nil { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertNotNil(store.errorBanner)
+        await flush(store.editorController)
+        XCTAssertEqual(try NoteFile.read(note), "target\n")
+        XCTAssertEqual(try manager.contentsOfDirectory(atPath: vaultRoot.path), ["Draft.md"])
+
+        try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: second.path)
+        store.errorBanner = nil
+        try await dropAtStart([first, second], in: web)
+        let result = try await web.callAsyncJavaScript("""
+            \(Self.imageScript)
+            return await rendered(2);
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(result as? Bool, true, store.errorBanner?.details ?? "")
+        await flush(store.editorController)
+        XCTAssertNil(store.errorBanner)
+        XCTAssertEqual(try manager.contentsOfDirectory(atPath: vaultRoot.path).sorted(), ["Draft.md", "a.png", "z.png"])
+        XCTAssertEqual(try NoteFile.read(note), "![](z.png)![](a.png)target\n")
+    }
+
+    func testNativeDropLinksOnlyTheActualVaultSource() async throws {
+        let note = try writeNote("Work/Draft.md", content: "target\n")
+        let inside = try writeNote("Media/example.png")
+        let outside = try writeNote("example.png", in: tempRoot)
+        let png = try XCTUnwrap(Data(base64Encoded: Self.pngBase64))
+        try png.write(to: inside)
+        try png.write(to: outside)
+        let store = makeStore()
+        store.openWikiLink("Work/Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        try await dropAtStart([inside, outside], in: web)
         let result = try await web.callAsyncJavaScript("""
             \(Self.imageScript)
             return await rendered(2);
@@ -1151,6 +1191,34 @@ final class VaultStoreFileActionsTests: XCTestCase {
         await flush(store.editorController)
         XCTAssertEqual(try NoteFile.read(note), "![](../Media/example.png)![](example.png)target\n")
         XCTAssertEqual(try Data(contentsOf: vaultRoot.appendingPathComponent("Work/example.png")), png)
+    }
+
+    func testNativeDropSkipsUnsupportedFiles() async throws {
+        try writeNote("Draft.md")
+        let image = tempRoot.appendingPathComponent("photo.png")
+        try XCTUnwrap(Data(base64Encoded: Self.pngBase64)).write(to: image)
+        let pdf = try writeNote("other.pdf", in: tempRoot)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        XCTAssertTrue(board.writeObjects([image as NSURL, pdf as NSURL]))
+        let urls = try XCTUnwrap(ImageDropWebView.images(from: board))
+        let links = try await ImageAttachment.save(urls.map(ImageAttachment.file), for: "Draft.md", in: vaultRoot)
+        XCTAssertEqual(links, ["photo.png"])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: vaultRoot.path).sorted(), ["Draft.md", "photo.png"])
+    }
+
+    func testInvalidImageDataDoesNotCreateAttachmentFolder() async throws {
+        try writeNote("Draft.md")
+        try writeNote(".obsidian/app.json", content: #"{"attachmentFolderPath":"Media"}"#)
+        let empty = try writeNote("empty.png", content: "")
+        let first = ImageAttachment.upload(name: "first.png", base64: Self.pngBase64)
+        for invalid in [ImageAttachment.file(empty), .upload(name: nil, base64: ""), .upload(name: nil, base64: "!")] {
+            do {
+                _ = try await ImageAttachment.save([first, invalid], for: "Draft.md", in: vaultRoot)
+                XCTFail("Expected unreadable image data to reject the batch")
+            } catch CocoaError.fileReadCorruptFile { }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: vaultRoot.appendingPathComponent("Media").path))
+        }
     }
 
     func testImageAttachmentFolderRulesAndExclusiveWrites() async throws {
