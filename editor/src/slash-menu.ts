@@ -167,11 +167,14 @@ export const SLASH_COMMANDS: SlashCommandItem[] = [
   },
 ];
 
-type MenuItem = Pick<SlashCommandItem, "label" | "description" | "shortcut" | "run">;
+type MenuItem = Pick<SlashCommandItem, "label" | "description" | "shortcut" | "run"> & {
+  accessibleLabel?: string;
+};
 
 export class SlashMenuController {
   private editor: Editor;
   private el: HTMLDivElement;
+  private announcement = document.createElement("div");
   private isOpen = false;
   private activeIndex = 0;
   private filtered: MenuItem[] = [];
@@ -184,8 +187,13 @@ export class SlashMenuController {
     this.editor = editor;
     this.el = document.createElement("div");
     this.el.className = "slash-menu";
+    this.el.setAttribute("role", "listbox");
     this.el.style.display = "none";
-    document.body.appendChild(this.el);
+    // Keep one live region outside the popup so it also works when there are no options.
+    this.announcement.className = "slash-announcement";
+    this.announcement.setAttribute("aria-live", "polite");
+    this.announcement.setAttribute("aria-atomic", "true");
+    document.body.append(this.el, this.announcement);
 
     this.editor.on("transaction", ({ transaction }) => {
       if ((transaction.selectionSet || transaction.docChanged) && !transaction.getMeta("preventUpdate")) this.sync();
@@ -247,10 +255,11 @@ export class SlashMenuController {
     );
 
     if (matches.length === 0) {
-      this.close();
+      this.close("No results");
       return;
     }
 
+    this.el.setAttribute("aria-label", wiki ? "Wikilinks" : "Slash commands");
     if (wiki) this.activeIndex = 0;
     this.filtered = matches;
     this.range = trigger.range;
@@ -266,8 +275,13 @@ export class SlashMenuController {
       else if (matches.length < 20 && note.path.normalize().toLowerCase().includes(query)) matches.push(note);
       if (exact.length === 20 || (!query && matches.length === 20)) break;
     }
-    return [...exact, ...matches].slice(0, 20).map(note => ({
+    const visible = [...exact, ...matches].slice(0, 20);
+    const titles = visible.map(note => note.title.normalize().toLowerCase());
+    return visible.map((note, i) => ({
       label: note.title,
+      accessibleLabel: titles.indexOf(titles[i]) === titles.lastIndexOf(titles[i])
+        ? note.title
+        : `${note.title}, ${note.path.split("/").slice(0, -1).join("/") || "Vault root"}`,
       description: note.path,
       run: (editor) => {
         const tr = completeWikiLink(editor.state, note.target);
@@ -300,7 +314,9 @@ export class SlashMenuController {
     this.filtered.forEach((item, index) => {
       const row = document.createElement("button");
       row.type = "button";
-      row.className = `slash-item${index === this.activeIndex ? " is-active" : ""}`;
+      row.className = "slash-item";
+      row.setAttribute("role", "option");
+      row.setAttribute("aria-label", item.accessibleLabel ?? item.label);
       const main = document.createElement("span");
       main.className = "slash-item-main";
       const label = document.createElement("span");
@@ -319,7 +335,7 @@ export class SlashMenuController {
       }
       row.addEventListener("mouseenter", () => {
         this.activeIndex = index;
-        this.updateActiveClass();
+        this.updateSelection();
       });
       row.addEventListener("mousedown", (e) => {
         if (e.button !== 0) return;
@@ -328,14 +344,22 @@ export class SlashMenuController {
       });
       this.el.appendChild(row);
     });
+    this.updateSelection(false);
   }
 
-  private updateActiveClass() {
-    const children = this.el.querySelectorAll(".slash-item");
-    children.forEach((el, idx) => {
-      el.classList.toggle("is-active", idx === this.activeIndex);
-    });
-    children[this.activeIndex]?.scrollIntoView({ block: "nearest" });
+  private updateSelection(scroll = true) {
+    const active = this.el.children[this.activeIndex];
+    for (const row of this.el.children) {
+      const selected = row === active;
+      row.classList.toggle("is-active", selected);
+      if (row.ariaSelected !== String(selected)) row.setAttribute("aria-selected", String(selected));
+    }
+    if (scroll) active.scrollIntoView({ block: "nearest" });
+    this.announce(active.ariaLabel!);
+  }
+
+  private announce(message: string) {
+    if (this.announcement.textContent !== message) this.announcement.textContent = message;
   }
 
   private execute(item: MenuItem) {
@@ -347,28 +371,33 @@ export class SlashMenuController {
   }
 
   private handleKeyDown(e: KeyboardEvent) {
-    if (!this.isOpen || !this.editor.isFocused || !this.editor.isEditable || e.isComposing ||
+    if (!this.editor.isFocused || !this.editor.isEditable || e.isComposing ||
         !this.editor.view.dom.contains(e.target as Node)) return;
+    if (e.key === "Escape") {
+      if (this.isOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      this.dismissed = this.wikiStart !== null;
+      this.close();
+      return;
+    }
+    if (!this.isOpen) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       e.stopPropagation();
       this.activeIndex = (this.activeIndex + 1) % this.filtered.length;
-      this.updateActiveClass();
+      this.updateSelection();
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       e.stopPropagation();
       this.activeIndex = (this.activeIndex - 1 + this.filtered.length) % this.filtered.length;
-      this.updateActiveClass();
+      this.updateSelection();
     } else if (e.key === "Enter" || (this.wikiStart !== null && e.key === "Tab" && !e.shiftKey)) {
       e.preventDefault();
       e.stopPropagation();
       const item = this.filtered[this.activeIndex];
       if (item) this.execute(item);
-    } else if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
-      this.dismissed = this.wikiStart !== null;
-      this.close();
     }
   }
 
@@ -378,11 +407,14 @@ export class SlashMenuController {
     this.close();
   }
 
-  private close() {
+  private close(message = "") {
+    this.announce(message);
     if (!this.isOpen) return;
     this.isOpen = false;
     this.range = null;
+    this.filtered = [];
     this.activeIndex = 0;
     this.el.style.display = "none";
+    this.el.replaceChildren();
   }
 }

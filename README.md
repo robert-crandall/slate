@@ -12,6 +12,10 @@ A fast, native macOS SwiftUI + AppKit Markdown notes app for a Git-backed plain-
 
 Choose **File > Print…** (`⌘P`) to print the whole note, or choose **PDF > Save as PDF** in the macOS print dialog. Both the rich editor and raw Markdown view print the rendered note, including unsaved edits. The printout uses light colors and omits properties, search highlights, and editor controls. Printing also works for read-only notes.
 
+## Wikilinks and slash commands
+
+Type `[[` or `/` in the rich editor. Use ↑/↓ to move, Return to choose, or Escape to dismiss. VoiceOver announces the highlighted note or command, or “No results.” If visible notes share a name, the announcement includes the folder.
+
 ## Finding and replacing text
 
 In the rich editor, press `⌘F` to find text. Return moves to the next match, Shift-Return moves back, and Escape closes Find. Searches ignore case and surrounding spaces. A phrase like `quick fox` matches `**quick** fox`, even across formatting and link labels. Matches stop at block boundaries, hard breaks, images, embeds, and wiki links.
