@@ -351,8 +351,7 @@ final class ImageDropWebView: WKWebView {
         guard let urls = pasteboard.readObjects(
             forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]
         ) as? [URL] else { return nil }
-        let images = urls.filter { VaultImageIndex.mimeTypes[$0.pathExtension.lowercased()] != nil }
-        return images.isEmpty ? nil : images
+        return urls.contains { VaultImageIndex.mimeTypes[$0.pathExtension.lowercased()] != nil } ? urls : nil
     }
 
     private func images(_ sender: NSDraggingInfo) -> [URL]? {
