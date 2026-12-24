@@ -8,6 +8,7 @@ import type { Properties } from "./frontmatter";
 import { normalizeEol, parseWikiTarget, parseWithTree } from "./parse";
 import type { ParseResult, WikiTarget } from "./parse";
 import { schema } from "./schema";
+import { imageLabels } from "./syntax";
 
 export type LinkKind = "wikilink" | "embed" | "markdown" | "image";
 
@@ -180,10 +181,6 @@ function wikiText({ target, heading, alias }: Pick<WikiTarget, "target" | "headi
   return alias ?? (heading ? `${target}#${heading}`.replace(/^#/, "") : target);
 }
 
-function stripHTML(source: string) {
-  return source.replace(/<!--[\s\S]*?-->/g, "").replace(/<[^>]+>/g, "");
-}
-
 // Plain text of a node for search and the block index.
 export function plainText(node: Node): string {
   if (node.isText) return node.text ?? "";
@@ -205,7 +202,7 @@ export function plainText(node: Node): string {
     case "rawBlock": {
       const src = node.attrs.source as string;
       if (src.startsWith("%%")) return "";
-      return stripHTML(src);
+      return src.replace(/<!--[\s\S]*?-->/g, "").replace(/<[^>]+>/g, "");
     }
     case "callout": {
       const title = (node.attrs.title as string | null) ?? "";
@@ -258,7 +255,7 @@ function bodyLinks(
     const to = bodyStart + (node.position?.end.offset ?? 0);
     if (inHeading && referenceLabels && (node.type === "linkReference" || node.type === "imageReference")) {
       const source = normalizeEol(result.source.slice(from, to));
-      referenceLabels.set(source, mdText(node));
+      referenceLabels.set(source, referenceText(node));
     } else if (node.type === "lydieWikiLink") {
       out.push({
         kind: node.embed ? "embed" : "wikilink",
@@ -275,7 +272,7 @@ function bodyLinks(
         const hash = decoded.indexOf("#");
         const path = hash === -1 ? decoded : decoded.slice(0, hash);
         const frag = hash === -1 ? null : decoded.slice(hash + 1);
-        const alias = node.type === "image" ? (node.alt ?? null) : mdText(node).text;
+        const alias = node.type === "image" ? (node.alt ?? null) : mdText(node);
         out.push({
           kind: node.type === "image" ? "image" : "markdown",
           target: path,
@@ -294,24 +291,39 @@ function bodyLinks(
   return out;
 }
 
-function mdText(node: M.Link | M.LinkReference | M.ImageReference): HeadingText {
+function referenceText(node: M.LinkReference | M.ImageReference): HeadingText {
   let text = "", slugText = "";
-  const reference = node.type !== "link";
-  const visit = (n: M.PhrasingContent) => {
-    if (reference) {
-      if (n.type === "html" || n.type === "lydieComment") return;
-      if (n.type === "image" || n.type === "imageReference") text += stripHTML(n.alt ?? "");
+  const visit = (n: M.PhrasingContent, inImage = false) => {
+    if (n.type === "image" || n.type === "imageReference") {
+      const label = imageLabels.get(n);
+      if (label) for (const child of label) visit(child, true);
+      else text += n.alt ?? "";
+      return;
     }
-    if ("value" in n && typeof n.value === "string") {
-      const value = reference && n.type === "lydieWikiLink" && !n.embed
-        ? wikiText(parseWikiTarget(n.value)) : n.value;
-      text += value;
-      slugText += value;
+    if ("children" in n) {
+      for (const child of n.children) visit(child, inImage);
+      return;
     }
-    if ("children" in n) for (const c of n.children) visit(c);
+    if (n.type === "html" || n.type === "lydieComment") return;
+    let value = "value" in n ? n.value : "";
+    if (n.type === "break") value = "\n";
+    if (n.type === "inlineCode") value = normalizeEol(n.value).replaceAll("\n", " ");
+    if (n.type === "lydieWikiLink" && !n.embed) value = wikiText(parseWikiTarget(n.value));
+    text += value;
+    if (!inImage) slugText += value;
   };
   visit(node);
   return { text, slugText };
+}
+
+function mdText(node: M.Parent): string {
+  let out = "";
+  const visit = (n: M.Node) => {
+    if ("value" in n && typeof n.value === "string") out += n.value;
+    if ("children" in n) for (const c of (n as M.Parent).children) visit(c);
+  };
+  visit(node);
+  return out;
 }
 
 function safeDecode(s: string): string {

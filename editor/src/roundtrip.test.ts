@@ -431,6 +431,15 @@ describe("vendored @lydie/markdown round-trip guarantees", () => {
     expect(extract(source).headings[0]?.text).toBe("See Next a\\|b");
   });
 
+  test("reference headings keep literal angle brackets and distinguish code from line breaks", () => {
+    const source = [
+      "## ![Use `<kbd>` &lt;Badge&gt; <i>now</i>][ref]",
+      "[First  \nSecond `a\nb`][ref]\n---",
+      "[ref]: other.md",
+    ].join("\n\n");
+    expect(extract(source).headings.map(h => h.text)).toEqual(["Use <kbd> <Badge> now", "First\nSecond a b"]);
+  });
+
   test("extracts headings and wikilinks for the Inspector", () => {
     const md = "# Main\n\nSee [[Projects/Roadmap]] and [[Recipes/Chili|Chili]].\n\n## Details\n\nBody.\n";
     const info = extract(md);
