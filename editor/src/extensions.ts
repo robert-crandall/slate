@@ -1,7 +1,7 @@
-import { Extension, InputRule, Node, findParentNodeClosestToPos, mergeAttributes, type Attribute, type Attributes } from "@tiptap/core";
+import { Extension, InputRule, Node, findParentNodeClosestToPos, getMarkRange, mergeAttributes, type Attribute, type Attributes } from "@tiptap/core";
 import { DOMSerializer, NodeRange } from "@tiptap/pm/model";
 import type { NodeViewConstructor } from "@tiptap/pm/view";
-import { Plugin, PluginKey } from "@tiptap/pm/state";
+import { Plugin, PluginKey, type Transaction } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
 import Code from "@tiptap/extension-code";
 import CodeBlock from "@tiptap/extension-code-block";
@@ -213,10 +213,61 @@ const MathInlineNode = Node.create({
   },
 });
 
+// setBlockType strips marks. Read complete runs from the old blocks, but only
+// replace labels in blocks that actually converted, within the same undo step.
+function keepCodeLinks<T>(tr: Transaction, convert: () => T, afterFence = 0): T {
+  const { doc, selection } = tr;
+  const firstStep = tr.steps.length;
+  const result = convert();
+  if (tr.steps.length === firstStep) return result;
+  const { schema } = doc.type;
+  function expandLinks(block: typeof doc, pos: number) {
+    if (!block.isTextblock) return;
+    const start = pos + 1;
+    if (tr.doc.resolve(tr.mapping.slice(firstStep).map(start)).parent.type !== schema.nodes.codeBlock) return false;
+    let end = afterFence;
+    block.forEach((child, offset) => {
+      const from = start + offset;
+      if (from + child.nodeSize <= end || !schema.marks.link.isInSet(child.marks)) return;
+      const run = getMarkRange(doc.resolve(from), schema.marks.link);
+      if (!run) return;
+      end = run.to;
+      const begin = Math.max(afterFence, run.from);
+      const source = serializeInline(importDoc(block.cut(begin - start, end - start)), {
+        prefix: "", eol: "\n", literalCode: true,
+      });
+      const mapping = tr.mapping.slice(firstStep);
+      // Adjacent removed atoms can collapse to one position. Both ends must
+      // follow the preceding link when we put its source back.
+      tr.replaceWith(mapping.map(begin), mapping.map(end), schema.text(source));
+      tr.setMeta("labeledLink", true);
+    });
+    return false;
+  }
+  for (const { $from, $to } of selection.ranges) {
+    doc.nodesBetween($from.pos, $to.pos, expandLinks);
+  }
+  return result;
+}
+
 // Allow links and inline source through conversions and joins until appendTransaction expands them.
 const literalBlockContent = "(text | wikiLink | rawInline | image)*";
 const EditorCodeBlock = CodeBlock.extend({
   content: literalBlockContent,
+  addCommands() {
+    return {
+      setCodeBlock: attributes => ({ tr, commands }) =>
+        keepCodeLinks(tr, () => commands.setNode(this.name, attributes)),
+      toggleCodeBlock: attributes => ({ tr, commands }) =>
+        keepCodeLinks(tr, () => commands.toggleNode(this.name, "paragraph", attributes)),
+    };
+  },
+  addInputRules() {
+    return this.parent!().map(rule => new InputRule({
+      find: rule.find,
+      handler: props => keepCodeLinks(props.state.tr, () => rule.handler(props), props.range.to),
+    }));
+  },
   addAttributes() {
     const { language }: Attributes = this.parent!();
     return {

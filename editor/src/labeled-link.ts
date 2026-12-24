@@ -42,6 +42,9 @@ function finish(tr: Transaction, end: number) {
 
 // Link's markdownLinks option also changes paste. Only extend typing here.
 export const LabeledLink = Link.extend({
+  addAttributes() {
+    return { ...this.parent?.(), angle: { default: false, rendered: false, parseHTML: () => false } };
+  },
   dispatchTransaction({ transaction, next }) {
     if (isHistoryTransaction(transaction)) transaction.setMeta("preventAutolink", true);
     next(transaction);
@@ -126,5 +129,6 @@ export function changeLink(state: EditorState, target: LinkTarget, change: { tex
     if (!marks) return null;
     tr.replaceWith(from, to, schema.text(change.text, marks));
   }
-  return finish(tr.addMark(from, end, schema.marks.link.create({ ...target.link?.attrs, href })), end);
+  const angle = target.link?.attrs.href === href && target.link?.attrs.angle;
+  return finish(tr.addMark(from, end, schema.marks.link.create({ ...target.link?.attrs, href, angle })), end);
 }

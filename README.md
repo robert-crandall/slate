@@ -20,6 +20,8 @@ Expand **Replace** or choose **Note > Find and Replace…** (`⌥⌘F`). Return 
 
 ## Code blocks
 
+When you turn a paragraph into a code block, Slate keeps links as Markdown text. For example, `See [site](Guide.md)` keeps both the label and the destination. Use Undo to restore the paragraph with its clickable link.
+
 Click the language above a code block (including **Plain text**) or press `⌘L` inside it. Search by name or alias, then click a result or use ↑/↓ and Return. Escape cancels. Each language change undoes separately. **Plain text** clears the tag, or uses `text` when the fence has metadata so the metadata stays intact. **Copy** copies only the code, even in read-only notes.
 
 Copying a whole block in the rich editor keeps its language, spacing, and metadata. Table cells save only inline content, so they don't offer a language picker.
@@ -41,6 +43,8 @@ Paste Markdown into the rich editor to insert headings, lists, tasks, tables, `[
 Code blocks keep pasted text literal. Inline code keeps a single line of plain text literal. Pressing Enter ends inline code. If VS Code identifies a source language like Python, Slate keeps the code block. In Markdown and plain text modes, Slate formats recognized Markdown. Plain prose keeps normal paste behavior. Table cells accept inline Markdown such as `[[wikilinks]]`, not nested lists. A normal URL paste over selected text links that text. Undo removes a Markdown paste in one step.
 
 ## Editing tables
+
+Markdown tables can't store nested lists. If you turn a cell into a list, Slate saves the contents on one line and keeps Markdown links clickable when you reopen the note.
 
 Use **Format > Insert Table** or type `/table` to start a table. In the rich editor, place the cursor in a cell or drag across cells. Open **Table** beside the editor mode switch or choose **Format > Table**. Add a row or column on either side of the selection, delete the selected rows or columns, or align entire columns left, center, or right. **Clear Alignment** restores the Markdown default.
 

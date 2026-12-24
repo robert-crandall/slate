@@ -8,6 +8,7 @@ import type { Mark, Node } from "prosemirror-model";
 import { splitFrontmatter } from "./frontmatter";
 import type { Frontmatter, Properties } from "./frontmatter";
 import { schema } from "./schema";
+import { needsAngleBrackets } from "./serialize";
 import { parseMdast } from "./syntax";
 
 // Markdown trivia of the original block, used when an edited block is re-serialised so that it
@@ -700,9 +701,13 @@ function inline(ctx: Ctx, node: M.PhrasingContent, marks: readonly Mark[], out: 
       return withMark(m.strike.create(), node.children);
     case "lydieHighlight":
       return withMark(m.highlight.create(), node.children);
-    case "link":
+    case "link": {
       if (!node.children.length) return rawInline(ctx, node, "empty-link", marks, out);
-      return withMark(m.link.create({ href: node.url, title: node.title ?? null }), node.children);
+      // Only optional brackets need a hint. Required ones follow from the URL itself.
+      const suffix = ctx.source.slice(end(ctx, node.children.at(-1)!), end(ctx, node));
+      const angle = /^\]\(\s*</.test(suffix) && !needsAngleBrackets(node.url);
+      return withMark(m.link.create({ href: node.url, title: node.title ?? null, angle }), node.children);
+    }
     case "inlineCode": {
       const text = node.value.replace(/\r\n?|\n/g, " ");
       if (!text) return rawInline(ctx, node, "empty-code", marks, out);

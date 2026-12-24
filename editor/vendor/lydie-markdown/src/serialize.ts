@@ -16,6 +16,7 @@ export type SerializeCtx = {
   prefix: string;
   hints?: Hints;
   inTable?: boolean;
+  literalCode?: boolean;
   // Escape every punctuation character that could have a meaning (fallback when verification fails).
   aggressive?: boolean;
   // List markers the next list must not use, so adjacent lists do not merge.
@@ -379,7 +380,7 @@ export function serializeInline(node: Node, ctx: SerializeCtx): string {
   const linkClose = (mark: Mark): string => {
     const href = mark.attrs.href as string;
     const title = mark.attrs.title as string | null;
-    return `](${destination(href)}${title ? ` "${title.replace(/(["\\])/g, "\\$1")}"` : ""})`;
+    return `](${destination(href, mark.attrs.angle)}${title ? ` "${title.replace(/(["\\])/g, "\\$1")}"` : ""})`;
   };
 
   function open(mark: Mark, i: number) {
@@ -397,7 +398,7 @@ export function serializeInline(node: Node, ctx: SerializeCtx): string {
 
     // Autolinks: a link whose only content is its own URL is written without brackets.
     const linkMark = marks.find((m) => m.type === schema.marks.link);
-    if (linkMark && !stack.some(({ mark }) => mark.eq(linkMark))) {
+    if (!ctx.literalCode && linkMark && !stack.some(({ mark }) => mark.eq(linkMark))) {
       const auto = autolink(items, i, linkMark, out);
       if (auto && (!ctx.inTable || escapeTablePipes(auto.text) === auto.text)) {
         // Marks other than the link still open around it.
@@ -491,7 +492,7 @@ function autolink(
   if (next && next.marks.some((m) => m.eq(link))) return null;
   const text = node.text ?? "";
   const href = link.attrs.href as string;
-  if (link.attrs.title) return null;
+  if (link.attrs.title || link.attrs.angle) return null;
   const prev = lastChar(before);
   // A bare URL extends over following non-space text, so only write one when what follows ends it.
   const follow = next?.node.isText ? (next.node.text ?? "") : next ? "x" : "";
@@ -522,16 +523,18 @@ function autolink(
   return null;
 }
 
-function destination(href: string): string {
-  if (href === "") return "<>";
+export function needsAngleBrackets(href: string): boolean {
+  if (href === "" || /[\s<>]/.test(href)) return true;
   let depth = 0;
-  let balanced = true;
   for (const ch of href) {
     if (ch === "(") depth++;
-    else if (ch === ")" && --depth < 0) balanced = false;
+    else if (ch === ")" && --depth < 0) return true;
   }
-  if (depth !== 0) balanced = false;
-  if (/[\s<>]/.test(href) || !balanced) return `<${href.replace(/([<>\\])/g, "\\$1")}>`;
+  return depth !== 0;
+}
+
+function destination(href: string, angle = false): string {
+  if (angle || needsAngleBrackets(href)) return `<${href.replace(/([<>\\])/g, "\\$1")}>`;
   return href.replace(/\\(?=[!-/:-@[-`{-~]|$)/g, "\\\\");
 }
 
