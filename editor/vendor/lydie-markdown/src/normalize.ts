@@ -2,7 +2,6 @@
 import { Fragment, Node } from "prosemirror-model";
 import type { Mark } from "prosemirror-model";
 
-import { align } from "./align";
 import { schema } from "./schema";
 import { wikiSyntax } from "./wiki";
 
@@ -75,45 +74,8 @@ export function normalizeForMarkdown(doc: Node): Node {
   return normalizeNode(doc, null);
 }
 
-// A paragraph that trims to nothing can still own a source span. Keep its original
-// content as the splice key, but don't give newly typed whitespace a block of its own.
-export function normalizeForSplice(doc: Node, source = doc): Node {
-  return normalizeNode(doc, null, () => source);
-}
-
-function keepChild(parent: Node, child: Node, index: number): boolean {
-  return child.type !== schema.nodes.paragraph || child.childCount > 0 ||
-    (index === 0 && (parent.type === schema.nodes.listItem || parent.type === schema.nodes.taskItem));
-}
-
-function matchingChildren(source: Node | undefined, edited: Node): readonly (Node | undefined)[] {
-  if (!source) return [];
-  if (source === edited) return source.children;
-  // Ignore empty editor blocks before aligning, so they don't break an unchanged suffix.
-  const positions: number[] = [];
-  edited.forEach((child, _, i) => {
-    if (keepChild(edited, child, i)) positions.push(i);
-  });
-  const matches: Node[] = [];
-  const ops = align(
-    source.children.map(fingerprint), positions.map(i => fingerprint(edited.child(i))),
-    source.children.map(c => c.type.name), positions.map(i => edited.child(i).type.name),
-  );
-  for (const op of ops) {
-    if (op.kind === "keep" || op.kind === "change") matches[positions[op.b]!] = source.child(op.a);
-  }
-  return matches;
-}
-
-function normalizeNode(node: Node, parent: Node | null, source?: () => Node | undefined): Node {
-  if (node.isTextblock) {
-    const normalized = normalizeTextblock(node, parent);
-    if (node.type === schema.nodes.paragraph && node.childCount && !normalized.childCount) {
-      const original = source?.();
-      if (original && node.eq(original)) return node;
-    }
-    return normalized;
-  }
+function normalizeNode(node: Node, parent: Node | null): Node {
+  if (node.isTextblock) return normalizeTextblock(node, parent);
   if (node.isLeaf) return node;
   if (node.type === schema.nodes.tableCell || node.type === schema.nodes.tableHeader) {
     const inline: Node[] = [];
@@ -150,14 +112,15 @@ function normalizeNode(node: Node, parent: Node | null, source?: () => Node | un
     return node.type.create(node.attrs, p, node.marks);
   }
   const children: Node[] = [];
-  // Only align siblings on paths where a paragraph actually collapsed.
-  let matches: readonly (Node | undefined)[] | undefined;
-  node.forEach((child, _, i) => {
-    const original = source && (() => (matches ??= matchingChildren(source(), node))[i]);
-    children.push(child.isInline ? normalizeTextblock(asParagraph(child), node) : normalizeNode(child, node, original));
-  });
+  node.forEach((child) =>
+    children.push(
+      child.isInline ? normalizeTextblock(asParagraph(child), node) : normalizeNode(child, node),
+    ),
+  );
   const isItem = node.type === schema.nodes.listItem || node.type === schema.nodes.taskItem;
-  let kept = children.filter((child, i) => keepChild(node, child, i));
+  let kept = children.filter(
+    (c, i) => !(c.type === schema.nodes.paragraph && c.childCount === 0) || (isItem && i === 0),
+  );
   if (!kept.length) kept = [schema.nodes.paragraph.create()];
   if (isItem && kept[0]!.type !== schema.nodes.paragraph)
     kept.unshift(schema.nodes.paragraph.create());

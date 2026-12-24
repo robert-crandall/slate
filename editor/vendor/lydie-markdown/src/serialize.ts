@@ -377,10 +377,6 @@ function inlineItems(node: Node): Item[] {
 // Serialises the inline content of a textblock. Soft line breaks stay "\n"; the caller prefixes lines.
 export function serializeInline(node: Node, ctx: SerializeCtx): string {
   const items = inlineItems(node);
-  // A full container rewrite has no child slices. Literal whitespace would vanish or expose its marks.
-  const collapsed = !ctx.inTable && !ctx.literalCode && node.type === schema.nodes.paragraph && items.length > 0 &&
-    items.every(({ node }) => node.type === schema.nodes.hardBreak || (node.isText && !node.text!.trim())) &&
-    !normalizeForMarkdown(node).childCount;
   const stack: { mark: Mark; close: string }[] = [];
   let out = "";
   const hints = ctx.hints;
@@ -441,9 +437,7 @@ export function serializeInline(node: Node, ctx: SerializeCtx): string {
     const insideLink = stack.some(({ mark }) => mark.type === schema.marks.link);
     const after = nextChar(items, i);
     const before = child.type === schema.nodes.hardBreak && opening.length ? "" : lastChar(out);
-    let atom = collapsed && child.isText
-      ? child.text!.replace(/./gsu, ch => `&#${ch.codePointAt(0)};`)
-      : inlineAtom(child, ctx, before, after, insideLink);
+    let atom = inlineAtom(child, ctx, before, after, insideLink);
     if (
       !ctx.literalCode && closing && !opening.length && closing.type !== schema.marks.link && child.isText &&
       classifyCharacter(left.charCodeAt(left.length - 1)) === 2
