@@ -65,9 +65,9 @@ export function taskFromBullet(item: Node): Node | null {
   const label = item.firstChild!;
   const box = label.firstChild;
   if (box?.type.name !== "rawInline" || box.marks.length) return null;
-  const marker = /^\[([ xX])\][ \t]$/.exec(box.attrs.source);
+  const marker = /^\[([ \txX])\][ \t]$/.exec(box.attrs.source);
   if (!marker) return null;
-  const checked = marker[1] !== " ";
+  const checked = marker[1] === "x" || marker[1] === "X";
   const content = item.content.replaceChild(0, label.copy(label.content.cut(box.nodeSize)));
   return item.type.schema.nodes.taskItem.create({ checked }, content);
 }

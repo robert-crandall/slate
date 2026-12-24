@@ -562,8 +562,8 @@ function list(ctx: Ctx, node: M.List): Out {
       const iFrom = start(ctx, item);
       const iTo = end(ctx, item);
       const itemSource = ctx.source.slice(iFrom, iTo);
-      const check = /^(?:[-*+]|\d{1,9}[.)])[ \t]+\[([ xX])\]/.exec(itemSource);
-      if (check?.[1] && check[1] !== " ") hints.check = check[1] as "x" | "X";
+      const check = /^(?:[-*+]|\d{1,9}[.)])[ \t]+(\[([ \txX])\][ \t]?)/.exec(itemSource);
+      if (check?.[2] === "x" || check?.[2] === "X") hints.check = check[2];
       const first = item.children[0];
       if (first && first.type !== "paragraph") throw new Escalate("list-item-start");
       let [children, childSpans] = blockChildren(ctx, item.children, true);
@@ -574,17 +574,17 @@ function list(ctx: Ctx, node: M.List): Out {
         label.from = inline ? Math.max(label.from, start(ctx, inline)) : label.to;
       } else if (!allTasks && item.checked !== null && item.checked !== undefined && children[0]) {
         // A checkbox in a list that is not entirely a task list stays verbatim at the start of the item.
-        const box = /\[[ xX]\][ \t]?/.exec(itemSource);
-        if (!box) throw new Escalate("task-checkbox");
+        if (!check) throw new Escalate("task-checkbox");
+        const box = check[1];
         const first = children[0];
-        const rawBox = schema.nodes.rawInline.create({ source: box[0] });
+        const rawBox = schema.nodes.rawInline.create({ source: box });
         children = [
           first.type.create(first.attrs, [rawBox, ...contentArray(first)]),
           ...children.slice(1),
         ];
         ctx.fallbacks.push({ kind: "mixed-task-list-checkbox", from: iFrom, to: iTo });
         // The checkbox belongs to the editable paragraph, not the list marker.
-        if (childSpans?.[0]) childSpans[0].from = iFrom + box.index;
+        if (childSpans?.[0]) childSpans[0].from = iFrom + check[0].length - box.length;
       }
       const type = allTasks ? schema.nodes.taskItem : schema.nodes.listItem;
       const attrs = allTasks ? { checked: item.checked === true } : null;

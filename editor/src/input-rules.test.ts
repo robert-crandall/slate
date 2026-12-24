@@ -1263,6 +1263,7 @@ test.each([
   ["*  __same__\n* todo\n* **same**  ", "*  __same__\n- [ ] todo\n* **same**  "],
   ["- [x] done\n- todo", "- [x] done\n- [ ] todo"],
   ["- [x]\tdone\n- todo", "- [x]\tdone\n- [ ] todo"],
+  ["- [\t] parent\n  - [x] child\n- todo", "- [\t] parent\n  - [x] child\n- [ ] todo"],
   ["*  [x]   _done_  \n* todo", "*  [x]   _done_  \n* [ ] todo"],
   ["+ todo\n+ [X] __done__\n  *  child", "+ [ ] todo\n+ [X] __done__\n  *  child"],
   ["- \\[x] done\n- todo\n- \\[ ] literal", "- \\[x] done\n* [ ] todo\n- \\[ ] literal"],
