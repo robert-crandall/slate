@@ -1944,6 +1944,184 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(result as? String, "Next")
     }
 
+    private static let suggestionScript = """
+        const editor = document.querySelector('.ProseMirror');
+        const menu = document.querySelector('.slash-menu');
+        const type = async text => {
+          for (const char of text) {
+            document.execCommand('insertText', false, char);
+            await Promise.resolve();
+          }
+        };
+        const key = key => editor.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles:true, cancelable:true}));
+        editor.focus();
+        // The offscreen web view has no key window to deliver the focus event.
+        editor.dispatchEvent(new FocusEvent('focus'));
+        """
+
+    private static let announcementScript = suggestionScript + """
+
+        const regions = document.querySelectorAll('body > [aria-live="polite"]');
+        if (regions.length !== 1) return 'expected one polite menu announcement region';
+        const region = regions[0];
+        let writes = 0;
+        const observer = new MutationObserver(records => writes += records.length);
+        observer.observe(region, {childList:true, characterData:true, subtree:true});
+        const check = (message, count, list) => {
+          writes += observer.takeRecords().length;
+          if (region.closest('[hidden], [inert], [aria-hidden="true"]') ||
+              !region.getClientRects().length || getComputedStyle(region).visibility !== 'visible')
+            throw Error('menu announcement region is hidden or inert');
+          if (document.activeElement !== editor || editor.hasAttribute('aria-activedescendant'))
+            throw Error('expected only live announcements with focus in the editor');
+          if (region.textContent !== message || writes !== count)
+            throw Error('expected "' + message + '" (' + count + ' writes), got "' + region.textContent + '" (' + writes + ')');
+          writes = 0;
+          if (!list) {
+            if (menu.offsetHeight || menu.querySelector('[aria-selected=true]')) throw Error('stale selection');
+            return;
+          }
+          const options = [...menu.children];
+          if (!menu.offsetHeight || menu.role !== 'listbox' || menu.ariaLabel !== list ||
+              !options.every(row => row.role === 'option' && row.ariaSelected === String(row.matches('.is-active'))) ||
+              menu.querySelectorAll('[aria-selected=true]').length !== 1 ||
+              menu.querySelector('.is-active').ariaLabel !== message) throw Error('wrong selection: ' + message);
+        };
+        """
+
+    private func checkMenuAnnouncements(_ script: String, expected: String, line: UInt = #line) async throws {
+        try writeNote("Draft.md", content: "")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        let result = try await web.callAsyncJavaScript("""
+            try {
+              \(Self.announcementScript)
+              \(script)
+            } catch (error) {
+              return String(error);
+            }
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(result as? String, expected, line: line)
+    }
+
+    func testWikiLinkMenuAnnouncesDifferentNotesWithTheSameNameInBundledEditor() async throws {
+        try await checkMenuAnnouncements("""
+            const notes = Array.from({length:19}, (_, i) => ({
+              title:'A' + i, path:'A' + i + '.md', target:'A' + i
+            }));
+            notes.push(
+              {title:'Plan', path:'Home/Plan.md', target:'Home/Plan'},
+              {title:'Plan', path:'Work/Plan.md', target:'Work/Plan'}
+            );
+            notesBridge.setWikiLinks({notes});
+            await type('[[');
+            check('A0', 1, 'Wikilinks');
+            key('ArrowUp');
+            check('Plan', 1, 'Wikilinks');
+            if (menu.querySelector('.is-active .slash-item-desc').textContent !== 'Home/Plan.md') return 'wrong initial note';
+            await type('w');
+            check('Plan', 1, 'Wikilinks');
+            await type('ork');
+            check('Plan', 0, 'Wikilinks');
+            return menu.querySelector('.is-active .slash-item-desc').textContent;
+            """, expected: "Work/Plan.md")
+    }
+
+    func testWikiLinkMenuDistinguishesANoteNamedNoResultsInBundledEditor() async throws {
+        try await checkMenuAnnouncements("""
+            notesBridge.setWikiLinks({notes:[{title:'No results', path:'No results.md', target:'No results'}]});
+            await type('[[');
+            check('No results', 1, 'Wikilinks');
+            await type('z');
+            check('No results', 1);
+            if (!key('Escape')) return 'hidden menu consumed Escape';
+            check('', 1);
+            document.execCommand('delete');
+            await Promise.resolve();
+            check('No results', 1, 'Wikilinks');
+            return menu.querySelector('.is-active .slash-item-desc').textContent;
+            """, expected: "No results.md")
+    }
+
+    func testWikiLinkMenuAnnouncementsInBundledEditor() async throws {
+        try await checkMenuAnnouncements("""
+            notesBridge.setWikiLinks({notes: []});
+            await type('[[');
+            check('No results', 1);
+            await type('h');
+            check('No results', 0);
+            if (!key('Escape')) return 'hidden menu consumed Escape';
+            check('', 1);
+            await type('ome');
+            check('', 0);
+            const notes = [
+              {title:'Plan', path:'Home/Team/Plan.md', target:'Home/Team/Plan'},
+              {title:'Plan', path:'Work/Team/Plan.md', target:'Work/Team/Plan'},
+              {title:'Draft', path:'Other/Draft.md', target:'Draft'}
+            ];
+            notesBridge.setWikiLinks({notes});
+            check('Plan', 1, 'Wikilinks');
+            await type(']');
+            check('', 1);
+            await type(' [[');
+            check('Plan, Home/Team', 1, 'Wikilinks');
+            key('ArrowDown');
+            check('Plan, Work/Team', 1, 'Wikilinks');
+            key('ArrowUp');
+            check('Plan, Home/Team', 1, 'Wikilinks');
+            await type('home/');
+            check('Plan', 1, 'Wikilinks');
+            notesBridge.setWikiLinks({notes});
+            key('ArrowDown');
+            check('Plan', 0, 'Wikilinks');
+            key('Escape');
+            check('', 1);
+            await type('zzz');
+            check('', 0);
+            await type('] [[');
+            check('Plan, Home/Team', 1, 'Wikilinks');
+            menu.lastElementChild.dispatchEvent(new MouseEvent('mouseenter'));
+            check('Draft', 1, 'Wikilinks');
+            key('Tab');
+            check('', 1);
+            return editor.querySelector('.wiki-link')?.getAttribute('data-wiki-link');
+            """, expected: "Draft")
+    }
+
+    func testSlashMenuAnnouncementsInBundledEditor() async throws {
+        try await checkMenuAnnouncements("""
+            await type('/');
+            check('Heading 1', 1, 'Slash commands');
+            key('ArrowDown');
+            check('Heading 2', 1, 'Slash commands');
+            key('ArrowUp');
+            check('Heading 1', 1, 'Slash commands');
+            await type('h');
+            check('Heading 1', 0, 'Slash commands');
+            await type('2');
+            check('Heading 2', 1, 'Slash commands');
+            key('Escape');
+            check('', 1);
+            await type(' /');
+            check('Heading 1', 1, 'Slash commands');
+            await type('zzz');
+            check('No results', 1);
+            if (!key('Escape')) return 'hidden menu consumed Escape';
+            check('', 1);
+            await type('z');
+            check('', 0);
+            await type(' ');
+            check('', 0);
+            await type('/');
+            check('Heading 1', 1, 'Slash commands');
+            key('Enter');
+            check('', 1);
+            return editor.querySelector('h1')?.textContent.trim();
+            """, expected: "/h2 /zzzz")
+    }
+
     func testWikiLinkMenuInBundledEditor() async throws {
         try writeNote("Draft.md", content: "")
         try writeNote("Home/Plan.md")
@@ -1958,19 +2136,8 @@ final class VaultStoreFileActionsTests: XCTestCase {
         try writeNote("Zebra.md")
         store.reloadVault()
         bridge.setWikiLinks(store.wikiLinks)
-        let result = try await web.callAsyncJavaScript("""
-            const editor = document.querySelector('.ProseMirror');
-            const menu = document.querySelector('.slash-menu');
-            const type = async text => {
-              for (const char of text) {
-                document.execCommand('insertText', false, char);
-                await Promise.resolve();
-              }
-            };
-            const key = key => editor.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles:true, cancelable:true}));
-            editor.focus();
-            // The offscreen web view has no key window to deliver the focus event.
-            editor.dispatchEvent(new FocusEvent('focus'));
+        let result = try await web.callAsyncJavaScript(Self.suggestionScript + """
+
             await type('[[');
             if (!menu.offsetHeight || menu.querySelector('b') || !menu.textContent.includes('<b>Plain')) return 'unsafe or missing labels';
             key('Escape');

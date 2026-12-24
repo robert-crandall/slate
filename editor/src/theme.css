@@ -504,6 +504,14 @@ body {
 }
 
 /* Slash Command Menu */
+.slash-announcement {
+  position: fixed;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
 .slash-menu {
   position: fixed;
   z-index: 9999;
@@ -872,7 +880,7 @@ html[data-print], html[data-print] body {
   caret-color: transparent;
 }
 
-[data-print] :is([data-code-controls], .find-bar, .slash-menu, dialog, .ProseMirror-gapcursor),
+[data-print] :is([data-code-controls], .find-bar, .slash-menu, .slash-announcement, dialog, .ProseMirror-gapcursor),
 [data-print] .ProseMirror p.is-editor-empty:first-child::before { display: none; }
 
 [data-print] :is(h1, h2, h3, h4, h5, h6, .callout-title) { break-after: avoid; }
