@@ -133,6 +133,13 @@ export const MarkdownPaste = Extension.create({
   name: "markdownPaste",
   // Handle literal paste before Link. Bare URLs still fall through to its paste handler.
   priority: 1100,
+  dispatchTransaction({ transaction, next }) {
+    // ProseMirror can group adjacent native clipboard edits into one undo step.
+    const event = transaction.getMeta("uiEvent");
+    if (event !== "cut" && event !== "paste") return next(transaction);
+    next(closeHistory(transaction));
+    this.editor.view.dispatch(closeHistory(this.editor.state.tr));
+  },
   addProseMirrorPlugins() {
     const literal = new WeakSet<Slice>();
     return [new Plugin({
@@ -145,10 +152,12 @@ export const MarkdownPaste = Extension.create({
         },
         handlePaste(view, event, slice) {
           const data = event.clipboardData;
-          if (!data || data.files.length) return false;
-          const text = data.getData("text/plain");
-          if (!text) return false;
           const { schema, selection, tr } = view.state;
+          const first = slice.content.firstChild;
+          const embed = slice.content.childCount === 1 && first?.type === schema.nodes.embed;
+          if (!data || (data.files.length && !embed)) return false;
+          const text = embed ? "!" + wikiSyntax(first) : data.getData("text/plain");
+          if (!text) return false;
           const { $from, $to } = selection;
           const inTable = isInTable(view.state);
           if (slice.content.firstChild?.type.spec.tableRole) return false;
@@ -164,10 +173,10 @@ export const MarkdownPaste = Extension.create({
             // Keep a pasted destination editable until the closing parenthesis.
             tr.insertText(text.replaceAll(" ", "%20"));
           } else {
-            if (html === "rich") return false;
-            if (isVSCodeSource(data.getData("vscode-editor-data"))) return false;
+            if (!embed && (html === "rich" || isVSCodeSource(data.getData("vscode-editor-data")))) return false;
             try {
-              let content = markdownSlice(text.replace(/\r\n?/g, "\n"), schema);
+              // Fit a copied block embed just like its Markdown, including in lists and cells.
+              let content = embed ? slice : markdownSlice(text.replace(/\r\n?/g, "\n"), schema);
               if (!content) return false;
               // A Markdown cell can only represent inline content in one paragraph.
               if (inTable) {

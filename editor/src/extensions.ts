@@ -124,6 +124,25 @@ const CalloutNode = Node.create({
   },
 });
 
+function wikiAttributes(): Record<string, Attribute> {
+  return {
+    target: { default: "", parseHTML: el => el.getAttribute("target") },
+    heading: { default: null, parseHTML: el => el.getAttribute("heading") },
+    blockId: { default: null, parseHTML: el => el.getAttribute("blockId") },
+    alias: { default: null, parseHTML: el => el.getAttribute("alias") },
+  };
+}
+
+function wikiClipboardAttrs(el: HTMLElement) {
+  const target = el.getAttribute("target");
+  const heading = el.getAttribute("heading");
+  const blockId = el.getAttribute("blockId");
+  // A local heading or block has an explicit empty target. Ignore incomplete HTML wrappers.
+  if (target === null || (heading !== null && blockId !== null) ||
+      !(target.trim() || heading?.trim() || blockId?.trim())) return false;
+  return null;
+}
+
 function createWikiLinkNode() {
   return Node.create({
     name: "wikiLink",
@@ -146,16 +165,9 @@ function createWikiLinkNode() {
     renderText(props) {
       return "range" in props ? wikiSyntax(props.node) : "\ufffc";
     },
-    addAttributes() {
-      return {
-        target: { default: "", parseHTML: el => el.getAttribute("target") },
-        heading: { default: null, parseHTML: el => el.getAttribute("heading") },
-        blockId: { default: null, parseHTML: el => el.getAttribute("blockId") },
-        alias: { default: null, parseHTML: el => el.getAttribute("alias") },
-      };
-    },
+    addAttributes: wikiAttributes,
     parseHTML() {
-      return [{ tag: "span[data-wiki-link]" }];
+      return [{ tag: "span[data-wiki-link]", getAttrs: wikiClipboardAttrs }];
     },
     renderHTML({ node, HTMLAttributes }) {
       const display =
@@ -178,21 +190,17 @@ const EmbedNode = Node.create({
   group: "block",
   atom: true,
   selectable: true,
-  addAttributes() {
-    return {
-      target: { default: "" },
-      heading: { default: null },
-      blockId: { default: null },
-      alias: { default: null },
-    };
+  addAttributes: wikiAttributes,
+  renderText({ node }) {
+    return "!" + wikiSyntax(node);
   },
   parseHTML() {
-    return [{ tag: "div[data-embed]" }];
+    return [{ tag: "div[data-embed]", getAttrs: wikiClipboardAttrs }];
   },
-  renderHTML({ node }) {
+  renderHTML({ node, HTMLAttributes }) {
     return [
       "div",
-      { "data-embed": node.attrs.target, class: "embed-chip" },
+      mergeAttributes(HTMLAttributes, { "data-embed": node.attrs.target, class: "embed-chip" }),
       "!" + wikiSyntax(node),
     ];
   },
@@ -414,10 +422,14 @@ const RawInlineNode = Node.create({
   atom: true,
   selectable: true,
   addAttributes() {
-    return { source: { default: "" } };
+    return { source: { default: "", parseHTML: el => el.textContent } };
+  },
+  renderText({ node }) {
+    return node.attrs.source;
   },
   parseHTML() {
-    return [{ tag: "code[data-raw-inline]" }];
+    // Match the source chip before the generic code mark.
+    return [{ tag: "code[data-raw-inline]", priority: 60, getAttrs: el => el.textContent ? null : false }];
   },
   renderHTML({ node }) {
     return ["code", { "data-raw-inline": "", class: "raw-inline" }, String(node.attrs.source || "")];
