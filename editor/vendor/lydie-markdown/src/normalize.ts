@@ -86,6 +86,10 @@ function normalizeNode(node: Node, parent: Node | null): Node {
       else {
         const start = inline.length;
         const flatten = (leaf: Node) => {
+          if (leaf.type === schema.nodes.taskItem) {
+            if (inline.length > start && !inline.at(-1)?.text?.endsWith(" ")) inline.push(schema.text(" "));
+            inline.push(schema.text(leaf.attrs.checked ? "[x] " : "[ ] "));
+          }
           if (leaf.isInline && schema.marks.link.isInSet(leaf.marks)) {
             inline.push(leaf);
             return false;
