@@ -1287,6 +1287,18 @@ test.each([
   expectListSave(editor, original, expected);
 });
 
+test("a promoted parent with a tab checkbox saves a subsequent toggle", () => {
+  const { editor, original } = createEditor("- [\t] parent\n  - [x] child\n- todo");
+  typeAtBullet(editor, "todo", "[ ] ");
+  const saved = save({ original, doc: editor.getJSON() });
+  expect(saved.verified).toBe(true);
+  expect(saved.source).toBe("- [\t] parent\n  - [x] child\n- [ ] todo");
+
+  editor.commands.setTextSelection(3);
+  expect(editor.commands.updateAttributes("taskItem", { checked: true })).toBe(true);
+  expectListSave(editor, saved.parse, "- [x] parent\n  - [x] child\n- [ ] todo");
+});
+
 test.each([
   ["\\[x]", ""],
   ["[x]", "\n\n[x]: /guide"],
