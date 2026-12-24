@@ -60,6 +60,22 @@ export function asParagraph(node: Node): Node {
   return schema.nodes.paragraph.create(null, node);
 }
 
+// Like row IDs, checkbox provenance is not part of Markdown equality.
+const literalCheckboxes = new WeakMap<Node, boolean>();
+
+// Only promote a parser-confirmed checkbox whose literal prefix is still intact.
+export function taskFromBullet(item: Node): Node | null {
+  const checked = item.attrs.markdownCheckbox ?? literalCheckboxes.get(item);
+  const label = item.firstChild!;
+  const box = label.firstChild;
+  if (checked == null || !box || box.marks.length) return null;
+  if (box.isText ? label.childCount !== 1 : box.type.name !== "rawInline") return null;
+  const marker = /^\[([ xX])\][ \t]?$/.exec(box.text ?? box.attrs.source);
+  if (!marker || (marker[1] !== " ") !== checked) return null;
+  const content = item.content.replaceChild(0, label.copy(label.content.cut(box.nodeSize)));
+  return item.type.schema.nodes.taskItem.create({ checked }, content);
+}
+
 // ---------------------------------------------------------------------------------------------
 
 const WS_MARKS = new Set(["bold", "italic", "strike", "highlight"]);
@@ -128,6 +144,11 @@ function normalizeNode(node: Node, parent: Node | null): Node {
   if (!kept.length) kept = [schema.nodes.paragraph.create()];
   if (isItem && kept[0]!.type !== schema.nodes.paragraph)
     kept.unshift(schema.nodes.paragraph.create());
+  if (node.type === schema.nodes.listItem && node.attrs.markdownCheckbox != null) {
+    const bullet = node.type.create(null, kept);
+    literalCheckboxes.set(bullet, node.attrs.markdownCheckbox);
+    return bullet;
+  }
   if (node.type === schema.nodes.tableRow && node.attrs.markdownRow != null) {
     const row = node.type.create(null, kept);
     rowIds.set(row, node.attrs.markdownRow);

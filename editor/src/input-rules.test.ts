@@ -1232,6 +1232,56 @@ function typeAtBullet(editor: Editor, label: string, text: string) {
   type(editor, text);
 }
 
+test.each([
+  ["+ before\n+ todo\n+ after", "+ before\n- [ ] todo\n+ after"],
+  ["  + before\n  + todo\n  + after\n", "  + before\n  - [ ] todo\n  + after\n"],
+  ["* before\n* todo\n* after", "* before\n- [ ] todo\n* after"],
+  ["- before\n- todo\n- after", "- before\n* [ ] todo\n- after"],
+  ["+  __same__  \r\n+ todo\r\n  *  _child_\r\n+ **same**\r\n  -  child  \r\n",
+   "+  __same__  \r\n- [ ] todo\r\n  *  _child_\r\n+ **same**\r\n  -  child  \r\n"],
+  ["*  __same__\n* todo\n* **same**  ", "*  __same__\n- [ ] todo\n* **same**  "],
+  ["- [x] done\n- todo", "- [x] done\n- [ ] todo"],
+  ["*  [x]   _done_  \n* todo", "*  [x]   _done_  \n* [ ] todo"],
+  ["+ todo\n+ [X] __done__\n  *  child", "+ [ ] todo\n+ [X] __done__\n  *  child"],
+  ["- [ ]\n  + child\n- todo\n- [X]", "- [ ]\n  + child\n- [ ] todo\n- [X]"],
+  ["- \\[x]\n- todo\n- \\[ ] literal", "- \\[x]\n* [ ] todo\n- \\[ ] literal"],
+  ["- [x]\n- todo\n- \\[x]", "* [x]\n* [ ] todo\n- \\[x]"],
+  ["- [x]\n- todo\n\n[x]: /guide", "- [x]\n* [ ] todo\n\n[x]: /guide"],
+  ["- [x] \n- todo\n\n[x]: /guide", "- [x] \n- [ ] todo\n\n[x]: /guide"],
+  ["- [x] __done__\n- plain\n- todo\n- [ ] later", "- [x] __done__\n- plain\n* [ ] todo\n* [ ] later"],
+  ["- [X] __done__\n- [ ] next\n- todo\n-  _plain_", "- [X] __done__\n- [ ] next\n- [ ] todo\n*  _plain_"],
+  ["* [x] __prior__\n- todo\n-  _next_", "* [x] __prior__\n* [ ] todo\n-  _next_"],
+  ["-  _prior_\n- todo\n* [x] __next__", "-  _prior_\n* [ ] todo\n* [x] __next__"],
+  ["+ [x] _prior_\n* todo\n- [X] __next__\n- [ ] last", "- [x] _prior_\n- [ ] todo\n- [X] __next__\n- [ ] last"],
+  ["* [X] prior\n- [x] done\n- todo\n- plain", "* [X] prior\n+ [x] done\n+ [ ] todo\n- plain"],
+  ["- parent\n  + before\n  + todo\n  + after", "- parent\n  + before\n  - [ ] todo\n  + after"],
+])("splitting bullets preserves source and reopens as edited: %s", (source, expected) => {
+  const { editor, original } = createEditor(source);
+  typeAtBullet(editor, "todo", "[ ] ");
+  expect(editor.isActive("taskItem", { checked: false })).toBe(true);
+  expect(editor.state.selection.$from.parentOffset).toBe(0);
+  expect(editor.state.selection.$from.parent.textContent).toBe("todo");
+  const saved = save({ original, doc: editor.getJSON() });
+  expect(saved.verified).toBe(true);
+  expect(saved.source).toBe(expected);
+  const reopened = createEditor(saved.source);
+  expect(editor.getJSON()).toEqual(reopened.editor.getJSON());
+  const second = save({ original: reopened.original, doc: editor.getJSON() });
+  expect(second.verified).toBe(true);
+  expect(second.source).toBe(expected);
+});
+
+test("splitting bullets promotes both checkbox fragments in the same undo step", () => {
+  const { editor } = createEditor("- [x] done\n  - child\n- todo\n- [ ]");
+  editor.registerPlugin(history());
+  typeAtBullet(editor, "todo", "[x]");
+  const literal = editor.state.tr.insertText(" ").doc;
+  type(editor, " ");
+  expect(editor.getJSON()).toEqual(createEditor("- [x] done\n  - child\n- [x] todo\n- [ ]").editor.getJSON());
+  expect(editor.commands.undo()).toBe(true);
+  expect(editor.state.doc.eq(literal)).toBe(true);
+});
+
 test.each([["first", "second"], ["second", "first"]])("converting %s then %s saves one tight checklist", (a, b) => {
   const { editor, original } = createEditor("- first\n- second\n");
   typeAtBullet(editor, a, "[ ] ");
@@ -1276,15 +1326,15 @@ test("conversion stops at preexisting list boundaries, plain bullets and paragra
 });
 
 test("converting a middle bullet keeps siblings, child blocks and the cursor before existing text", () => {
-  const { editor, original } = createEditor("- before\n- middle\n  - child\n- after\n");
+  const { editor, original } = createEditor("- before\n- middle\n  +  __child__\n- after\n");
   editor.state.doc.descendants((node, pos) => {
     if (node.text === "middle") editor.commands.setTextSelection(pos);
   });
   type(editor, "[x] new ");
   const result = save({ original, doc: editor.getJSON() });
   expect(result.verified).toBe(true);
-  const expected = parse("- before\n\n* [x] new middle\n  - child\n\n- after\n");
-  expect(parse(result.source).doc.toJSON()).toEqual(expected.doc.toJSON());
+  expect(result.source).toBe("- before\n* [x] new middle\n  +  __child__\n- after\n");
+  expect(createEditor(result.source).editor.getJSON()).toEqual(editor.getJSON());
 });
 
 test("undoing the shortcut restores the literal marker in the bullet", () => {

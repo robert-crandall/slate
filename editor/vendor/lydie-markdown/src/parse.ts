@@ -587,7 +587,10 @@ function list(ctx: Ctx, node: M.List): Out {
         childSpans = undefined;
       }
       const type = allTasks ? schema.nodes.taskItem : schema.nodes.listItem;
-      const attrs = allTasks ? { checked: item.checked === true } : null;
+      // An empty literal checkbox and an escaped one can have identical editable text.
+      const attrs = allTasks
+        ? { checked: item.checked === true }
+        : { markdownCheckbox: node.ordered ? null : candidates[nodes.length]!.checked ?? null };
       nodes.push(type.create(attrs, children));
       spans.push(
         childSpans ? { from: iFrom, to: iTo, children: childSpans } : { from: iFrom, to: iTo },

@@ -1,5 +1,5 @@
 import { Extension, InputRule, Node, findParentNodeClosestToPos, getMarkRange, mergeAttributes, type Attribute, type Attributes } from "@tiptap/core";
-import { DOMSerializer, NodeRange } from "@tiptap/pm/model";
+import { DOMSerializer, NodeRange, type Node as PMNode } from "@tiptap/pm/model";
 import type { NodeViewConstructor } from "@tiptap/pm/view";
 import { Plugin, PluginKey, type Transaction } from "@tiptap/pm/state";
 import { canJoin } from "@tiptap/pm/transform";
@@ -21,7 +21,7 @@ import { clipboardEmbed, MarkdownPaste } from "./markdown-paste";
 import { preventWikiAutolink, wikiLinkInputRule } from "./wiki-link";
 import { wikiSyntax } from "../vendor/lydie-markdown/src/wiki";
 import { parseWikiTarget } from "../vendor/lydie-markdown/src/parse";
-import { asParagraph, importDoc } from "../vendor/lydie-markdown/src/normalize";
+import { asParagraph, importDoc, taskFromBullet } from "../vendor/lydie-markdown/src/normalize";
 import { serializeInline } from "../vendor/lydie-markdown/src/serialize";
 
 export interface EditorCallbacks {
@@ -31,6 +31,14 @@ export interface EditorCallbacks {
 }
 
 const ChecklistTaskItem = TaskItem.extend({
+  addGlobalAttributes() {
+    return [{
+      types: ["listItem"],
+      attributes: {
+        markdownCheckbox: { default: null, rendered: false, keepOnSplit: false, parseHTML: () => null },
+      },
+    }];
+  },
   addInputRules() {
     return [
       new InputRule({
@@ -63,10 +71,23 @@ const ChecklistTaskItem = TaskItem.extend({
           ]);
           tr.delete(tr.mapping.map(range.from), tr.mapping.map(range.to));
 
-          // Join the new wrapper's right edge first so its left edge stays put.
-          const start = lifted.start;
+          // A fragment left by this split reopens as tasks only if every item is a checkbox.
+          function promote(list: PMNode, pos: number) {
+            const tasks = list.children.map(taskFromBullet);
+            if (tasks.every(task => task !== null)) tr.replaceWith(pos, pos + list.nodeSize, taskList.create(null, tasks));
+          }
+
+          let start = lifted.start;
           const end = start + tr.doc.nodeAt(start)!.nodeSize;
+          const index = $start.index(-2);
+          if (index + 1 < $start.node(-2).childCount) promote(tr.doc.nodeAt(end)!, end);
           if (tr.doc.nodeAt(end)?.type === taskList && canJoin(tr.doc, end)) tr.join(end);
+          if (index > 0) {
+            const left = tr.doc.resolve(start).nodeBefore!;
+            const pos = start - left.nodeSize;
+            promote(left, pos);
+            start = pos + tr.doc.nodeAt(pos)!.nodeSize;
+          }
           if (tr.doc.resolve(start).nodeBefore?.type === taskList && canJoin(tr.doc, start)) tr.join(start);
         },
       }),

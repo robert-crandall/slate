@@ -18,7 +18,11 @@ export const schema = new Schema({
     },
     bulletList: { group: "block", content: "listItem+" },
     orderedList: { group: "block", content: "listItem+", attrs: { start: { default: 1 } } },
-    listItem: { content: "paragraph block*", defining: true },
+    listItem: {
+      content: "paragraph block*",
+      defining: true,
+      attrs: { markdownCheckbox: { default: null } },
+    },
     taskList: { group: "block", content: "taskItem+" },
     taskItem: {
       content: "paragraph block*",
