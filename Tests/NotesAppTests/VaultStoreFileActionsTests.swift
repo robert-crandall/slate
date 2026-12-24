@@ -1193,56 +1193,18 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: vaultRoot.appendingPathComponent("Work/example.png")), png)
     }
 
-    func testNativeDropRejectsMixedImageFormatsButIgnoresNonImages() async throws {
-        let note = try writeNote("Draft.md", content: "target\n")
-        let text = try writeNote("plain.txt", in: tempRoot)
+    func testNativeDropSkipsUnsupportedFiles() async throws {
+        try writeNote("Draft.md")
+        let image = tempRoot.appendingPathComponent("photo.png")
+        try XCTUnwrap(Data(base64Encoded: Self.pngBase64)).write(to: image)
+        let pdf = try writeNote("other.pdf", in: tempRoot)
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
-        XCTAssertTrue(board.writeObjects([text as NSURL]))
-        XCTAssertNil(ImageDropWebView.images(from: board))
-
-        let first = tempRoot.appendingPathComponent("photo.png")
-        try XCTUnwrap(Data(base64Encoded: Self.pngBase64)).write(to: first)
-        let second = try writeNote("photo.bmp", in: tempRoot)
-        let store = makeStore()
-        store.openWikiLink("Draft")
-        let web = try await bundledEditor(for: store)
-        defer { store.editorController.detach(webView: web) }
-        try await dropAtStart([first, second], in: web)
-        for _ in 0..<100 where store.errorBanner == nil { try await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertNotNil(store.errorBanner)
-        await flush(store.editorController)
-        XCTAssertEqual(try NoteFile.read(note), "target\n")
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: vaultRoot.path), ["Draft.md"])
-    }
-
-    func testPasteRejectsMixedImageFormatsBeforeSavingScreenshot() async throws {
-        let note = try writeNote("Draft.md", content: "target\n")
-        let store = makeStore()
-        store.openWikiLink("Draft")
-        let web = try await bundledEditor(for: store)
-        defer { store.editorController.detach(webView: web) }
-        let readers = try await web.callAsyncJavaScript("""
-            \(Self.imageScript)
-            const data = transfer('image.png');
-            data.items.add(new File([bytes], 'photo.bmp', {type: 'image/bmp'}));
-            const Reader = window.FileReader;
-            let count = 0;
-            window.FileReader = class extends Reader {
-              constructor() { super(); count++; }
-            };
-            try {
-              editor.dispatchEvent(new ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true}));
-              return count;
-            } finally {
-              window.FileReader = Reader;
-            }
-            """, arguments: [:], in: nil, contentWorld: .page)
-        XCTAssertEqual(readers as? Int, 0)
-        await flush(store.editorController)
-        XCTAssertNotNil(store.errorBanner)
-        XCTAssertEqual(try NoteFile.read(note), "target\n")
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: vaultRoot.path), ["Draft.md"])
+        XCTAssertTrue(board.writeObjects([image as NSURL, pdf as NSURL]))
+        let urls = try XCTUnwrap(ImageDropWebView.images(from: board))
+        let links = try await ImageAttachment.save(urls.map(ImageAttachment.file), for: "Draft.md", in: vaultRoot)
+        XCTAssertEqual(links, ["photo.png"])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: vaultRoot.path).sorted(), ["Draft.md", "photo.png"])
     }
 
     func testInvalidImageDataDoesNotCreateAttachmentFolder() async throws {

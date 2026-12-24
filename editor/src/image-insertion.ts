@@ -23,17 +23,9 @@ function dropPosition(view: EditorView, point: DropPoint) {
   return hit.pos;
 }
 
-function isPNG(file: File) {
-  return /\.png$/i.test(file.name) || (file.type === "image/png" && !file.name.includes("."));
-}
-
-function isSupportedImage(file: File) {
-  return isPNG(file) || /\.(?:jpe?g|gif|webp|svg)$/i.test(file.name);
-}
-
 export function imageFiles(data: DataTransfer) {
-  const files = Array.from(data.files);
-  return files.some(isSupportedImage) ? files : [];
+  return Array.from(data.files).filter(file =>
+    /\.(?:png|jpe?g|gif|webp|svg)$/i.test(file.name) || file.type === "image/png");
 }
 
 function upload(file: File, paste: boolean): Promise<Upload> {
@@ -42,7 +34,8 @@ function upload(file: File, paste: boolean): Promise<Upload> {
     reader.onerror = () => reject(reader.error);
     reader.onload = () => {
       const base64 = String(reader.result).split(",")[1];
-      resolve(paste && isPNG(file) ? { base64 } : { name: file.name, base64 });
+      const screenshot = paste && (file.type === "image/png" || /\.png$/i.test(file.name));
+      resolve(screenshot ? { base64 } : { name: file.name, base64 });
     };
     reader.readAsDataURL(file);
   });
@@ -53,9 +46,6 @@ export async function insertImages(
   save: (payload: { token: string } | { files: Upload[] }) => Promise<string[] | null>,
 ) {
   if (!view.editable) return;
-  if (typeof input !== "string" && !input.every(isSupportedImage)) {
-    throw new Error("Only PNG, JPEG, GIF, WebP, and SVG images are supported.");
-  }
   const { doc, selection, schema } = view.state;
   const position = point && dropPosition(view, point);
   const payload = typeof input === "string"

@@ -80,7 +80,7 @@ Paste a screenshot into the rich editor to save a timestamped PNG. If the clipbo
 
 Slate writes standard Markdown such as `![](../Media/My%20photo.png)`. New images go beside the note unless `.obsidian/app.json` sets `attachmentFolderPath`: `/` means the vault root, `./` the note's folder, `./images` a subfolder beside the note, and `images` a folder at the vault root. Slate never edits this setting.
 
-Slate checks the whole drop or paste before copying anything. If a file is unreadable, empty, or unsupported, fix it and retry without leaving extra copies. If a write fails later, Slate keeps files it already saved. In either case, Slate shows an error and leaves the note unchanged.
+Slate skips unsupported files and checks all the images before copying any of them. If an image is unreadable or empty, you can fix it and retry without leaving extra copies. If a write fails later, Slate keeps files it already saved. In either case, Slate shows an error and leaves the note unchanged.
 
 Slate previews existing `![[photo.png]]` embeds on their own line or inside a paragraph. Use `![[photo.png|300]]` for a width in pixels or `![[photo.png|300x200]]` for width and height. Editing nearby text keeps the original embed syntax.
 
