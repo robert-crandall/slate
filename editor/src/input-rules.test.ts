@@ -1197,6 +1197,16 @@ test.each([
   expect(list.firstChild!.textContent).toBe(edited);
 });
 
+test("Space completes an existing bare [ ] in a mixed list", () => {
+  const { editor, original } = createEditor("- [ ]\n- plain");
+  editor.commands.selectTextblockEnd();
+  type(editor, " ");
+  expect(editor.isActive("taskItem", { checked: false })).toBe(true);
+  const saved = save({ original, doc: editor.getJSON() });
+  expect(saved.verified).toBe(true);
+  expect(createEditor(saved.source).editor.getJSON()).toEqual(editor.getJSON());
+});
+
 test.each(["[]", "[ ]", "[x]"])("typing %s and saving before adding text keeps the checkbox", marker => {
   const { editor, original } = createEditor();
   type(editor, marker + " ");
@@ -1231,6 +1241,113 @@ function typeAtBullet(editor: Editor, label: string, text: string) {
   });
   type(editor, text);
 }
+
+function expectListSave(editor: Editor, original: ReturnType<typeof parse>, expected: string) {
+  const saved = save({ original, doc: editor.getJSON() });
+  expect(saved.verified).toBe(true);
+  expect(saved.source).toBe(expected);
+  const reopened = createEditor(saved.source);
+  expect(editor.getJSON()).toEqual(reopened.editor.getJSON());
+  const second = save({ original: reopened.original, doc: editor.getJSON() });
+  expect(second.verified).toBe(true);
+  expect(second.source).toBe(expected);
+}
+
+test.each([
+  ["+ before\n+ todo\n+ after", "+ before\n- [ ] todo\n+ after"],
+  ["  + before\n  + todo\n  + after\n", "  + before\n  - [ ] todo\n  + after\n"],
+  ["* before\n* todo\n* after", "* before\n- [ ] todo\n* after"],
+  ["- before\n- todo\n- after", "- before\n* [ ] todo\n- after"],
+  ["+  __same__  \r\n+ todo\r\n  *  _child_\r\n+ **same**\r\n  -  child  \r\n",
+   "+  __same__  \r\n- [ ] todo\r\n  *  _child_\r\n+ **same**\r\n  -  child  \r\n"],
+  ["*  __same__\n* todo\n* **same**  ", "*  __same__\n- [ ] todo\n* **same**  "],
+  ["- [x] done\n- todo", "- [x] done\n- [ ] todo"],
+  ["-\n  [x] done\n- todo", "-\n  [x] done\n- [ ] todo"],
+  ["- [x]\tdone\n- todo", "- [x]\tdone\n- [ ] todo"],
+  ["- [\t] parent\n  - [x] child\n- todo", "- [\t] parent\n  - [x] child\n- [ ] todo"],
+  ["*  [x]   _done_  \n* todo", "*  [x]   _done_  \n* [ ] todo"],
+  ["+ todo\n+ [X] __done__\n  *  child", "+ [ ] todo\n+ [X] __done__\n  *  child"],
+  ["- \\[x] done\n- todo\n- \\[ ] literal", "- \\[x] done\n* [ ] todo\n- \\[ ] literal"],
+  ["- [x]\n- todo\n\n[x]: /guide", "- [x]\n* [ ] todo\n\n[x]: /guide"],
+  ["- [x] __done__\n- plain\n- todo\n- [ ] later", "- [x] __done__\n- plain\n* [ ] todo\n* [ ] later"],
+  ["- [X] __done__\n- [ ] next\n- todo\n-  _plain_", "- [X] __done__\n- [ ] next\n- [ ] todo\n*  _plain_"],
+  ["* [x] __prior__\n- todo\n-  _next_", "* [x] __prior__\n* [ ] todo\n-  _next_"],
+  ["-  _prior_\n- todo\n* [x] __next__", "-  _prior_\n* [ ] todo\n* [x] __next__"],
+  ["+ [x] _prior_\n* todo\n- [X] __next__\n- [ ] last", "- [x] _prior_\n- [ ] todo\n- [X] __next__\n- [ ] last"],
+  ["* [X] prior\n- [x] done\n- todo\n- plain", "* [X] prior\n+ [x] done\n+ [ ] todo\n- plain"],
+  ["- parent\n  + before\n  + todo\n  + after", "- parent\n  + before\n  - [ ] todo\n  + after"],
+  ["- [x] parent\n  +  __before__\n  + todo\n  +  __after__\n- plain",
+   "- [x] parent\n  +  __before__\n  - [ ] todo\n  +  __after__\n- plain"],
+])("splitting bullets preserves source and reopens as edited: %s", (source, expected) => {
+  const { editor, original } = createEditor(source);
+  typeAtBullet(editor, "todo", "[ ] ");
+  expect(editor.isActive("taskItem", { checked: false })).toBe(true);
+  expect(editor.state.selection.$from.parentOffset).toBe(0);
+  expect(editor.state.selection.$from.parent.textContent).toBe("todo");
+  expectListSave(editor, original, expected);
+});
+
+test("a promoted parent with a tab checkbox saves a subsequent toggle", () => {
+  const { editor, original } = createEditor("- [\t] parent\n  - [x] child\n- todo");
+  typeAtBullet(editor, "todo", "[ ] ");
+  const saved = save({ original, doc: editor.getJSON() });
+  expect(saved.verified).toBe(true);
+  expect(saved.source).toBe("- [\t] parent\n  - [x] child\n- [ ] todo");
+
+  editor.commands.setTextSelection(3);
+  expect(editor.commands.updateAttributes("taskItem", { checked: true })).toBe(true);
+  expectListSave(editor, saved.parse, "- [x] parent\n  - [x] child\n- [ ] todo");
+});
+
+test.each([
+  ["\\[x]", ""],
+  ["[x]", "\n\n[x]: /guide"],
+])("deleting a mixed checkbox preserves its label: [x] %s", (label, definitions) => {
+  const { editor, original } = createEditor("- [x] " + label + "\n- todo" + definitions);
+  editor.view.dispatch(editor.state.tr.delete(3, 4));
+  const autosave = save({ original, doc: editor.getJSON() });
+  expect(autosave.verified).toBe(true);
+  expect(autosave.source).toBe("- " + label + "\n- todo" + definitions);
+  typeAtBullet(editor, "todo", "[ ] ");
+  expectListSave(editor, autosave.parse, "- " + label + "\n* [ ] todo" + definitions);
+});
+
+test("a marked checkbox stays in its bullet when a sibling converts", () => {
+  const { editor } = createEditor("- [x] done\n- todo");
+  editor.commands.setTextSelection({ from: 3, to: 4 });
+  editor.commands.setBold();
+  const marked = editor.state.doc.firstChild!.firstChild!;
+  typeAtBullet(editor, "todo", "[ ] ");
+  expect(editor.isActive("taskItem")).toBe(true);
+  expect(editor.state.doc.firstChild!.firstChild!.eq(marked)).toBe(true);
+});
+
+test("editing a mixed checkbox label keeps one marker and the original children", () => {
+  const { editor, original } = createEditor("- [X] parent\n  +  __child__\n- plain");
+  editor.commands.selectTextblockEnd();
+  type(editor, "!");
+  expectListSave(editor, original, "- [X] parent!\n  +  __child__\n- plain");
+});
+
+test("typing a task and label in an empty bullet preserves the surrounding lines", () => {
+  const { editor, original } = createEditor("+ before\n+\n+  __after__");
+  editor.state.doc.descendants((node, pos) => {
+    if (node.isTextblock && !node.content.size) editor.commands.setTextSelection(pos + 1);
+  });
+  type(editor, "[ ] a");
+  expectListSave(editor, original, "+ before\n- [ ] a\n+  __after__");
+});
+
+test("splitting bullets promotes both checkbox fragments in the same undo step", () => {
+  const { editor } = createEditor("- [x] done\n  - child\n- todo\n- [ ] later");
+  editor.registerPlugin(history());
+  typeAtBullet(editor, "todo", "[x]");
+  const literal = editor.state.tr.insertText(" ").doc;
+  type(editor, " ");
+  expect(editor.getJSON()).toEqual(createEditor("- [x] done\n  - child\n- [x] todo\n- [ ] later").editor.getJSON());
+  expect(editor.commands.undo()).toBe(true);
+  expect(editor.state.doc.eq(literal)).toBe(true);
+});
 
 test.each([["first", "second"], ["second", "first"]])("converting %s then %s saves one tight checklist", (a, b) => {
   const { editor, original } = createEditor("- first\n- second\n");
@@ -1276,15 +1393,15 @@ test("conversion stops at preexisting list boundaries, plain bullets and paragra
 });
 
 test("converting a middle bullet keeps siblings, child blocks and the cursor before existing text", () => {
-  const { editor, original } = createEditor("- before\n- middle\n  - child\n- after\n");
+  const { editor, original } = createEditor("- before\n- middle\n  +  __child__\n- after\n");
   editor.state.doc.descendants((node, pos) => {
     if (node.text === "middle") editor.commands.setTextSelection(pos);
   });
   type(editor, "[x] new ");
   const result = save({ original, doc: editor.getJSON() });
   expect(result.verified).toBe(true);
-  const expected = parse("- before\n\n* [x] new middle\n  - child\n\n- after\n");
-  expect(parse(result.source).doc.toJSON()).toEqual(expected.doc.toJSON());
+  expect(result.source).toBe("- before\n* [x] new middle\n  +  __child__\n- after\n");
+  expect(createEditor(result.source).editor.getJSON()).toEqual(editor.getJSON());
 });
 
 test("undoing the shortcut restores the literal marker in the bullet", () => {

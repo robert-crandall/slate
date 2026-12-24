@@ -197,7 +197,7 @@ function codeBlock(node: Node, ctx: SerializeCtx): string {
   return joinLines([fence + language, ...lines, fence], ctx.prefix, ctx.eol);
 }
 
-const BULLETS = ["-", "*", "+"] as const;
+export const BULLETS = ["-", "*", "+"] as const;
 
 function list(node: Node, ctx: SerializeCtx): string {
   const { eol, prefix } = ctx;

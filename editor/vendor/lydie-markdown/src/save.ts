@@ -5,12 +5,13 @@ import type { Node } from "prosemirror-model";
 import { align } from "./align";
 import { deepEqual, editYaml, serializeFrontmatter, splitFrontmatter } from "./frontmatter";
 import type { Properties } from "./frontmatter";
-import { fingerprint, importDoc, normalizeForMarkdown, rowIds } from "./normalize";
+import { fingerprint, importDoc, normalizeForMarkdown, rowIds, taskFromBullet } from "./normalize";
 import type { DocInput } from "./normalize";
 import { detectEol, parse, parseFragment, rememberParse } from "./parse";
 import type { Fallback, ParseResult, Span } from "./parse";
 import { schema } from "./schema";
 import {
+  BULLETS,
   blankSeparator,
   isList,
   listMarkerOf,
@@ -536,6 +537,90 @@ function spliceTable(edited: Node, orig: Node, span: Span, ctx: SerializeCtx, { 
   return after.join("");
 }
 
+// lo/hi: the original children a piece stands in for. A block that replaced deleted blocks
+// occupies their range, so the gaps around that range are reused around it.
+type Piece = {
+  orig: number | null;
+  lo: number | null;
+  hi: number | null;
+  node: Node;
+  text: string | null;
+  hintSpan: Span | null;
+  recurse: boolean;
+  gapBefore?: string;
+};
+
+// Splitting and joining lists changes the wrappers, not the order of their items.
+// Match by position so identical labels keep their own spelling and child blocks.
+function spliceTaskRun(orig: Node, spans: Span[], indices: number[], lists: Piece[], ctx: SpliceCtx) {
+  const items = indices.flatMap(index => orig.child(index).children.map((node, i) =>
+    ({ node, index, i, span: spans[index]!.children?.[i] })));
+  if (items.length !== lists.reduce((n, p) => n + p.node.childCount, 0)) return;
+
+  const groups = [];
+  let offset = 0;
+  let previousEnd: number | undefined;
+  let converted = false;
+  for (const list of lists) {
+    const start = offset;
+    const lines = [];
+    for (const item of list.node.children) {
+      const { node: old, index, i, span } = items[offset++]!;
+      if (!span) return;
+      const gap = ctx.source.slice(previousEnd ?? spans[index]!.from, span.from);
+      previousEnd = span.to;
+      const text = ctx.source.slice(span.from, span.to);
+      const line = { gap, text, inserted: false };
+      lines.push(line);
+      if (old.eq(item)) continue;
+      if (old.type !== schema.nodes.listItem || item.type !== schema.nodes.taskItem) return;
+      converted = true;
+      const promoted = taskFromBullet(old);
+      if (promoted && normalized(promoted).eq(item)) continue;
+
+      // More text may have been typed after the shortcut but before this save.
+      line.inserted = true;
+      if (!old.content.eq(item.content)) {
+        if (!span.children) {
+          const marker = itemMarker(orig.child(index), spans[index]!, i, i, ctx);
+          line.text = serializeListItem(item, marker, ctx);
+          continue;
+        }
+        if (promoted) return;
+        line.text = spliceContainer(old.copy(item.content), old, span, ctx);
+      }
+      line.text = line.text.replace(/^[-*+][ \t]*/, prefix =>
+        prefix.padEnd(2) + (item.attrs.checked ? "[x] " : "[ ] "));
+    }
+    groups.push({ list, lines, lo: items[start]!.index, hi: items[offset - 1]!.index });
+  }
+  if (!converted) return;
+
+  // Adjacent lists need different markers. Minimize rewritten untouched lines,
+  // favoring the original plain bullets on ties.
+  const costs: number[][] = [];
+  for (const { list, lines } of groups) {
+    const prev = costs.at(-1);
+    costs.push(BULLETS.map((marker, i) => {
+      const changed = lines.filter(line => !line.inserted && line.text[0] !== marker).length;
+      const cost = changed * (items.length + 1) + (list.node.type === schema.nodes.bulletList ? changed : 0);
+      return cost + (prev ? Math.min(...prev.filter((_, j) => i !== j)) : 0);
+    }));
+  }
+  let next = -1;
+  for (let i = groups.length - 1; i >= 0; i--) {
+    const { list, lines, lo, hi } = groups[i]!;
+    const choices = costs[i]!;
+    if (next >= 0) choices[next] = Infinity;
+    next = choices.indexOf(Math.min(...choices));
+    const marker = BULLETS[next]!;
+    list.lo = lo;
+    list.hi = hi;
+    if (i > 0) list.gapBefore = lines[0]!.gap;
+    list.text = lines.map((line, j) => (i === 0 || j > 0 ? line.gap : "") + marker + line.text.slice(1)).join("");
+  }
+}
+
 function spliceContainer(edited: Node, orig: Node, span: Span, ctx: SpliceCtx): string {
   const { source, eol } = ctx;
   const kids = span.children!;
@@ -547,7 +632,7 @@ function spliceContainer(edited: Node, orig: Node, span: Span, ctx: SpliceCtx): 
   let pre = source.slice(span.from, kids[0]!.from);
   if (edited.type === schema.nodes.taskItem) {
     const toggled = edited.attrs.checked !== orig.attrs.checked;
-    if (toggled) pre = pre.replace(/\[[ xX]\]/, edited.attrs.checked ? "[x]" : "[ ]");
+    if (toggled) pre = pre.replace(/\[[ \txX]\]/, edited.attrs.checked ? "[x]" : "[ ]");
     const empty = edited.firstChild!.content.size === 0;
     if (empty && (toggled || orig.firstChild!.content.size > 0)) pre = pre.replace(/\][ \t]*$/, "] ");
     else if (!empty && pre.endsWith("]")) pre += " ";
@@ -575,17 +660,6 @@ function spliceContainer(edited: Node, orig: Node, span: Span, ctx: SpliceCtx): 
     editTypes.push(c.type.name);
   });
 
-  // lo/hi: the original children a piece stands in for. A block that replaced deleted blocks
-  // occupies their range, so the gaps around that range are reused around it.
-  type Piece = {
-    orig: number | null;
-    lo: number | null;
-    hi: number | null;
-    node: Node;
-    text: string | null;
-    hintSpan: Span | null;
-    recurse: boolean;
-  };
   if (origTypes.includes("table")) distinguishTableDuplicates(orig, edited, origFps, editFps);
   const ops = align(origFps, editFps, origTypes, editTypes);
   const pieces: Piece[] = [];
@@ -640,6 +714,24 @@ function spliceContainer(edited: Node, orig: Node, span: Span, ctx: SpliceCtx): 
         recurse: false,
       });
     }
+  }
+
+  if (ctx.recurse && origTypes.includes("bulletList") && editTypes.includes("taskList")) {
+    const unordered = (type: string) => type === "bulletList" || type === "taskList";
+    const listCtx = { ...ctx, prefix: childPrefix, layout: undefined, fileStart: false };
+    let indices: number[] = [];
+    let lists: Piece[] = [];
+    for (const op of ops) {
+      if (("a" in op && !unordered(origTypes[op.a]!)) || ("b" in op && !unordered(editTypes[op.b]!))) {
+        if (indices.length && lists.length) spliceTaskRun(orig, kids, indices, lists, listCtx);
+        indices = [];
+        lists = [];
+      } else {
+        if ("a" in op) indices.push(op.a);
+        if ("b" in op) lists.push(pieces[op.b]!);
+      }
+    }
+    if (indices.length && lists.length) spliceTaskRun(orig, kids, indices, lists, listCtx);
   }
 
   // Serialise changed pieces left to right, keeping adjacent lists from merging.
@@ -705,7 +797,7 @@ function spliceContainer(edited: Node, orig: Node, span: Span, ctx: SpliceCtx): 
           isList(p.node));
       const gapAt = (k: number) => source.slice(kids[k - 1]!.to, kids[k]!.from);
       // Pieces standing in for neighbouring original ranges keep the original gap between them.
-      const gap = prev.hi !== null && p.lo !== null && prev.hi < p.lo ? gapAt(prev.hi + 1) : null;
+      const gap = p.gapBefore ?? (prev.hi !== null && p.lo !== null && prev.hi < p.lo ? gapAt(prev.hi + 1) : null);
       if (gap !== null) {
         const blank = /(\r\n|\n|\r)[ \t>]*(\r\n|\n|\r)/.test(gap);
         out +=

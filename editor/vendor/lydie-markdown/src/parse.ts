@@ -563,7 +563,7 @@ function list(ctx: Ctx, node: M.List): Out {
       const iTo = end(ctx, item);
       const itemSource = ctx.source.slice(iFrom, iTo);
       const check = /^(?:[-*+]|\d{1,9}[.)])[ \t]+\[([ xX])\]/.exec(itemSource);
-      if (check?.[1] && check[1] !== " ") hints.check = check[1] as "x" | "X";
+      if (check?.[1] === "x" || check?.[1] === "X") hints.check = check[1];
       const first = item.children[0];
       if (first && first.type !== "paragraph") throw new Escalate("list-item-start");
       let [children, childSpans] = blockChildren(ctx, item.children, true);
@@ -574,7 +574,7 @@ function list(ctx: Ctx, node: M.List): Out {
         label.from = inline ? Math.max(label.from, start(ctx, inline)) : label.to;
       } else if (!allTasks && item.checked !== null && item.checked !== undefined && children[0]) {
         // A checkbox in a list that is not entirely a task list stays verbatim at the start of the item.
-        const box = /\[[ xX]\][ \t]?/.exec(itemSource.slice(check ? check.index : 0));
+        const box = /\[[ \txX]\][ \t]?/.exec(itemSource);
         if (!box) throw new Escalate("task-checkbox");
         const first = children[0];
         const rawBox = schema.nodes.rawInline.create({ source: box[0] });
@@ -583,8 +583,8 @@ function list(ctx: Ctx, node: M.List): Out {
           ...children.slice(1),
         ];
         ctx.fallbacks.push({ kind: "mixed-task-list-checkbox", from: iFrom, to: iTo });
-        // The first child's range no longer covers the checkbox, so the item is re-serialised whole.
-        childSpans = undefined;
+        // The checkbox belongs to the editable paragraph, not the list marker.
+        if (childSpans?.[0]) childSpans[0].from = iFrom + box.index;
       }
       const type = allTasks ? schema.nodes.taskItem : schema.nodes.listItem;
       const attrs = allTasks ? { checked: item.checked === true } : null;

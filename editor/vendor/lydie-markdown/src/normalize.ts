@@ -60,6 +60,18 @@ export function asParagraph(node: Node): Node {
   return schema.nodes.paragraph.create(null, node);
 }
 
+// The separator distinguishes a mixed-list checkbox from a shortcut reference.
+export function taskFromBullet(item: Node): Node | null {
+  const label = item.firstChild!;
+  const box = label.firstChild;
+  if (box?.type.name !== "rawInline" || box.marks.length) return null;
+  const marker = /^\[([ \txX])\][ \t]$/.exec(box.attrs.source);
+  if (!marker) return null;
+  const checked = marker[1] === "x" || marker[1] === "X";
+  const content = item.content.replaceChild(0, label.copy(label.content.cut(box.nodeSize)));
+  return item.type.schema.nodes.taskItem.create({ checked }, content);
+}
+
 // ---------------------------------------------------------------------------------------------
 
 const WS_MARKS = new Set(["bold", "italic", "strike", "highlight"]);
