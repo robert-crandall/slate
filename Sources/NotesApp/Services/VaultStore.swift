@@ -55,6 +55,7 @@ final class VaultStore {
             guard oldValue.standardizedFileURL != vaultURL.standardizedFileURL else { return }
             saveTask?.cancel()
             sessions.removeAll()
+            formattingWarnings.removeAll()
             indexedWrites.removeAll()
             recoveryCopies.removeAll()
             navigationFlush = nil
@@ -163,6 +164,7 @@ final class VaultStore {
     }
     // Keep the last open of inactive notes for web messages arriving after navigation.
     private var sessions: [String: EditingSession] = [:]
+    private var formattingWarnings: Set<String> = []
     private var saveTask: Task<Void, Never>?
     private var toastDismissTask: Task<Void, Never>?
     private var historyTask: Task<Void, Never>?
@@ -863,7 +865,7 @@ final class VaultStore {
 
     func handleWebEditorContentChanged(
         path: String, markdown: String, headings: [NoteHeading], wordCount: Int?, lineCount: Int?,
-        generation: Int? = nil
+        generation: Int? = nil, verified: Bool? = nil
     ) {
         guard let generation = generation ?? sessions[path]?.generation else { return }
         let id: String
@@ -878,6 +880,10 @@ final class VaultStore {
             id = target
         }
         if id == selectedNoteID {
+            if verified == false, generation == editorLoadGeneration, toast?.undoAction == nil,
+               formattingWarnings.insert(id).inserted {
+                showToast("Some formatting may change when you reopen this note.")
+            }
             self.headings = headings
             if let wordCount { self.liveWordCount = wordCount }
             if let lineCount { self.liveLineCount = lineCount }
@@ -1374,6 +1380,7 @@ final class VaultStore {
                 previousPaths[note.id].map { ($0, note.id) }
             })
             changes.moves = moves
+            formattingWarnings = Set(formattingWarnings.map { moves[$0] ?? $0 })
             let after = WikiLinkEdits.Index(
                 notes: unreadable.isEmpty ? index : WikiLinkIndex(notes, unreadable: unreadable),
                 images: images

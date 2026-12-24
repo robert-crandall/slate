@@ -2233,6 +2233,82 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertTrue(store.allNotes.contains { $0.content == "unsaved" })
     }
 
+    func testUnverifiedBundledSaveKeepsLiveFormulaAndUndo() async throws {
+        let url = try writeNote("A.md", content: "$1$\n\n* untouched  \n")
+        let store = makeStore()
+        let bridge = store.editorController
+        let web = try await bundledEditor(for: store)
+        defer { bridge.detach(webView: web) }
+        _ = try await web.callAsyncJavaScript("""
+            const editor = document.querySelector('.ProseMirror');
+            editor.focus();
+            getSelection().collapse(editor.querySelector('[data-math-inline]').firstChild, 0);
+            document.execCommand('insertText', false, '$');
+            """, arguments: [:], in: nil, contentWorld: .page)
+        let flushed = await withCheckedContinuation { continuation in
+            bridge.flushSave { continuation.resume(returning: $0) }
+        }
+        XCTAssertTrue(flushed)
+        XCTAssertEqual(try NoteFile.read(url), "\\$1\n\n* untouched  \n")
+        XCTAssertTrue(store.toast?.text.contains("formatting") == true)
+        let formulas = try await web.callAsyncJavaScript("""
+            const editor = document.querySelector('.ProseMirror');
+            const formula = () => editor.querySelector('[data-math-inline]').textContent;
+            const before = formula();
+            editor.dispatchEvent(new KeyboardEvent('keydown', {key:'z', metaKey:true, bubbles:true, cancelable:true}));
+            return [before, formula()];
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(formulas as? [String], ["$1", "1"])
+    }
+
+    func testUnverifiedWebSaveWarnsOncePerActiveNoteWithoutReplacingUndo() throws {
+        let url = try writeNote("A.md")
+        try writeNote("B.md")
+        let store = makeStore()
+        let a = try XCTUnwrap(store.allNotes.first { $0.id == "A.md" })
+        let b = try XCTUnwrap(store.allNotes.first { $0.id == "B.md" })
+        store.selectNote(a)
+        let first = store.editorLoadGeneration
+        func send(_ path: String, _ text: String, generation: Int, verified: Bool = false) {
+            store.handleWebEditorContentChanged(
+                path: path, markdown: text, headings: [], wordCount: nil, lineCount: nil,
+                generation: generation, verified: verified
+            )
+        }
+        send("A.md", "ok", generation: first, verified: true)
+        XCTAssertNil(store.toast)
+        store.selectNote(b)
+        send("A.md", "late", generation: first)
+        XCTAssertNil(store.toast)
+        XCTAssertEqual(try NoteFile.read(url), "late")
+        store.selectNote(try XCTUnwrap(store.allNotes.first { $0.id == "A.md" }))
+        send("A.md", "stale", generation: first)
+        XCTAssertNil(store.toast)
+        store.showToast("Moved", undoLabel: "Undo") {}
+        let undo = store.toast
+        send("A.md", "literal", generation: store.editorLoadGeneration)
+        XCTAssertEqual(store.toast, undo)
+        XCTAssertEqual(try NoteFile.read(url), "literal")
+        store.toast = nil
+        send("A.md", "literal", generation: store.editorLoadGeneration)
+        XCTAssertTrue(store.toast?.text.contains("formatting") == true)
+        store.toast = nil
+        store.selectNote(b)
+        send("B.md", "other", generation: store.editorLoadGeneration)
+        XCTAssertNotNil(store.toast)
+        store.toast = nil
+        store.selectNote(try XCTUnwrap(store.allNotes.first { $0.id == "A.md" }))
+        send("A.md", "again", generation: store.editorLoadGeneration)
+        XCTAssertNil(store.toast)
+        XCTAssertEqual(try NoteFile.read(url), "again")
+        try writeNote("New/Other.md")
+        store.moveNote(try XCTUnwrap(store.selectedNote), toFolder: "New")
+        store.toast = nil
+        send("New/A.md", "moved", generation: store.editorLoadGeneration)
+        XCTAssertNil(store.toast)
+        XCTAssertEqual(try NoteFile.read(vaultRoot.appendingPathComponent("New/A.md")), "moved")
+    }
+
     func testExternalChangeBeforeLateWebSaveUsesLastOpenNotRefreshedIndex() throws {
         let url = try writeNote("A.md")
         try writeNote("B.md", content: "other")

@@ -36,6 +36,10 @@ Open **Properties** above the rich editor to see a note's YAML frontmatter. The 
 
 Choose **Edit in Markdown** to change the YAML. Find and Replace in the rich editor only affects the body. Slate preserves the original frontmatter when you edit the body and never adds it to a note without it.
 
+## Saving rich text
+
+If Slate can't confirm that formatting will survive reopening, it still saves your text and warns at most once per note while the vault is open. For example, an inline formula starting with a dollar sign reopens as plain text. Existing TeX escapes stay intact.
+
 ## Pasting Markdown
 
 Paste Markdown into the rich editor to insert headings, lists, tasks, tables, `[[wikilinks]]`, and `![[image.png|300]]` previews. Slate prefers formatted HTML with headings, lists, tables, or links, but reads Markdown from syntax-colored text. Pasted frontmatter stays in the note body.

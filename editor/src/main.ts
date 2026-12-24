@@ -234,6 +234,7 @@ function emitSave() {
     path: currentPath,
     generation: currentGeneration,
     markdown: result.source,
+    verified: result.verified,
     headings: extractHeadings(result.parse),
     wordCount: stats.wordCount,
     lineCount: stats.lineCount,
