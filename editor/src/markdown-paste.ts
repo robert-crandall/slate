@@ -171,9 +171,10 @@ export const MarkdownPaste = Extension.create({
           if (inTable && !(selection instanceof TextSelection)) {
             if (!embed && !clipboardEmbed(text)) return false;
             if (selection instanceof CellSelection) {
+              const fitted = embed && !literal.has(slice) ? inlineTableSlice(slice, schema) : null;
               // prosemirror-tables dispatches its own transaction without uiEvent=paste.
               view.dispatch(closeHistory(tr));
-              const handled = pasteCells(view, event, slice);
+              const handled = pasteCells(view, event, fitted ?? slice);
               view.dispatch(closeHistory(view.state.tr));
               return handled;
             }

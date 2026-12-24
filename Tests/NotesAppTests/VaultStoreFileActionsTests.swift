@@ -692,6 +692,9 @@ final class VaultStoreFileActionsTests: XCTestCase {
             const value = () => editor.querySelector('td:last-child').textContent;
             const states = [value()];
             paste(...data);
+            const paragraph = editor.querySelector('td:last-child > p');
+            const content = tiptap.state.doc.nodeAt(cells[1]).firstChild;
+            states.push(paragraph?.isContentEditable ? content.firstChild?.type.name : content.type.name);
             tiptap.commands.undo();
             states.push(value());
             tiptap.commands.undo();
@@ -700,7 +703,7 @@ final class VaultStoreFileActionsTests: XCTestCase {
             tiptap.commands.redo();
             return states;
             """, arguments: [:], in: nil, contentWorld: .page)
-        XCTAssertEqual(result as? [String], ["", "", "original"])
+        XCTAssertEqual(result as? [String], ["", "rawInline", "", "original"])
         await flush(store.editorController)
         XCTAssertEqual(try NoteFile.read(note), source + "| a![[new.png\\|300]]b | ![[new.png\\|300]] |\n")
     }
