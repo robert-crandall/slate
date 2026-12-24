@@ -1969,6 +1969,9 @@ final class VaultStoreFileActionsTests: XCTestCase {
         observer.observe(region, {childList:true, characterData:true, subtree:true});
         const check = (message, count, list) => {
           writes += observer.takeRecords().length;
+          if (region.closest('[hidden], [inert], [aria-hidden="true"]') ||
+              !region.getClientRects().length || getComputedStyle(region).visibility !== 'visible')
+            throw Error('menu announcement region is hidden or inert');
           if (document.activeElement !== editor || editor.hasAttribute('aria-activedescendant'))
             throw Error('expected only live announcements with focus in the editor');
           if (region.textContent !== message || writes !== count)
@@ -1986,14 +1989,64 @@ final class VaultStoreFileActionsTests: XCTestCase {
         };
         """
 
-    func testWikiLinkMenuAnnouncementsInBundledEditor() async throws {
+    private func checkMenuAnnouncements(_ script: String, expected: String, line: UInt = #line) async throws {
         try writeNote("Draft.md", content: "")
         let store = makeStore()
         store.openWikiLink("Draft")
         let web = try await bundledEditor(for: store)
         defer { store.editorController.detach(webView: web) }
-        let result = try await web.callAsyncJavaScript(Self.announcementScript + """
+        let result = try await web.callAsyncJavaScript("""
+            try {
+              \(Self.announcementScript)
+              \(script)
+            } catch (error) {
+              return String(error);
+            }
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(result as? String, expected, line: line)
+    }
 
+    func testWikiLinkMenuAnnouncesDifferentNotesWithTheSameNameInBundledEditor() async throws {
+        try await checkMenuAnnouncements("""
+            const notes = Array.from({length:19}, (_, i) => ({
+              title:'A' + i, path:'A' + i + '.md', target:'A' + i
+            }));
+            notes.push(
+              {title:'Plan', path:'Home/Plan.md', target:'Home/Plan'},
+              {title:'Plan', path:'Work/Plan.md', target:'Work/Plan'}
+            );
+            notesBridge.setWikiLinks({notes});
+            await type('[[');
+            check('A0', 1, 'Wikilinks');
+            key('ArrowUp');
+            check('Plan', 1, 'Wikilinks');
+            if (menu.querySelector('.is-active .slash-item-desc').textContent !== 'Home/Plan.md') return 'wrong initial note';
+            await type('w');
+            check('Plan', 1, 'Wikilinks');
+            await type('ork');
+            check('Plan', 0, 'Wikilinks');
+            return menu.querySelector('.is-active .slash-item-desc').textContent;
+            """, expected: "Work/Plan.md")
+    }
+
+    func testWikiLinkMenuDistinguishesANoteNamedNoResultsInBundledEditor() async throws {
+        try await checkMenuAnnouncements("""
+            notesBridge.setWikiLinks({notes:[{title:'No results', path:'No results.md', target:'No results'}]});
+            await type('[[');
+            check('No results', 1, 'Wikilinks');
+            await type('z');
+            check('No results', 1);
+            if (!key('Escape')) return 'hidden menu consumed Escape';
+            check('', 1);
+            document.execCommand('delete');
+            await Promise.resolve();
+            check('No results', 1, 'Wikilinks');
+            return menu.querySelector('.is-active .slash-item-desc').textContent;
+            """, expected: "No results.md")
+    }
+
+    func testWikiLinkMenuAnnouncementsInBundledEditor() async throws {
+        try await checkMenuAnnouncements("""
             notesBridge.setWikiLinks({notes: []});
             await type('[[');
             check('No results', 1);
@@ -2003,14 +2056,15 @@ final class VaultStoreFileActionsTests: XCTestCase {
             check('', 1);
             await type('ome');
             check('', 0);
-            await type(']');
-            check('', 0);
             const notes = [
               {title:'Plan', path:'Home/Team/Plan.md', target:'Home/Team/Plan'},
               {title:'Plan', path:'Work/Team/Plan.md', target:'Work/Team/Plan'},
               {title:'Draft', path:'Other/Draft.md', target:'Draft'}
             ];
             notesBridge.setWikiLinks({notes});
+            check('Plan', 1, 'Wikilinks');
+            await type(']');
+            check('', 1);
             await type(' [[');
             check('Plan, Home/Team', 1, 'Wikilinks');
             key('ArrowDown');
@@ -2033,18 +2087,11 @@ final class VaultStoreFileActionsTests: XCTestCase {
             key('Tab');
             check('', 1);
             return editor.querySelector('.wiki-link')?.getAttribute('data-wiki-link');
-            """, arguments: [:], in: nil, contentWorld: .page)
-        XCTAssertEqual(result as? String, "Draft")
+            """, expected: "Draft")
     }
 
     func testSlashMenuAnnouncementsInBundledEditor() async throws {
-        try writeNote("Draft.md", content: "")
-        let store = makeStore()
-        store.openWikiLink("Draft")
-        let web = try await bundledEditor(for: store)
-        defer { store.editorController.detach(webView: web) }
-        let result = try await web.callAsyncJavaScript(Self.announcementScript + """
-
+        try await checkMenuAnnouncements("""
             await type('/');
             check('Heading 1', 1, 'Slash commands');
             key('ArrowDown');
@@ -2061,15 +2108,18 @@ final class VaultStoreFileActionsTests: XCTestCase {
             check('Heading 1', 1, 'Slash commands');
             await type('zzz');
             check('No results', 1);
-            await type(' ');
+            if (!key('Escape')) return 'hidden menu consumed Escape';
             check('', 1);
+            await type('z');
+            check('', 0);
+            await type(' ');
+            check('', 0);
             await type('/');
             check('Heading 1', 1, 'Slash commands');
             key('Enter');
             check('', 1);
             return editor.querySelector('h1')?.textContent.trim();
-            """, arguments: [:], in: nil, contentWorld: .page)
-        XCTAssertEqual(result as? String, "/h2 /zzz")
+            """, expected: "/h2 /zzzz")
     }
 
     func testWikiLinkMenuInBundledEditor() async throws {

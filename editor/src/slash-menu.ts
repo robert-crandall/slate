@@ -167,7 +167,7 @@ export const SLASH_COMMANDS: SlashCommandItem[] = [
   },
 ];
 
-type MenuItem = Pick<SlashCommandItem, "label" | "description" | "shortcut" | "run"> & {
+type MenuItem = Pick<SlashCommandItem, "id" | "label" | "description" | "shortcut" | "run"> & {
   accessibleLabel?: string;
 };
 
@@ -175,6 +175,7 @@ export class SlashMenuController {
   private editor: Editor;
   private el: HTMLDivElement;
   private announcement = document.createElement("div");
+  private lastAnnouncement: { message: string; id?: string } = { message: "" };
   private isOpen = false;
   private activeIndex = 0;
   private filtered: MenuItem[] = [];
@@ -278,6 +279,7 @@ export class SlashMenuController {
     const visible = [...exact, ...matches].slice(0, 20);
     const titles = visible.map(note => note.title.normalize().toLowerCase());
     return visible.map((note, i) => ({
+      id: note.path,
       label: note.title,
       accessibleLabel: titles.indexOf(titles[i]) === titles.lastIndexOf(titles[i])
         ? note.title
@@ -355,11 +357,13 @@ export class SlashMenuController {
       if (row.ariaSelected !== String(selected)) row.setAttribute("aria-selected", String(selected));
     }
     if (scroll) active.scrollIntoView({ block: "nearest" });
-    this.announce(active.ariaLabel!);
+    this.announce(active.ariaLabel!, this.filtered[this.activeIndex].id);
   }
 
-  private announce(message: string) {
-    if (this.announcement.textContent !== message) this.announcement.textContent = message;
+  private announce(message: string, id?: string) {
+    if (this.lastAnnouncement.id === id && this.lastAnnouncement.message === message) return;
+    this.lastAnnouncement = { message, id };
+    this.announcement.textContent = message;
   }
 
   private execute(item: MenuItem) {
@@ -373,16 +377,11 @@ export class SlashMenuController {
   private handleKeyDown(e: KeyboardEvent) {
     if (!this.editor.isFocused || !this.editor.isEditable || e.isComposing ||
         !this.editor.view.dom.contains(e.target as Node)) return;
-    if (e.key === "Escape") {
-      if (this.isOpen) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
-      this.dismissed = this.wikiStart !== null;
-      this.close();
+    if (!this.isOpen) {
+      // Clear the live region but remember the empty result until matches change.
+      if (e.key === "Escape") this.announcement.textContent = "";
       return;
     }
-    if (!this.isOpen) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       e.stopPropagation();
@@ -398,6 +397,11 @@ export class SlashMenuController {
       e.stopPropagation();
       const item = this.filtered[this.activeIndex];
       if (item) this.execute(item);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      this.dismissed = this.wikiStart !== null;
+      this.close();
     }
   }
 
