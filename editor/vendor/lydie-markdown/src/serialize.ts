@@ -228,15 +228,14 @@ export function serializeListItem(
 ): string {
   const width = marker.replace(/\t/g, "    ").length;
   const childPrefix = ctx.prefix + " ".repeat(width);
-  let head = marker;
-  if (item.type === schema.nodes.taskItem) head += item.attrs.checked ? `[${check}] ` : "[ ] ";
   const inner = serializeChildren(item, {
     ...ctx,
     prefix: childPrefix,
     hints: undefined,
     avoidMarkers: [],
   });
-  return inner === "" ? head.trimEnd() : head + inner;
+  if (item.type === schema.nodes.taskItem) return marker + (item.attrs.checked ? `[${check}] ` : "[ ] ") + inner;
+  return inner === "" ? marker.trimEnd() : marker + inner;
 }
 
 export function serializeTable(node: Node, ctx: SerializeCtx, originalCells?: ReadonlyMap<Node, string>): string {

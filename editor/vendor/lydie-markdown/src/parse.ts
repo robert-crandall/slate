@@ -529,11 +529,24 @@ function calloutBody(
   }
 }
 
+// GFM leaves an empty checkbox in the paragraph. Match the source to exclude escapes.
+function recognizeEmptyTask(ctx: Ctx, item: M.ListItem): M.ListItem {
+  const first = item.children[0];
+  if (item.checked != null || first?.type !== "paragraph") return item;
+  const line = ctx.source.slice(start(ctx, item), end(ctx, first));
+  const box = /^[-*+][ \t]+\[([ xX])\][ \t]*$/.exec(line);
+  // A resolved [x] is a shortcut link unless followed by a task separator.
+  if (!box || (first.children[0]?.type === "linkReference" && line.endsWith("]"))) return item;
+
+  const label: M.Paragraph = { ...first, children: [] };
+  return { ...item, checked: box[1] !== " ", children: [label, ...item.children.slice(1)] };
+}
+
 function list(ctx: Ctx, node: M.List): Out {
   const from = start(ctx, node);
   const to = end(ctx, node);
-  const items = node.children;
-  const allTasks = !node.ordered && items.every((i) => i.checked === true || i.checked === false);
+  const candidates = node.ordered ? node.children : node.children.map(item => recognizeEmptyTask(ctx, item));
+  const allTasks = !node.ordered && candidates.every(item => item.checked != null);
   const hints: Hints = {};
   const markerText = ctx.source.slice(from, to);
   const marker = /^([-*+]|\d{1,9}([.)]))/.exec(markerText);
@@ -545,16 +558,21 @@ function list(ctx: Ctx, node: M.List): Out {
   const spans: Span[] = [];
   ctx.depth++;
   try {
-    for (const item of items) {
+    for (const item of allTasks ? candidates : node.children) {
       const iFrom = start(ctx, item);
       const iTo = end(ctx, item);
       const itemSource = ctx.source.slice(iFrom, iTo);
       const check = /^(?:[-*+]|\d{1,9}[.)])[ \t]+\[([ xX])\]/.exec(itemSource);
       if (check?.[1] && check[1] !== " ") hints.check = check[1] as "x" | "X";
-      if (item.children.length && item.children[0]!.type !== "paragraph")
-        throw new Escalate("list-item-start");
+      const first = item.children[0];
+      if (first && first.type !== "paragraph") throw new Escalate("list-item-start");
       let [children, childSpans] = blockChildren(ctx, item.children, true);
-      if (!allTasks && item.checked !== null && item.checked !== undefined && children[0]) {
+      if (allTasks && first && childSpans?.[0]) {
+        // GFM can include the checkbox in the paragraph or omit positions on autolinks.
+        const label = childSpans[0];
+        const inline = first.children[0];
+        label.from = inline ? Math.max(label.from, start(ctx, inline)) : label.to;
+      } else if (!allTasks && item.checked !== null && item.checked !== undefined && children[0]) {
         // A checkbox in a list that is not entirely a task list stays verbatim at the start of the item.
         const box = /\[[ xX]\][ \t]?/.exec(itemSource.slice(check ? check.index : 0));
         if (!box) throw new Escalate("task-checkbox");
