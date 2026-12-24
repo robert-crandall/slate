@@ -86,10 +86,13 @@ const ChecklistTaskItem = TaskItem.extend({
       ...(this.parent?.() ?? []),
     ].map(rule => new InputRule({
       ...rule,
+      find: rule.find instanceof RegExp ? new RegExp(rule.find, "i") : rule.find,
       handler: props => {
         // Markdown tables can only keep inline text, not interactive tasks.
-        const { state, range } = props;
+        const { state, range, match } = props;
         if (findParentNodeClosestToPos(state.doc.resolve(range.from), node => node.type === state.schema.nodes.table)) return null;
+        // Both handlers check the last capture for "x". Keep the typed text intact for undo.
+        if (match.at(-1) === "X") match[match.length - 1] = "x";
         return rule.handler(props);
       },
     }));

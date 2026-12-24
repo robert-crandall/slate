@@ -1287,6 +1287,23 @@ test.each([
   expectListSave(editor, original, expected);
 });
 
+test.each([["- [X] ", "bulletList"], ["[X] ", "paragraph"]])("typing '%s' saves a checked task and undoes to the original marker", (input, block) => {
+  const { editor, original } = createEditor();
+  editor.registerPlugin(history());
+  type(editor, input);
+  expect(editor.isActive("taskItem", { checked: true })).toBe(true);
+  expectListSave(editor, original, "- [x] \n");
+  expect(editor.commands.undo()).toBe(true);
+  expect(editor.state.doc.firstChild!.type.name).toBe(block);
+  expect(editor.state.doc.textContent).toBe("[X] ");
+});
+
+test("typing [X] preserves an existing uppercase task", () => {
+  const { editor, original } = createEditor("- [X] __done__\n- todo");
+  typeAtBullet(editor, "todo", "[X] ");
+  expectListSave(editor, original, "- [X] __done__\n- [x] todo");
+});
+
 test("a promoted parent with a tab checkbox saves a subsequent toggle", () => {
   const { editor, original } = createEditor("- [\t] parent\n  - [x] child\n- todo");
   typeAtBullet(editor, "todo", "[ ] ");
@@ -1427,7 +1444,7 @@ test("a checkbox marker does not convert a numbered item", () => {
 });
 
 for (const label of ["Header", "Row"]) {
-  test.each(["[x] ", "[ ] ", "[] "])("typing '%s' in table " + label + " stays text and undoes normally", marker => {
+  test.each(["[x] ", "[X] ", "[ ] ", "[] "])("typing '%s' in table " + label + " stays text and undoes normally", marker => {
     const source = "| Header |\n| --- |\n| Row |\n";
     const { editor, original } = createEditor(source);
     const before = editor.state.doc;
@@ -1449,14 +1466,14 @@ for (const label of ["Header", "Row"]) {
   });
 }
 
-test("table headers and cells keep checkbox markers as text on save", () => {
+test.each(["[x] ", "[X] "])("table headers and cells keep '- %s' as checkbox text on save", marker => {
   const { editor, original } = createEditor("| Header |\n| --- |\n| Row |\n");
   for (const label of ["Header", "Row"]) {
     editor.state.doc.descendants((node, pos) => {
       if (node.text === label) editor.commands.setTextSelection(pos);
     });
-    type(editor, "- [x] ");
+    type(editor, "- " + marker);
   }
   const result = save({ original, doc: editor.getJSON() });
-  expect(parse(result.source).doc.textContent).toBe("[x] Header[x] Row");
+  expect(parse(result.source).doc.textContent).toBe(marker + "Header" + marker + "Row");
 });
