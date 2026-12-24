@@ -2,6 +2,7 @@
 import { Fragment, Node } from "prosemirror-model";
 import type { Mark } from "prosemirror-model";
 
+import { align } from "./align";
 import { schema } from "./schema";
 import { wikiSyntax } from "./wiki";
 
@@ -74,8 +75,40 @@ export function normalizeForMarkdown(doc: Node): Node {
   return normalizeNode(doc, null);
 }
 
-function normalizeNode(node: Node, parent: Node | null): Node {
-  if (node.isTextblock) return normalizeTextblock(node, parent);
+// A paragraph that trims to nothing can still own a source span. Keep its original
+// content as the splice key, but don't give newly typed whitespace a block of its own.
+export function normalizeForSplice(doc: Node, source = doc): Node {
+  let matched: Set<Node> | undefined;
+  return normalizeNode(doc, null, paragraph => {
+    if (source === doc) return true;
+    if (!matched) {
+      matched = new Set();
+      matchParagraphs(source, doc, matched);
+    }
+    return matched.has(paragraph);
+  });
+}
+
+function matchParagraphs(source: Node, edited: Node, matched: Set<Node>) {
+  const ops = align(
+    source.children.map(fingerprint), edited.children.map(fingerprint),
+    source.children.map(c => c.type.name), edited.children.map(c => c.type.name),
+  );
+  for (const op of ops) {
+    if (op.kind !== "keep" && op.kind !== "change") continue;
+    const child = edited.child(op.b);
+    if (child.type === schema.nodes.paragraph && op.kind === "keep") matched.add(child);
+    else if (!child.isTextblock && !child.isLeaf) matchParagraphs(source.child(op.a), child, matched);
+  }
+}
+
+function normalizeNode(node: Node, parent: Node | null, keepCollapsed?: (node: Node) => boolean): Node {
+  if (node.isTextblock) {
+    const normalized = normalizeTextblock(node, parent);
+    if (node.type === schema.nodes.paragraph && node.childCount && !normalized.childCount && keepCollapsed?.(node))
+      return node;
+    return normalized;
+  }
   if (node.isLeaf) return node;
   if (node.type === schema.nodes.tableCell || node.type === schema.nodes.tableHeader) {
     const inline: Node[] = [];
@@ -114,7 +147,7 @@ function normalizeNode(node: Node, parent: Node | null): Node {
   const children: Node[] = [];
   node.forEach((child) =>
     children.push(
-      child.isInline ? normalizeTextblock(asParagraph(child), node) : normalizeNode(child, node),
+      child.isInline ? normalizeTextblock(asParagraph(child), node) : normalizeNode(child, node, keepCollapsed),
     ),
   );
   const isItem = node.type === schema.nodes.listItem || node.type === schema.nodes.taskItem;

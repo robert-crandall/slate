@@ -1,12 +1,48 @@
 import { describe, expect, test } from "bun:test";
-import { parse, save, extract } from "../vendor/lydie-markdown/src/index";
+import { parse, save, extract, normalizeForMarkdown } from "../vendor/lydie-markdown/src/index";
 import { parseFragment } from "../vendor/lydie-markdown/src/parse";
+import { saveVerifiedInFull } from "../vendor/lydie-markdown/src/save";
 
 describe("vendored @lydie/markdown round-trip guarantees", () => {
   const text = (text: string) => ({ type: "text", text });
   const bold = (value: string) => ({ ...text(value), marks: [{ type: "bold" }] });
   const math = (value: string) => ({ type: "mathInline", content: [text(value)] });
   const br = { type: "hardBreak" };
+
+  test.each([
+    "&#32;\n\nA\n\nB",
+    "A  \r\n\r\n&#9;\r\n\r\nB\r\n\r\n* Keep  \r\n",
+    "&#10;\n\nA\n\nB\n\n**&#32;**\n",
+    "> * start\n>\n>   &#32;\n>\n>   A  \n>\n>   B\n",
+  ])("keeps collapsed paragraphs and their neighbors in %j", source => {
+    const original = parse(source);
+    const expected = source.replace("B", "Edited");
+    const doc = parseFragment(expected).doc;
+    for (const write of [save, saveVerifiedInFull]) {
+      const result = write({ original, doc });
+      expect(result.source).toBe(expected);
+      expect(result.verified).toBe(true);
+      expect(parseFragment(result.source).doc.eq(doc)).toBe(true);
+      expect(write({ original: result.parse, doc }).source).toBe(expected);
+      expect(write({ original: result.parse, doc: original.doc }).source).toBe(source);
+    }
+  });
+
+  test("a no-op save keeps source spaces without changing public normalization", () => {
+    const original = parse("&#32;\n\nA\n\nB");
+    expect(original.doc.firstChild!.textContent).toBe(" ");
+    expect(normalizeForMarkdown(original.doc).eq(parse("A\n\nB").doc)).toBe(true);
+    expect(save({ original, doc: original.doc }).source).toBe(original.source);
+  });
+
+  test("an incomplete source map falls back to the entire edited document", () => {
+    const parsed = parse("A\n\nB\n\nC");
+    const original = { ...parsed, body: { ...parsed.body, children: parsed.body.children!.slice(1) } };
+    const doc = parse("Edited\n\nB\n\nC").doc;
+    const result = save({ original, doc });
+    expect(result.source).toBe("Edited\n\nB\n\nC\n");
+    expect(result.verified).toBe(true);
+  });
 
   test.each([
     { name: "closing punctuation", content: [bold(","), text("ox")], markdown: "**,**&#111;x" },

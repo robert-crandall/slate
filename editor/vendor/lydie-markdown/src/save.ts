@@ -5,7 +5,7 @@ import type { Node } from "prosemirror-model";
 import { align } from "./align";
 import { deepEqual, editYaml, serializeFrontmatter, splitFrontmatter } from "./frontmatter";
 import type { Properties } from "./frontmatter";
-import { fingerprint, importDoc, normalizeForMarkdown, rowIds } from "./normalize";
+import { fingerprint, importDoc, normalizeForSplice, rowIds } from "./normalize";
 import type { DocInput } from "./normalize";
 import { detectEol, parse, parseFragment, rememberParse } from "./parse";
 import type { Fallback, ParseResult, Span } from "./parse";
@@ -103,7 +103,7 @@ function containsTable(node: Node): boolean {
 
 function saveWith(input: SaveInput, regions: boolean): SaveResult {
   const original = typeof input.original === "string" ? parse(input.original) : input.original;
-  const edited = normalized(importDoc(input.doc));
+  const edited = normalizeForSplice(importDoc(input.doc), original.doc);
   const previous = savedTables.get(original);
   const origDoc = previous?.doc ?? normalized(original.doc);
   const deleted = new Map(previous?.deleted);
@@ -178,7 +178,7 @@ const normalizedDocs = new WeakMap<Node, Node>();
 function normalized(doc: Node): Node {
   let out = normalizedDocs.get(doc);
   if (!out) {
-    out = normalizeForMarkdown(doc);
+    out = normalizeForSplice(doc);
     normalizedDocs.set(doc, out);
   }
   return out;
@@ -241,7 +241,7 @@ export function verifyRegions(
   const { pieces, seams } = layout;
   const n = pieces.length;
   const kids = original.body.children;
-  if (n === 0 || n !== edited.childCount || !kids) return null;
+  if (n === 0 || n !== edited.childCount || !kids || kids.length !== original.doc.childCount) return null;
   if (source.includes("]:", bodyStart)) return null;
   const frontmatter = splitFrontmatter(source);
   const start = frontmatter ? frontmatter.to : source.startsWith("\uFEFF") ? 1 : 0;
@@ -278,6 +278,7 @@ export function verifyRegions(
     const spans = fragment.body.children;
     if (!spans || spans.length !== e - s + 1) return null;
     const doc = normalized(fragment.doc);
+    if (doc.childCount !== spans.length) return null;
     for (let j = 0; j < doc.childCount; j++) {
       if (fingerprint(doc.child(j)) !== fingerprint(edited.child(s + j))) return null;
     }
@@ -363,6 +364,8 @@ function body(
     const fresh = serializeBody(edited, eol);
     return fresh === "" ? source.slice(span.from) : fresh;
   }
+  if (span.children.length !== origDoc.childCount || span.children.length !== original.doc.childCount)
+    return serializeBody(edited, eol);
   return spliceContainer(edited, origDoc, span, {
     source,
     eol,

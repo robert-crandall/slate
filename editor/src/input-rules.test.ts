@@ -54,6 +54,30 @@ for (const source of [
   });
 }
 
+test("undo after autosave keeps a source space and the intervening paragraph", () => {
+  const { editor, original } = createEditor("&#32;\n\nA  \n\nB");
+  editor.registerPlugin(history());
+  editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+  type(editor, "!");
+  const saved = save({ original, doc: editor.getJSON() });
+  expect(saved.source).toBe("&#32;\n\nA  \n\nB!");
+  expect(createEditor(saved.source).editor.getJSON()).toEqual(editor.getJSON());
+  expect(editor.commands.undo()).toBe(true);
+  expect(save({ original: saved.parse, doc: editor.getJSON() }).source).toBe(original.source);
+});
+
+test.each(["A\n\nB", "&#32;\n\nA\n\nB"])("autosaving a typed space adds no block to %j", source => {
+  const { editor, original } = createEditor(source);
+  editor.commands.setTextSelection(editor.state.doc.content.size - 4);
+  editor.commands.splitBlock();
+  type(editor, " ");
+  const saved = save({ original, doc: editor.getJSON() });
+  expect(saved.source).toBe(source);
+  expect(saved.verified).toBe(true);
+  type(editor, "New");
+  expect(save({ original: saved.parse, doc: editor.getJSON() }).source).toBe(source.replace("B", "New\n\nB"));
+});
+
 test("reloading renamed links preserves the cursor but drops stale undo and redo", () => {
   const { editor, original } = createEditor("See [[Old]] here");
   editor.registerPlugin(history());
