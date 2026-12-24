@@ -488,6 +488,226 @@ final class VaultStoreFileActionsTests: XCTestCase {
                                              "**literal**", "## **literal**", "  first|second  ", "  first", "https://example.org"])
     }
 
+    private static let wikiClipboardScript = """
+        \(pasteScript)
+        const tiptap = editor.editor;
+        const selectAtom = index => {
+          const positions = [];
+          tiptap.state.doc.descendants((node, pos) => {
+            if (['embed', 'rawInline', 'wikiLink'].includes(node.type.name)) positions.push(pos);
+          });
+          tiptap.commands.setNodeSelection(positions[index]);
+        };
+        const copyAtom = (index, action = 'copy') => {
+          selectAtom(index);
+          const clipboardData = new DataTransfer();
+          editor.dispatchEvent(new ClipboardEvent(action, {clipboardData, bubbles: true, cancelable: true}));
+          return [clipboardData.getData('text/plain'), clipboardData.getData('text/html')];
+        };
+        """
+
+    func testEmbedClipboardCutAndPasteUndoSeparately() async throws {
+        let source = "![[photo.png|300]]"
+        let note = try writeNote("Draft.md", content: source + "\n\nReplace\n\nAfter\n")
+        let png = try XCTUnwrap(Data(base64Encoded:
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+        let image = vaultRoot.appendingPathComponent("photo.png")
+        try png.write(to: image)
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        let result = try await web.callAsyncJavaScript("""
+            \(Self.wikiClipboardScript)
+            const data = copyAtom(0, 'cut');
+            tiptap.commands.setTextSelection({from: 1, to: 8});
+            paste(...data);
+            const snapshot = () => [editor.querySelector('img')?.getAttribute('width') ?? '-',
+                                    editor.textContent].join(':');
+            const states = [data[0], snapshot()];
+            tiptap.commands.undo();
+            states.push(snapshot());
+            tiptap.commands.undo();
+            states.push(snapshot());
+            tiptap.commands.redo();
+            tiptap.commands.redo();
+            return states;
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(result as? [String], [source, "300:After", "-:ReplaceAfter", "300:ReplaceAfter"])
+        await flush(store.editorController)
+        XCTAssertEqual(try NoteFile.read(note), source + "\n\nAfter\n")
+        XCTAssertEqual(try Data(contentsOf: image), png)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: vaultRoot.path).sorted(), ["Draft.md", "photo.png"])
+    }
+
+    func testEmbedClipboardAcrossNotesAndReopen() async throws {
+        let sources = ["![[missing.png|300x200]]", "![[001#002|003]]", "![[Plan#^004|Review]]",
+                       "![[#Local|Here]]", "![[#^005|Block]]"]
+        let original = sources.joined(separator: "\n\n") + "\n"
+        let draft = try writeNote("Draft.md", content: original)
+        let note = try writeNote("Other.md", content: "Replace\n\n- one\n- two\n\n| A | B |\n| --- | --- |\n| x | y |\n")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        let result = try await web.callAsyncJavaScript("""
+            \(Self.wikiClipboardScript)
+            return Array.from({length: count}, (_, i) => copyAtom(i));
+            """, arguments: ["count": sources.count], in: nil, contentWorld: .page)
+        let copies = try XCTUnwrap(result as? [[String]])
+        XCTAssertEqual(copies.map { $0[0] }, sources)
+        let other = makeStore()
+        other.openWikiLink("Other")
+        let destination = try await bundledEditor(for: other)
+        defer { other.editorController.detach(webView: destination) }
+        _ = try await destination.callAsyncJavaScript("""
+            \(Self.pasteScript)
+            const targets = ['p', 'li:first-child p', 'li:last-child p', 'td:first-child p', 'td:last-child p'];
+            for (const [i, selector] of targets.entries()) await replace(selector, ...copies[i]);
+            """, arguments: ["copies": copies], in: nil, contentWorld: .page)
+        await flush(other.editorController)
+        XCTAssertEqual(try NoteFile.read(draft), original)
+        XCTAssertEqual(try NoteFile.read(note), """
+            ![[missing.png|300x200]]
+
+            - ![[001#002|003]]
+            - ![[Plan#^004|Review]]
+
+            | A | B |
+            | --- | --- |
+            | ![[#Local\\|Here]] | ![[#^005\\|Block]] |
+
+            """)
+        let reopened = makeStore()
+        reopened.openWikiLink("Other")
+        let reader = try await bundledEditor(for: reopened)
+        defer { reopened.editorController.detach(webView: reader) }
+        let chips = try await reader.callAsyncJavaScript("""
+            const editor = document.querySelector('.ProseMirror');
+            const pending = editor.querySelector('img.image-embed');
+            if (pending) await new Promise(resolve => {
+              pending.addEventListener('error', resolve, {once: true});
+              pending.addEventListener('load', resolve, {once: true});
+            });
+            return [...editor.querySelectorAll('.embed-chip, li .raw-inline, td .raw-inline')]
+              .map(chip => chip.textContent.replaceAll('\\\\|', '|'));
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(chips as? [String], sources)
+    }
+
+    func testEmbedClipboardInlineAndWikiLink() async throws {
+        let inline = "![[Plan#Next|Details]]"
+        let link = "[[001#^002|003]]"
+        let source = "See \(inline) and \(link)\n\n"
+        let note = try writeNote("Draft.md", content: source + "Here\n")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        let result = try await web.callAsyncJavaScript("""
+            \(Self.wikiClipboardScript)
+            const inline = copyAtom(0), link = copyAtom(1);
+            tiptap.commands.setTextSelection(tiptap.state.doc.content.size - 1);
+            paste(...inline);
+            paste(...link);
+            const label = editor.querySelector('p:last-child .wiki-link')?.textContent;
+            tiptap.commands.undo();
+            const afterUndo = editor.querySelector('p:last-child').textContent;
+            tiptap.commands.redo();
+            return [inline[0], link[0], label, afterUndo];
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(result as? [String], [inline, link, "003", "Here" + inline])
+        await flush(store.editorController)
+        XCTAssertEqual(try NoteFile.read(note), source + "Here" + inline + link + "\n")
+    }
+
+    func testEmbedClipboardMalformedHTMLKeepsVisibleText() async throws {
+        let note = try writeNote("Draft.md", content: "Replace\n\nTail\n")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        _ = try await web.callAsyncJavaScript("""
+            \(Self.pasteScript)
+            await replace('p', '![[Plan#Next|Details]]', '<div data-embed="Plan" target="Plan">![[Plan#Next|Details]]</div>');
+            await replace('p:last-child', 'Photo\\nPlan', '<div data-embed="" alias="300">Photo</div>' +
+              '<p><span data-wiki-link="">Plan</span></p>');
+            """, arguments: [:], in: nil, contentWorld: .page)
+        await flush(store.editorController)
+        XCTAssertEqual(try NoteFile.read(note), "![[Plan#Next|Details]]\n\nPhoto\n\nPlan\n")
+    }
+
+    func testEmbedClipboardLeavesOtherRawCodeIntact() async throws {
+        let note = try writeNote("Draft.md", content: "Replace\n")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        _ = try await web.callAsyncJavaScript("""
+            \(Self.pasteScript)
+            await replace('p', 'A\\n%% comment %%\\n![[]]', '<table><tr><th>A</th></tr>' +
+              '<tr><td><ul><li><code data-raw-inline>%% comment %%</code></li></ul></td></tr>' +
+              '<tr><td><code data-raw-inline>![[]]</code></td></tr></table>');
+            """, arguments: [:], in: nil, contentWorld: .page)
+        await flush(store.editorController)
+        XCTAssertEqual(try NoteFile.read(note), "| A |\n| --- |\n| \\%\\% comment \\%\\% |\n| `![[]]` |\n")
+    }
+
+    func testEmbedClipboardPreservesEmptyTargetWikiLinks() async throws {
+        let links = "[[|Caption]][[#]]"
+        let note = try writeNote("Draft.md", content: links + "\n\nHere\n")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        _ = try await web.callAsyncJavaScript("""
+            \(Self.wikiClipboardScript)
+            const caption = copyAtom(0), heading = copyAtom(1);
+            tiptap.commands.setTextSelection(tiptap.state.doc.content.size - 1);
+            paste(...caption);
+            paste(...heading);
+            """, arguments: [:], in: nil, contentWorld: .page)
+        await flush(store.editorController)
+        XCTAssertEqual(try NoteFile.read(note), links + "\n\nHere" + links + "\n")
+    }
+
+    func testEmbedClipboardReplacesCellChipAndUndoesCellPasteSeparately() async throws {
+        let source = "![[new.png|300]]\n\n| A | B |\n| --- | --- |\n"
+        let note = try writeNote("Draft.md", content: source + "| a![[old.png]]b | original |\n")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        let result = try await web.callAsyncJavaScript("""
+            \(Self.wikiClipboardScript)
+            const data = copyAtom(0);
+            selectAtom(1);
+            paste(...data);
+            const cells = [];
+            tiptap.state.doc.descendants((node, pos) => {
+              if (node.type.name === 'tableCell') cells.push(pos);
+            });
+            tiptap.commands.setCellSelection({anchorCell: cells[1]});
+            editor.dispatchEvent(new KeyboardEvent('keydown', {key: 'Delete', keyCode: 46, bubbles: true, cancelable: true}));
+            const value = () => editor.querySelector('td:last-child').textContent;
+            const states = [value()];
+            paste(...data);
+            const paragraph = editor.querySelector('td:last-child > p');
+            const content = tiptap.state.doc.nodeAt(cells[1]).firstChild;
+            states.push(paragraph?.isContentEditable ? content.firstChild?.type.name : content.type.name);
+            tiptap.commands.undo();
+            states.push(value());
+            tiptap.commands.undo();
+            states.push(value());
+            tiptap.commands.redo();
+            tiptap.commands.redo();
+            return states;
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(result as? [String], ["", "rawInline", "", "original"])
+        await flush(store.editorController)
+        XCTAssertEqual(try NoteFile.read(note), source + "| a![[new.png\\|300]]b | ![[new.png\\|300]] |\n")
+    }
+
     func testRichCodeBlockClipboardPreservesFenceInfo() async throws {
         let block = "```  C&#35;\t title=\"A&amp;B\" \\*  \nconst n = 1;\n```\n\n"
         let note = try writeNote("Draft.md", content: block + "After\n")

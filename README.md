@@ -76,6 +76,8 @@ Slate writes standard Markdown such as `![](../Media/My%20photo.png)`. New image
 
 Slate previews existing `![[photo.png]]` embeds on their own line or inside a paragraph. Use `![[photo.png|300]]` for a width in pixels or `![[photo.png|300x200]]` for width and height. Editing nearby text keeps the original embed syntax.
 
+Cut or copy an embed to paste its Markdown in the same note, another note, or a plain text editor. Slate keeps the target, heading or block reference, and alias or size without copying or renaming the file. In list items and table cells, Slate inserts the embed inline. Undo reverses each cut and paste separately.
+
 Slate looks in the note's folder, then at the vault root. A filename without a folder also works if it matches just one image elsewhere in the vault. Previews only load local PNG, JPEG, GIF, WebP, and SVG files. Missing, ambiguous, broken, or unsupported embeds stay as text chips.
 
 ## Changes outside Slate

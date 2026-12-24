@@ -16,7 +16,7 @@ import TaskItem from "@tiptap/extension-task-item";
 import { FindHighlightExtension } from "./find-bar";
 import { closeLanguagePicker, languageBlockAt, openLanguagePicker } from "./code-language";
 import { codeSyntaxPlugin, codeTag } from "./code-syntax";
-import { MarkdownPaste } from "./markdown-paste";
+import { clipboardEmbed, MarkdownPaste } from "./markdown-paste";
 import { preventWikiAutolink, wikiLinkInputRule } from "./wiki-link";
 import { wikiSyntax } from "../vendor/lydie-markdown/src/wiki";
 import { parseWikiTarget } from "../vendor/lydie-markdown/src/parse";
@@ -155,7 +155,7 @@ function createWikiLinkNode() {
       };
     },
     parseHTML() {
-      return [{ tag: "span[data-wiki-link]" }];
+      return [{ tag: "span[data-wiki-link]", getAttrs: el => el.getAttribute("target") === null ? false : null }];
     },
     renderHTML({ node, HTMLAttributes }) {
       const display =
@@ -179,15 +179,15 @@ const EmbedNode = Node.create({
   atom: true,
   selectable: true,
   addAttributes() {
-    return {
-      target: { default: "" },
-      heading: { default: null },
-      blockId: { default: null },
-      alias: { default: null },
-    };
+    // Don't let TipTap overwrite the visible Markdown with partial HTML attributes.
+    const optional = { default: null, parseHTML: () => null };
+    return { target: { ...optional, default: "" }, heading: optional, blockId: optional, alias: optional };
+  },
+  renderText({ node }) {
+    return "!" + wikiSyntax(node);
   },
   parseHTML() {
-    return [{ tag: "div[data-embed]" }];
+    return [{ tag: "div[data-embed]", getAttrs: el => clipboardEmbed(el.textContent) }];
   },
   renderHTML({ node }) {
     return [
@@ -414,10 +414,15 @@ const RawInlineNode = Node.create({
   atom: true,
   selectable: true,
   addAttributes() {
-    return { source: { default: "" } };
+    return { source: { default: "", parseHTML: el => el.textContent } };
+  },
+  renderText(props) {
+    const source = props.node.attrs.source;
+    return "range" in props && clipboardEmbed(source) ? source : "";
   },
   parseHTML() {
-    return [{ tag: "code[data-raw-inline]" }];
+    // Only embeds take precedence over the generic code mark.
+    return [{ tag: "code[data-raw-inline]", priority: 60, getAttrs: el => clipboardEmbed(el.textContent) ? null : false }];
   },
   renderHTML({ node }) {
     return ["code", { "data-raw-inline": "", class: "raw-inline" }, String(node.attrs.source || "")];
