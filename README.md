@@ -58,6 +58,8 @@ The first row is always the header. You can only add rows below it. Deleting the
 
 Type `[site](example.com)` to create a link when you type the closing `)`. Slate adds `https://` to bare domains. Or select text and choose **Format > Link…** (`⇧⌘K`), or type `/link`. Use the same shortcut with the cursor in a link to edit it or **Remove** the link but keep the text. For labels with inline code or mixed formatting, you can change or remove the URL but not rename the label. **Escape** cancels.
 
+If the label is a web or email address, **Remove** keeps it as plain text when you reopen the note. Slate saves a Markdown character reference without changing the visible address. To link it again, select the text and choose **Format > Link…**, or delete and retype the address.
+
 Type `[[` in the editor to search active notes by name or path. Click a suggestion, or use ↑/↓ and Enter or Tab. Escape dismisses suggestions without deleting what you typed. Finish typing `[[My Note]]`, `[[Note|alias]]`, or `[[Note#Heading]]` even if the note doesn't exist yet.
 
 Slate inserts the note name when possible. For duplicate names, it includes just enough folders to distinguish the note. An exact vault-relative path wins over a longer path with the same ending. Backlinks use the same rule.

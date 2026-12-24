@@ -1,7 +1,7 @@
 // Markdown → mdast for the Lydie dialect: CommonMark + GFM + math + container directives, plus
 // micromark constructs for the Obsidian extensions (wikilinks/embeds, ==highlight==, %%comments%%,
 // Obsidian-style inline math).
-import type { Literal, Parent, PhrasingContent, Root } from "mdast";
+import type { Literal, Parent, PhrasingContent, Root, RootContent } from "mdast";
 import { directiveFromMarkdown } from "mdast-util-directive";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import type { CompileContext, Extension as FromMarkdownExtension } from "mdast-util-from-markdown";
@@ -61,6 +61,7 @@ export type HighlightNode = Omit<Parent, "children"> & {
 export type CommentNode = Literal & { type: "lydieComment" };
 export type CommentBlockNode = Literal & { type: "lydieCommentBlock" };
 export type MathTextNode = Literal & { type: "lydieMathText"; dollars: number };
+type UnlinkedNode = Literal & { type: "lydieUnlinked" };
 
 declare module "mdast" {
   interface PhrasingContentMap {
@@ -68,12 +69,14 @@ declare module "mdast" {
     lydieHighlight: HighlightNode;
     lydieComment: CommentNode;
     lydieMathText: MathTextNode;
+    lydieUnlinked: UnlinkedNode;
   }
   interface RootContentMap {
     lydieWikiLink: WikiLinkNode;
     lydieHighlight: HighlightNode;
     lydieComment: CommentNode;
     lydieMathText: MathTextNode;
+    lydieUnlinked: UnlinkedNode;
     lydieCommentBlock: CommentBlockNode;
   }
   interface BlockContentMap {
@@ -529,6 +532,22 @@ function lydieFromMarkdown(): FromMarkdownExtension {
   return {
     canContainEols: ["lydieHighlight"],
     enter: {
+      characterReference(token) {
+        // GFM scans decoded text again. Keep Remove's padded '.', ':' and '@'
+        // separate, but let mdast decode them and finish their source positions.
+        const parent = this.stack.at(-1);
+        if (!/^&#00000(?:46|58|64);$/.test(this.sliceSerialize(token)) ||
+            !parent || !("children" in parent) || this.stack.some(n => n.type === "fragment")) {
+          return this.config.enter.data.call(this, token);
+        }
+        const { line, column, offset } = token.start;
+        const node: UnlinkedNode = {
+          type: "lydieUnlinked", value: "", position: { start: { line, column, offset }, end: token.end },
+        };
+        const children: RootContent[] = parent.children;
+        children.push(node);
+        this.stack.push(node);
+      },
       lydieWikiLink(this: CompileContext, token) {
         this.enter({ type: "lydieWikiLink", value: "", embed: false }, token);
       },

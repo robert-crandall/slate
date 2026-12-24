@@ -1,11 +1,13 @@
-import { getMarkRange, getMarksBetween, InputRule, type Range } from "@tiptap/core";
+import { getMarkRange, getMarksBetween, InputRule, Mark as TiptapMark, type Range } from "@tiptap/core";
 import Link, { isAllowedUri } from "@tiptap/extension-link";
 import { closeHistory, isHistoryTransaction } from "@tiptap/pm/history";
 import { Mark } from "@tiptap/pm/model";
-import { AllSelection, TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state";
+import { AllSelection, Plugin, TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state";
+import { AddMarkStep } from "@tiptap/pm/transform";
 import { canStoreLink, literalLinkPrefix } from "./wiki-link";
 
 const domain = /^(?:[\w-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#]|$)/i;
+const autolinkSeparators = /(?<=https?):(?=\/\/)|(?<=www)\.|(?<=\S)@(?=[^\s@.]+\.)/gi;
 
 export function linkDestination(value: string, original?: string) {
   const url = value.trim();
@@ -40,8 +42,29 @@ function finish(tr: Transaction, end: number) {
     .setMeta("labeledLink", true);
 }
 
+export const Unlinked = TiptapMark.create({
+  name: "unlinked",
+  inclusive: false,
+  keepOnSplit: false,
+  clearable: false,
+  renderHTML: () => ["span", 0],
+  addProseMirrorPlugins() {
+    const { unlinked, link } = this.editor.schema.marks;
+    return [new Plugin({
+      filterTransaction(tr) {
+        // TipTap appends link marks when whitespace completes a word. Don't
+        // reject the keystroke itself, explicit link edits, or history.
+        if (!tr.selection.empty || tr.getMeta("preventAutolink") || isHistoryTransaction(tr)) return true;
+        return !tr.steps.every((step): step is AddMarkStep => step instanceof AddMarkStep && step.mark.type === link) ||
+          !tr.steps.some(step => tr.before.rangeHasMark(step.from, step.to, unlinked));
+      },
+    })];
+  },
+});
+
 // Link's markdownLinks option also changes paste. Only extend typing here.
 export const LabeledLink = Link.extend({
+  excludes: "link unlinked",
   addAttributes() {
     return { ...this.parent?.(), angle: { default: false, rendered: false, parseHTML: () => false } };
   },
@@ -108,20 +131,31 @@ export function linkTarget(state: EditorState, slash?: Range): LinkTarget | null
   if (!nodes || (!editing && doc.rangeHasMark(from, to, link))) return null;
   const text = doc.textBetween(from, to);
   if (slash && (to !== selection.from || !/^\/[a-z0-9-]*$/i.test(text))) return null;
-  const marks = nodes[0]?.marks ?? state.storedMarks ?? selection.$from.marks();
+  const visibleMarks = (marks: readonly Mark[]) => schema.marks.unlinked.removeFromSet(marks);
+  const marks = visibleMarks(nodes[0]?.marks ?? state.storedMarks ?? selection.$from.marks());
   const code = schema.marks.code.isInSet(marks);
   if (code && !editing) return null;
   return {
     from, to, text: slash ? "" : text,
     link: link.isInSet(marks),
-    marks: !code && nodes.every(node => Mark.sameSet(node.marks, marks)) ? marks : null,
+    marks: !code && nodes.every(node => Mark.sameSet(visibleMarks(node.marks), marks)) ? marks : null,
   };
 }
 
 export function changeLink(state: EditorState, target: LinkTarget, change: { text: string; url: string } | null) {
   const { from, to, marks } = target;
   const { tr, schema } = state;
-  if (!change) return target.link ? finish(tr.removeMark(from, to, target.link), to) : null;
+  if (!change) {
+    if (!target.link) return null;
+    tr.removeMark(from, to, target.link);
+    for (const match of target.text.matchAll(autolinkSeparators)) {
+      const pos = from + match.index;
+      if (!tr.doc.rangeHasMark(pos, pos + 1, schema.marks.code)) {
+        tr.addMark(pos, pos + 1, schema.marks.unlinked.create());
+      }
+    }
+    return finish(tr, to);
+  }
   const href = linkDestination(change.url, target.link?.attrs.href);
   if (!href || !change.text.trim()) return null;
   const end = from + change.text.length;

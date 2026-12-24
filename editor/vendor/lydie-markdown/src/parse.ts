@@ -688,6 +688,9 @@ function inline(ctx: Ctx, node: M.PhrasingContent, marks: readonly Mark[], out: 
     for (const c of children) inline(ctx, c, next, out);
   };
   switch (node.type) {
+    case "lydieUnlinked":
+      out.push(schema.text(node.value, m.unlinked.create().addToSet(marks)));
+      return;
     case "text": {
       const text = normalizeEol(node.value);
       if (text) out.push(schema.text(text, marks));

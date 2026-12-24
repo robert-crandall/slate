@@ -117,13 +117,14 @@ export const schema = new Schema({
     rawInline: { group: "inline", inline: true, ...atom, attrs: { source: { default: "" } } },
   },
   marks: {
-    link: { attrs: { href: { default: "" }, title: { default: null }, angle: { default: false } }, inclusive: false },
+    link: { attrs: { href: { default: "" }, title: { default: null }, angle: { default: false } }, inclusive: false, excludes: "link unlinked" },
+    unlinked: { inclusive: false },
     bold: {},
     italic: {},
     strike: {},
     highlight: {},
-    // Markdown allows code inside links and emphasis, so code does not exclude other marks.
-    code: {},
+    // Code spans keep links and emphasis but already protect literal addresses.
+    code: { excludes: "code unlinked" },
   },
 });
 

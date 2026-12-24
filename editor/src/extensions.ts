@@ -7,7 +7,7 @@ import Code from "@tiptap/extension-code";
 import CodeBlock from "@tiptap/extension-code-block";
 import Highlight from "@tiptap/extension-highlight";
 import Image from "@tiptap/extension-image";
-import { LabeledLink } from "./labeled-link";
+import { LabeledLink, Unlinked } from "./labeled-link";
 import Placeholder from "@tiptap/extension-placeholder";
 import { TableRow, TableHeader, TableCell } from "@tiptap/extension-table";
 import { MarkdownTable } from "./table-controls";
@@ -651,10 +651,11 @@ export function buildExtensions(callbacks: EditorCallbacks) {
       codeBlock: false,
     }),
     // Markdown allows inline code inside emphasis and links.
-    Code.extend({ excludes: "code", keepOnSplit: false }),
+    Code.extend({ excludes: "code unlinked", keepOnSplit: false }),
     createCodeBlockChromeExtension(callbacks),
     MarkdownPaste,
     FindHighlightExtension,
+    Unlinked,
     LabeledLink.configure({
       openOnClick: false,
       autolink: true,

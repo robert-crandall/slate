@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { Editor } from "@tiptap/core";
-import { history } from "@tiptap/pm/history";
+import { history, undo } from "@tiptap/pm/history";
 import { Fragment, Slice } from "@tiptap/pm/model";
 import { CellSelection } from "@tiptap/pm/tables";
 import { parse, save } from "../vendor/lydie-markdown/src/index";
@@ -520,6 +520,124 @@ test("creating, editing and removing a link preserve formatting and undo indepen
     expect(editor.commands.undo()).toBe(true);
     expect(markdown()).toBe(expected);
   }
+});
+
+function linkEditor(source = "") {
+  const { editor, original } = createEditor(source);
+  editor.view.updateState(editor.state.reconfigure({ plugins: editor.extensionManager.plugins }));
+  const dispatch = editor.extensionManager.dispatchTransaction(tr => editor.view.dispatch(tr));
+  return { editor, original, dispatch };
+}
+
+test.each([
+  ["https://www.example.com/docs?a=1&b=2", "https&#0000058;//www&#0000046;example.com/docs?a=1&b=2"],
+  ["http://example.org", "http&#0000058;//example.org"],
+  ["www.example.org", "www&#0000046;example.org"],
+  ["me+notes@www.example.org", "me+notes&#0000064;www&#0000046;example.org"],
+  ["me@école.fr", "me&#0000064;école.fr"],
+])("Remove keeps %s plain across saves and one undo restores the destination", (label, markdown) => {
+  const neighbor = "\n\nSee https://example.net and a&#64;example.org  \n";
+  const { editor, original, dispatch } = linkEditor(`[${label}](Guide.md "Docs")` + neighbor);
+  editor.commands.setTextSelection(2);
+  dispatch(changeLink(editor.state, linkTarget(editor.state)!, null)!);
+  const saved = save({ original, doc: editor.getJSON() });
+  expect(saved.source).toBe(markdown + neighbor);
+  expect(saved.verified).toBe(true);
+  expect(save({ original: saved.parse, doc: editor.getJSON() }).source).toBe(saved.source);
+  expect(undo(editor.state, dispatch)).toBe(true);
+  expect(save({ original: saved.parse, doc: editor.getJSON() }).source).toBe(original.source);
+
+  loadNoteContent(editor, parse("Another note"));
+  editor.commands.selectAll();
+  const reopened = parse(saved.source);
+  loadNoteContent(editor, reopened);
+  const paragraph = editor.state.doc.firstChild!;
+  expect(paragraph.textContent).toBe(label);
+  expect(paragraph.rangeHasMark(0, paragraph.content.size, editor.schema.marks.link)).toBe(false);
+  expect(save({ original: reopened, doc: editor.getJSON() }).source).toBe(saved.source);
+});
+
+test("whitespace after a reopened email leaves only the next typed URL linked", () => {
+  const email = "a%@example.org";
+  const url = "https://example.org";
+  const { editor, original, dispatch } = linkEditor(`<${email}>`);
+  dispatch(changeLink(editor.state, linkTarget(editor.state)!, null)!);
+  const reopened = linkEditor(save({ original, doc: editor.getJSON() }).source);
+  reopened.editor.commands.setTextSelection(reopened.editor.state.doc.content.size - 1);
+  reopened.dispatch(reopened.editor.state.tr.insertText(" "));
+  reopened.dispatch(reopened.editor.state.tr.insertText(url + " "));
+  const { doc, schema } = reopened.editor.state;
+  expect(doc.rangeHasMark(1, email.length + 1, schema.marks.link)).toBe(false);
+  expect(doc.nodeAt(email.length + 2)?.marks[0]?.attrs.href).toBe(url);
+});
+
+test("a removed URL stays plain before whitespace but can be linked again or retyped", () => {
+  const label = "https://example.com";
+  const { editor, original, dispatch } = linkEditor(label);
+  dispatch(changeLink(editor.state, linkTarget(editor.state)!, null)!);
+  dispatch(editor.state.tr.insertText(" "));
+  expect(editor.state.doc.rangeHasMark(1, label.length + 1, editor.schema.marks.link)).toBe(false);
+  const saved = save({ original, doc: editor.getJSON() });
+  const reopened = linkEditor(saved.source);
+  reopened.editor.commands.selectAll();
+  const target = linkTarget(reopened.editor.state)!;
+  expect(target.link).toBeUndefined();
+  expect(target.marks).not.toBeNull();
+  reopened.dispatch(changeLink(reopened.editor.state, target, { text: label, url: "Other.md" })!);
+  expect(save({ original: reopened.original, doc: reopened.editor.getJSON() }).source.trimEnd())
+    .toBe(`[${label}](Other.md)`);
+  editor.commands.selectAll();
+  dispatch(editor.state.tr.deleteSelection());
+  dispatch(editor.state.tr.insertText(label + " "));
+  expect(editor.state.doc.firstChild!.firstChild!.marks[0]?.attrs.href).toBe(label);
+  expect(save({ original: saved.parse, doc: editor.getJSON() }).source.trimEnd()).toBe(label);
+});
+
+test("formatting a removed URL as code keeps a single literal address", () => {
+  const { editor, original, dispatch } = linkEditor("<https://www.example.org>");
+  dispatch(changeLink(editor.state, linkTarget(editor.state)!, null)!);
+  editor.commands.selectAll();
+  editor.commands.toggleCode();
+  const saved = save({ original, doc: editor.getJSON() });
+  expect(saved.source.trimEnd()).toBe("`https://www.example.org`");
+  expect(saved.verified).toBe(true);
+});
+
+test("deleting the text between two unlinked separators preserves both characters", () => {
+  const { editor, original, dispatch } = linkEditor("https://www.example.com");
+  dispatch(changeLink(editor.state, linkTarget(editor.state)!, null)!);
+  dispatch(editor.state.tr.delete(7, 12));
+  const saved = save({ original, doc: editor.getJSON() });
+  expect(parse(saved.source).doc.textContent).toBe("https:.example.com");
+  expect(saved.verified).toBe(true);
+});
+
+test("Remove preserves mixed formatting and leaves nearby automatic links alone", () => {
+  const { editor, original, dispatch } = linkEditor("[See **https://www.example.com**](Guide.md) and a&#64;example.org");
+  editor.commands.setTextSelection(7);
+  dispatch(changeLink(editor.state, linkTarget(editor.state)!, null)!);
+  const saved = save({ original, doc: editor.getJSON() });
+  const reopened = createEditor(saved.source).editor;
+  expect(reopened.state.doc.textContent).toBe("See https://www.example.com and a@example.org");
+  reopened.commands.setTextSelection(7);
+  expect(reopened.isActive("bold")).toBe(true);
+  expect(reopened.isActive("link")).toBe(false);
+  expect(reopened.state.doc.lastChild!.lastChild!.marks[0]?.attrs.href).toBe("mailto:a@example.org");
+  expect(saved.verified).toBe(true);
+});
+
+test.each(["type", "paste"])("ordinary %s of a URL saves it verbatim and reopens linked", method => {
+  const url = "https://example.com";
+  const { editor, original, dispatch } = linkEditor();
+  if (method === "type") type(editor, url);
+  else if (!paste(editor, url)) {
+    dispatch(editor.state.tr.replaceSelectionWith(editor.schema.text(url))
+      .setMeta("paste", true).setMeta("uiEvent", "paste"));
+  }
+  expect(editor.state.doc.rangeHasMark(1, url.length + 1, editor.schema.marks.link)).toBe(method === "paste");
+  const saved = save({ original, doc: editor.getJSON() });
+  expect(saved.source).toBe(url + "\n");
+  expect(parse(saved.source).doc.firstChild!.firstChild!.marks[0]?.attrs.href).toBe(url);
 });
 
 test.each(["spec.pdf", "example.com/Guide.md", "<My Note.md>", "<https://example.com/My Note.md>"])("renaming a link preserves %s", destination => {

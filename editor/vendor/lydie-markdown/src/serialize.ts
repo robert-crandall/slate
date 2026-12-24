@@ -369,7 +369,8 @@ function inlineItems(node: Node): Item[] {
     // Only levels one and two can use multiline setext headings.
     if (!items.length && node.type === schema.nodes.heading && node.attrs.level > 2 &&
         child.type === schema.nodes.hardBreak) return;
-    items.push({ node: child, marks: child.marks.filter((m) => m.type !== schema.marks.code) });
+    items.push({ node: child, marks: child.marks.filter((m) =>
+      m.type !== schema.marks.code && m.type !== schema.marks.unlinked) });
   });
   return items;
 }
@@ -584,7 +585,7 @@ function inlineAtom(
       const text = node.text ?? "";
       if (node.marks.some((m) => m.type === schema.marks.code))
         return codeSpan(text, ctx.inTable ?? false);
-      return escapeText(text, ctx, before, after, insideLink);
+      return escapeText(text, ctx, before, after, insideLink, !!schema.marks.unlinked.isInSet(node.marks));
     }
     case "hardBreak":
       return before && before !== "\n" && ctx.hints?.hardBreak === "  " ? "  \n" : "\\\n";
@@ -632,6 +633,7 @@ export function escapeText(
   before: string,
   after: string,
   insideLink: boolean,
+  unlinked = false,
 ): string {
   let out = "";
   const dollars = (text.match(/\$/g) ?? []).length;
@@ -641,6 +643,10 @@ export function escapeText(
     const next = i < text.length - 1 ? text[i + 1]! : after;
     if (ch === "\n") {
       out += ch;
+      continue;
+    }
+    if (unlinked && /[.:@]/.test(ch)) {
+      out += `&#00000${ch.charCodeAt(0)};`;
       continue;
     }
     if (ctx.aggressive && AGGRESSIVE.test(ch)) {
