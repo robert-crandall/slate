@@ -16,6 +16,7 @@ export type SerializeCtx = {
   prefix: string;
   hints?: Hints;
   inTable?: boolean;
+  literalCode?: boolean;
   // Escape every punctuation character that could have a meaning (fallback when verification fails).
   aggressive?: boolean;
   // List markers the next list must not use, so adjacent lists do not merge.
@@ -397,7 +398,8 @@ export function serializeInline(node: Node, ctx: SerializeCtx): string {
 
     // Autolinks: a link whose only content is its own URL is written without brackets.
     const linkMark = marks.find((m) => m.type === schema.marks.link);
-    if (linkMark && !stack.some(({ mark }) => mark.eq(linkMark))) {
+    if (linkMark && (!ctx.literalCode || child.text === linkMark.attrs.href) &&
+        !stack.some(({ mark }) => mark.eq(linkMark))) {
       const auto = autolink(items, i, linkMark, out);
       if (auto && (!ctx.inTable || escapeTablePipes(auto.text) === auto.text)) {
         // Marks other than the link still open around it.

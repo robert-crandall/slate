@@ -722,6 +722,60 @@ test.each(["Format", "/code", "```ts ", "~~~ "])("%s preserves linked runs as li
   expect(editor.state.doc.firstChild?.cut(prefix.length).eq(before)).toBe(true);
 });
 
+test("code conversion keeps destinations even when Markdown could infer them", () => {
+  const source = "[www.example.com](http://www.example.com) [a@example.com](mailto:a@example.com)";
+  const { editor, original } = createEditor(source);
+  editor.commands.toggleCodeBlock();
+  const saved = save({ original, doc: editor.getJSON() });
+  expect(saved.source).toContain(source);
+  expect(parse(saved.source).doc.textContent).toBe(source);
+});
+
+test("undo separates typing at the end of a converted link from changing the block", () => {
+  const source = "See [site](Guide.md) now";
+  const { editor } = createEditor(source);
+  const before = editor.state.doc;
+  editor.registerPlugin(history());
+  editor.commands.setTextSelection(9);
+  editor.commands.toggleCodeBlock();
+  type(editor, "!");
+  editor.commands.undo();
+  expect(editor.state.doc.textContent).toBe(source);
+  editor.commands.undo();
+  expect(editor.state.doc.eq(before)).toBe(true);
+});
+
+test("code conversion keeps links in every selected cell", () => {
+  const { editor, original } = createEditor("| H | J |\n| --- | --- |\n| [a](A.md) | [b](B.md) |");
+  const before = editor.state.doc;
+  const cells: number[] = [];
+  before.descendants((node, pos) => {
+    if (node.type.name === "tableCell") cells.push(pos);
+  });
+  editor.registerPlugin(history());
+  editor.view.dispatch(editor.state.tr.setSelection(CellSelection.create(before, cells[0], cells[1])));
+  editor.commands.toggleCodeBlock();
+  const saved = save({ original, doc: editor.getJSON() });
+  expect(saved.verified).toBe(true);
+  expect(parse(saved.source).doc.textContent).toBe("HJ[a](A.md)[b](B.md)");
+  editor.commands.undo();
+  expect(editor.state.doc.eq(before)).toBe(true);
+});
+
+test("flattening a mixed list in a cell saves its checkbox as text, not a link", () => {
+  const { editor, original } = createEditor("| Header |\n| --- |\n| Row |");
+  const list = editor.schema.nodeFromJSON(parse("- [x] [site](Guide.md)\n- plain").doc.firstChild!.toJSON());
+  editor.state.doc.descendants((node, pos) => {
+    if (node.textContent === "Row" && node.isTextblock) {
+      editor.view.dispatch(editor.state.tr.replaceWith(pos, pos + node.nodeSize, list));
+    }
+  });
+  const saved = save({ original, doc: editor.getJSON() });
+  expect(saved.verified).toBe(true);
+  expect(saved.source).toContain("[site](Guide.md)");
+  expect(parse(saved.source).doc.textContent).toContain("[x] site");
+});
+
 test("a fence typed directly before a linked label is not part of the label", () => {
   const source = "[one](First.md)[two](Second.md)";
   const { editor, original } = createEditor(source);

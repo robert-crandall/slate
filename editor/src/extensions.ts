@@ -221,7 +221,7 @@ function keepCodeLinks<T>(tr: Transaction, convert: () => T, afterFence = 0): T 
   const result = convert();
   if (tr.steps.length === firstStep) return result;
   const { schema } = doc.type;
-  doc.nodesBetween(selection.from, selection.to, (block, pos) => {
+  function expandLinks(block: typeof doc, pos: number) {
     if (!block.isTextblock) return;
     const start = pos + 1;
     if (tr.doc.resolve(tr.mapping.slice(firstStep).map(start)).parent.type !== schema.nodes.codeBlock) return false;
@@ -233,12 +233,18 @@ function keepCodeLinks<T>(tr: Transaction, convert: () => T, afterFence = 0): T 
       if (!run) return;
       end = run.to;
       const begin = Math.max(afterFence, run.from);
-      const source = serializeInline(importDoc(block.cut(begin - start, end - start)), { prefix: "", eol: "\n" });
+      const source = serializeInline(importDoc(block.cut(begin - start, end - start)), {
+        prefix: "", eol: "\n", literalCode: true,
+      });
       const mapping = tr.mapping.slice(firstStep);
       tr.replaceWith(mapping.map(begin), mapping.map(end, -1), schema.text(source));
+      tr.setMeta("labeledLink", true);
     });
     return false;
-  });
+  }
+  for (const { $from, $to } of selection.ranges) {
+    doc.nodesBetween($from.pos, $to.pos, expandLinks);
+  }
   return result;
 }
 
