@@ -399,6 +399,29 @@ describe("vendored @lydie/markdown round-trip guarantees", () => {
     expect(result.source).toContain("| ![[photo.png\\|300]] | hi |");
   });
 
+  test("reference headings expose visible labels without rewriting their Markdown", () => {
+    const source = [
+      "## [_Setup_][guide] [**Bold**][] [~~Gone~~] [==Mark==][guide] [`_code_`][guide]",
+      "## [Missing][unknown] [Literal][] [Shortcut]",
+      "## ![_Badge_][guide] Roadmap",
+      "before",
+      "[guide]: https://example.org",
+      "[**Bold**]: other.md",
+      "[~~Gone~~]: other.md",
+    ].join("\r\n\r\n") + "\r\n";
+    const original = parse(source);
+    expect(extract(source).headings.map(h => h.text)).toEqual([
+      "Setup Bold Gone Mark _code_",
+      "[Missing][unknown] [Literal][] [Shortcut]",
+      "Badge Roadmap",
+    ]);
+    const doc = original.doc.toJSON();
+    doc.content[3].content = [text("after")];
+    const result = save({ original, doc });
+    expect(result.verified).toBe(true);
+    expect(result.source).toBe(source.replace("before", "after"));
+  });
+
   test("extracts headings and wikilinks for the Inspector", () => {
     const md = "# Main\n\nSee [[Projects/Roadmap]] and [[Recipes/Chili|Chili]].\n\n## Details\n\nBody.\n";
     const info = extract(md);

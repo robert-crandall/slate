@@ -78,6 +78,8 @@ Markdown links like `[Other](Folder/Other%20Note.md)` use the current note's fol
 
 Use `[[Roadmap#Next Steps|Plan]]` or `[Plan](Roadmap.md#next-steps)` to jump to a heading. Both accept heading text or a GitHub-style slug. If they match different headings, Markdown links prefer the slug and wiki links prefer the text. Use `[[#Next Steps]]` or `[Plan](#Next%20Steps)` within the current note. If the heading is missing, Slate shows the top of the note.
 
+Heading links and the Inspector use the visible text of defined reference links. For example, `[Go](#setup)` jumps to `## [_Setup_][guide]` when the note defines `[guide]: https://example.org`.
+
 ## Image embeds
 
 Paste a screenshot into the rich editor to save a timestamped PNG. If the clipboard also contains text, Slate pastes the text instead. Drop PNG, JPEG, GIF, WebP, or SVG files to insert them at the pointer in order. Slate links files already in the vault and copies other files, adding a number if a name is taken. Undo removes the links together and keeps the files.
