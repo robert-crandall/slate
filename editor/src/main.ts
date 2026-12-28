@@ -213,7 +213,8 @@ function reportTableSelection(force = false) {
 }
 editor.on("transaction", () => reportTableSelection());
 
-const headingSelector = "h1, h2, h3, h4, h5, h6";
+// Markdown flattens table cells to inline content, even if the editor shows a heading.
+const headingSelector = ":is(h1, h2, h3, h4, h5, h6):not(table *)";
 
 function indexHeadings(parsed: ParseResult) {
   // A definition can change an earlier heading without changing its live or spliced nodes.
@@ -221,7 +222,7 @@ function indexHeadings(parsed: ParseResult) {
   function collect(root: ParseResult["doc"]) {
     const headings: IndexedHeading[] = [];
     root.descendants(node => {
-      if (node.type.name !== "heading") return !node.isTextblock;
+      if (node.type.name !== "heading") return !node.isTextblock && node.type.name !== "table";
       const { text, slugText } = headingText(node, referenceLabels);
       headings.push({ level: node.attrs.level, text: text.trim(), slugText });
       return false;
@@ -430,7 +431,7 @@ window.notesBridge = {
     if (linked && (request.path !== currentPath || request.generation !== currentGeneration)) return;
     const headings = surface.querySelectorAll(headingSelector);
     const index = linked ? linkedHeadingIndex(request.heading, request.preferSlug) : request;
-    const target = headings.length === indexedHeadings.length ? headings[index] : undefined;
+    const target = headings[index];
     if (linked) {
       const { doc, tr } = editor.state;
       const pos = target ? editor.view.posAtDOM(target, 0) : 0;
