@@ -5,9 +5,10 @@ import type * as M from "mdast";
 import type { Node } from "prosemirror-model";
 
 import type { Properties } from "./frontmatter";
-import { parseWikiTarget, parseWithTree } from "./parse";
-import type { ParseResult } from "./parse";
+import { normalizeEol, parseWikiTarget, parseWithTree } from "./parse";
+import type { ParseResult, WikiTarget } from "./parse";
 import { schema } from "./schema";
+import { imageLabels } from "./syntax";
 
 export type LinkKind = "wikilink" | "embed" | "markdown" | "image";
 
@@ -39,6 +40,7 @@ export type BlockInfo = {
 };
 
 export type HeadingInfo = { level: number; text: string; from: number; to: number; block: number };
+type HeadingText = { text: string; slugText: string };
 
 export type BlockIdRef = { id: string; block: number; from: number; to: number };
 
@@ -48,6 +50,7 @@ export type Extracted = {
   links: LinkRef[];
   blocks: BlockInfo[];
   headings: HeadingInfo[];
+  referenceLabels: ReadonlyMap<string, HeadingText>;
   // Unique tags without `#`, from the `tags` property and from the text, in order of appearance.
   tags: string[];
   blockIds: BlockIdRef[];
@@ -77,7 +80,8 @@ export function extract(source: string): Extracted {
     return hi >= 0 && pos < spans[hi]!.to ? hi : -1;
   };
 
-  const links: LinkRef[] = [...frontmatterLinks(result), ...bodyLinks(w, blockOf)];
+  const referenceLabels = new Map<string, HeadingText>();
+  const links: LinkRef[] = [...frontmatterLinks(result), ...bodyLinks(w, blockOf, referenceLabels)];
   const tags: string[] = [];
   const addTag = (t: string) => {
     const tag = t.replace(/^#/, "");
@@ -118,7 +122,7 @@ export function extract(source: string): Extracted {
     if (node.type === schema.nodes.heading) {
       headings.push({
         level: node.attrs.level as number,
-        text: text.trim(),
+        text: headingText(node, referenceLabels).text.trim(),
         from: span.from,
         to: span.to,
         block: i,
@@ -132,6 +136,7 @@ export function extract(source: string): Extracted {
     links,
     blocks,
     headings,
+    referenceLabels,
     tags,
     blockIds,
     text: texts.join("\n"),
@@ -159,6 +164,23 @@ function nestedIds(
   return out;
 }
 
+// Reference atoms keep their Markdown source, even when edits move them within a heading.
+export function headingText(node: Node, referenceLabels: ReadonlyMap<string, HeadingText>): HeadingText {
+  let text = "", slugText = "";
+  node.forEach(child => {
+    const reference = child.type.name === "rawInline" ? referenceLabels.get(child.attrs.source) : undefined;
+    const label = reference?.text ?? plainText(child);
+    text += label;
+    // GitHub omits images but keeps the spaces around them.
+    if (child.type.name !== "image") slugText += reference?.slugText ?? label;
+  });
+  return { text, slugText };
+}
+
+function wikiText({ target, heading, alias }: Pick<WikiTarget, "target" | "heading" | "alias">) {
+  return alias ?? (heading ? `${target}#${heading}`.replace(/^#/, "") : target);
+}
+
 // Plain text of a node for search and the block index.
 export function plainText(node: Node): string {
   if (node.isText) return node.text ?? "";
@@ -166,8 +188,8 @@ export function plainText(node: Node): string {
     case "hardBreak":
       return "\n";
     case "wikiLink": {
-      const a = node.attrs as { target: string; heading: string | null; alias: string | null };
-      return a.alias ?? (a.heading ? `${a.target}#${a.heading}`.replace(/^#/, "") : a.target);
+      const { target, heading, alias } = node.attrs;
+      return wikiText({ target, heading, alias });
     }
     case "embed":
     case "horizontalRule":
@@ -221,17 +243,23 @@ function frontmatterLinks(result: ParseResult): LinkRef[] {
   return out;
 }
 
-function bodyLinks(w: Walk, blockOf: (pos: number) => number): LinkRef[] {
+function bodyLinks(
+  w: Walk,
+  blockOf: (pos: number) => number,
+  referenceLabels?: Map<string, HeadingText>,
+): LinkRef[] {
   const out: LinkRef[] = [];
   const { bodyStart, result } = w;
-  const visit = (node: M.Node) => {
+  const visit = (node: M.Root | M.RootContent, inHeading = false) => {
     const from = bodyStart + (node.position?.start.offset ?? 0);
     const to = bodyStart + (node.position?.end.offset ?? 0);
-    if (node.type === "lydieWikiLink") {
-      const n = node as M.RootContentMap["lydieWikiLink"];
+    if (inHeading && referenceLabels && (node.type === "linkReference" || node.type === "imageReference")) {
+      const source = normalizeEol(result.source.slice(from, to));
+      referenceLabels.set(source, referenceText(node));
+    } else if (node.type === "lydieWikiLink") {
       out.push({
-        kind: n.embed ? "embed" : "wikilink",
-        ...parseWikiTarget(n.value),
+        kind: node.embed ? "embed" : "wikilink",
+        ...parseWikiTarget(node.value),
         from,
         to,
         block: blockOf(from),
@@ -244,8 +272,7 @@ function bodyLinks(w: Walk, blockOf: (pos: number) => number): LinkRef[] {
         const hash = decoded.indexOf("#");
         const path = hash === -1 ? decoded : decoded.slice(0, hash);
         const frag = hash === -1 ? null : decoded.slice(hash + 1);
-        const alias =
-          node.type === "image" ? ((node as M.Image).alt ?? null) : mdText(node as M.Link);
+        const alias = node.type === "image" ? (node.alt ?? null) : mdText(node);
         out.push({
           kind: node.type === "image" ? "image" : "markdown",
           target: path,
@@ -258,10 +285,35 @@ function bodyLinks(w: Walk, blockOf: (pos: number) => number): LinkRef[] {
         });
       }
     }
-    if ("children" in node) for (const c of (node as M.Parent).children) visit(c);
+    if ("children" in node) for (const c of node.children) visit(c, inHeading || node.type === "heading");
   };
   visit(w.tree);
   return out;
+}
+
+function referenceText(node: M.LinkReference | M.ImageReference): HeadingText {
+  let text = "", slugText = "";
+  const visit = (n: M.PhrasingContent, inImage = false) => {
+    if (n.type === "image" || n.type === "imageReference") {
+      const label = imageLabels.get(n);
+      if (label) for (const child of label) visit(child, true);
+      else text += n.alt ?? "";
+      return;
+    }
+    if ("children" in n) {
+      for (const child of n.children) visit(child, inImage);
+      return;
+    }
+    if (n.type === "html" || n.type === "lydieComment") return;
+    let value = "value" in n ? n.value : "";
+    if (n.type === "break") value = "\n";
+    if (n.type === "inlineCode") value = normalizeEol(n.value).replaceAll("\n", " ");
+    if (n.type === "lydieWikiLink" && !n.embed) value = wikiText(parseWikiTarget(n.value));
+    text += value;
+    if (!inImage) slugText += value;
+  };
+  visit(node);
+  return { text, slugText };
 }
 
 function mdText(node: M.Parent): string {

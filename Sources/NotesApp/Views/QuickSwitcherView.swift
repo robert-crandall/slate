@@ -131,13 +131,16 @@ struct QuickSwitcherView: View {
                                 }
 
                                 // Quick create row when query has no exact title match
-                                if !query.trimmingCharacters(in: .whitespaces).isEmpty &&
-                                    !results.contains(where: { $0.note.title.caseInsensitiveCompare(query.trimmingCharacters(in: .whitespaces)) == .orderedSame }) {
+                                let title = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                                if !title.isEmpty && !results.contains(where: {
+                                    $0.note.displayTitle.caseInsensitiveCompare(title) == .orderedSame ||
+                                    $0.note.title.caseInsensitiveCompare(title) == .orderedSame
+                                }) {
                                     HStack(spacing: 10) {
                                         Image(systemName: "plus.square")
                                             .font(.system(size: 14))
                                             .foregroundStyle(palette.accent)
-                                        Text("Create \"\(query.trimmingCharacters(in: .whitespaces))\" in inbox/")
+                                        Text("Create \"\(title)\" in inbox/")
                                             .font(.system(size: 13.5, weight: .medium))
                                             .foregroundStyle(palette.inkPrimary)
                                         Spacer()
@@ -149,7 +152,6 @@ struct QuickSwitcherView: View {
                                     .frame(minHeight: 40)
                                     .contentShape(Rectangle())
                                     .onTapGesture {
-                                        let title = query.trimmingCharacters(in: .whitespacesAndNewlines)
                                         store.showQuickSwitcher = false
                                         store.createNote(title: title, folder: "inbox")
                                     }
@@ -224,7 +226,7 @@ struct QuickSwitcherView: View {
                     .font(.system(size: 13))
                     .foregroundStyle(result.note.isArchived ? palette.warning : palette.inkMuted)
 
-                Text(result.note.title)
+                Text(result.note.displayTitle)
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(palette.inkPrimary)
                     .lineLimit(1)

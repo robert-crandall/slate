@@ -263,6 +263,53 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(text as? String, "Press <kbd>Enter</kbd>")
     }
 
+    func testRenderedLinksUseVisibleReferenceHeadingLabels() async throws {
+        let filler = String(repeating: "Paragraph\n\n", count: 40)
+        try writeNote("Plan.md", content: """
+            [Go](#setup) [Duplicate](#setup-1) [Exact](#Read%20More!) [[#Read More!]]
+            [Image](#-roadmap) [[#Badge Roadmap]]
+
+            \(filler)## [_Setup_][guide]
+
+            ## Setup
+
+            ## [**Read** `More`!][]
+
+            ## ![<kbd>Badge</kbd>][guide] Roadmap
+
+            \(filler)
+            [guide]: https://example.org
+            [**Read** `More`!]: Other.md
+            """)
+        let store = makeStore()
+        store.openWikiLink("Plan")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        for (link, index, heading) in [
+            ("a.md-link", 0, 1), ("a.md-link", 1, 2), ("a.md-link", 2, 3),
+            ("a.md-link", 3, 4), (".wiki-link", 0, 3), (".wiki-link", 1, 4)
+        ] {
+            _ = try await web.evaluateJavaScript("document.querySelectorAll('\(link)')[\(index)].click()")
+            try await assertEditorScroll(web, at: "h2:nth-of-type(\(heading))")
+        }
+        XCTAssertEqual(store.headings.map(\.text), ["Setup", "Setup", "Read More!", "Badge Roadmap"])
+    }
+
+    func testJumpImmediatelyAfterPastingReferenceHeading() async throws {
+        let filler = String(repeating: "Paragraph\n\n", count: 40)
+        try writeNote("Plan.md", content: "[Go](#setup)\n\n" + filler + "***\n\nreplace\n\n" + filler)
+        let store = makeStore()
+        store.openWikiLink("Plan")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        _ = try await web.callAsyncJavaScript("""
+            \(Self.pasteScript)
+            await replace('hr + p', '## [Setup][guide]\\n\\n[guide]: https://example.org');
+            editor.querySelector('a.md-link').click();
+            """, arguments: [:], in: nil, contentWorld: .page)
+        try await assertEditorScroll(web, at: "h2")
+    }
+
     func testRenderedLinksIgnoreDragsAndSecondClicks() async throws {
         try writeNote("Plan.md", content: "[Select some text](#one) [[#Two|Wiki label]] [![Badge](badge.png)](#three)")
         let store = makeStore()
@@ -488,6 +535,226 @@ final class VaultStoreFileActionsTests: XCTestCase {
                                              "**literal**", "## **literal**", "  first|second  ", "  first", "https://example.org"])
     }
 
+    private static let wikiClipboardScript = """
+        \(pasteScript)
+        const tiptap = editor.editor;
+        const selectAtom = index => {
+          const positions = [];
+          tiptap.state.doc.descendants((node, pos) => {
+            if (['embed', 'rawInline', 'wikiLink'].includes(node.type.name)) positions.push(pos);
+          });
+          tiptap.commands.setNodeSelection(positions[index]);
+        };
+        const copyAtom = (index, action = 'copy') => {
+          selectAtom(index);
+          const clipboardData = new DataTransfer();
+          editor.dispatchEvent(new ClipboardEvent(action, {clipboardData, bubbles: true, cancelable: true}));
+          return [clipboardData.getData('text/plain'), clipboardData.getData('text/html')];
+        };
+        """
+
+    func testEmbedClipboardCutAndPasteUndoSeparately() async throws {
+        let source = "![[photo.png|300]]"
+        let note = try writeNote("Draft.md", content: source + "\n\nReplace\n\nAfter\n")
+        let png = try XCTUnwrap(Data(base64Encoded:
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+        let image = vaultRoot.appendingPathComponent("photo.png")
+        try png.write(to: image)
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        let result = try await web.callAsyncJavaScript("""
+            \(Self.wikiClipboardScript)
+            const data = copyAtom(0, 'cut');
+            tiptap.commands.setTextSelection({from: 1, to: 8});
+            paste(...data);
+            const snapshot = () => [editor.querySelector('img')?.getAttribute('width') ?? '-',
+                                    editor.textContent].join(':');
+            const states = [data[0], snapshot()];
+            tiptap.commands.undo();
+            states.push(snapshot());
+            tiptap.commands.undo();
+            states.push(snapshot());
+            tiptap.commands.redo();
+            tiptap.commands.redo();
+            return states;
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(result as? [String], [source, "300:After", "-:ReplaceAfter", "300:ReplaceAfter"])
+        await flush(store.editorController)
+        XCTAssertEqual(try NoteFile.read(note), source + "\n\nAfter\n")
+        XCTAssertEqual(try Data(contentsOf: image), png)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: vaultRoot.path).sorted(), ["Draft.md", "photo.png"])
+    }
+
+    func testEmbedClipboardAcrossNotesAndReopen() async throws {
+        let sources = ["![[missing.png|300x200]]", "![[001#002|003]]", "![[Plan#^004|Review]]",
+                       "![[#Local|Here]]", "![[#^005|Block]]"]
+        let original = sources.joined(separator: "\n\n") + "\n"
+        let draft = try writeNote("Draft.md", content: original)
+        let note = try writeNote("Other.md", content: "Replace\n\n- one\n- two\n\n| A | B |\n| --- | --- |\n| x | y |\n")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        let result = try await web.callAsyncJavaScript("""
+            \(Self.wikiClipboardScript)
+            return Array.from({length: count}, (_, i) => copyAtom(i));
+            """, arguments: ["count": sources.count], in: nil, contentWorld: .page)
+        let copies = try XCTUnwrap(result as? [[String]])
+        XCTAssertEqual(copies.map { $0[0] }, sources)
+        let other = makeStore()
+        other.openWikiLink("Other")
+        let destination = try await bundledEditor(for: other)
+        defer { other.editorController.detach(webView: destination) }
+        _ = try await destination.callAsyncJavaScript("""
+            \(Self.pasteScript)
+            const targets = ['p', 'li:first-child p', 'li:last-child p', 'td:first-child p', 'td:last-child p'];
+            for (const [i, selector] of targets.entries()) await replace(selector, ...copies[i]);
+            """, arguments: ["copies": copies], in: nil, contentWorld: .page)
+        await flush(other.editorController)
+        XCTAssertEqual(try NoteFile.read(draft), original)
+        XCTAssertEqual(try NoteFile.read(note), """
+            ![[missing.png|300x200]]
+
+            - ![[001#002|003]]
+            - ![[Plan#^004|Review]]
+
+            | A | B |
+            | --- | --- |
+            | ![[#Local\\|Here]] | ![[#^005\\|Block]] |
+
+            """)
+        let reopened = makeStore()
+        reopened.openWikiLink("Other")
+        let reader = try await bundledEditor(for: reopened)
+        defer { reopened.editorController.detach(webView: reader) }
+        let chips = try await reader.callAsyncJavaScript("""
+            const editor = document.querySelector('.ProseMirror');
+            const pending = editor.querySelector('img.image-embed');
+            if (pending) await new Promise(resolve => {
+              pending.addEventListener('error', resolve, {once: true});
+              pending.addEventListener('load', resolve, {once: true});
+            });
+            return [...editor.querySelectorAll('.embed-chip, li .raw-inline, td .raw-inline')]
+              .map(chip => chip.textContent.replaceAll('\\\\|', '|'));
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(chips as? [String], sources)
+    }
+
+    func testEmbedClipboardInlineAndWikiLink() async throws {
+        let inline = "![[Plan#Next|Details]]"
+        let link = "[[001#^002|003]]"
+        let source = "See \(inline) and \(link)\n\n"
+        let note = try writeNote("Draft.md", content: source + "Here\n")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        let result = try await web.callAsyncJavaScript("""
+            \(Self.wikiClipboardScript)
+            const inline = copyAtom(0), link = copyAtom(1);
+            tiptap.commands.setTextSelection(tiptap.state.doc.content.size - 1);
+            paste(...inline);
+            paste(...link);
+            const label = editor.querySelector('p:last-child .wiki-link')?.textContent;
+            tiptap.commands.undo();
+            const afterUndo = editor.querySelector('p:last-child').textContent;
+            tiptap.commands.redo();
+            return [inline[0], link[0], label, afterUndo];
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(result as? [String], [inline, link, "003", "Here" + inline])
+        await flush(store.editorController)
+        XCTAssertEqual(try NoteFile.read(note), source + "Here" + inline + link + "\n")
+    }
+
+    func testEmbedClipboardMalformedHTMLKeepsVisibleText() async throws {
+        let note = try writeNote("Draft.md", content: "Replace\n\nTail\n")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        _ = try await web.callAsyncJavaScript("""
+            \(Self.pasteScript)
+            await replace('p', '![[Plan#Next|Details]]', '<div data-embed="Plan" target="Plan">![[Plan#Next|Details]]</div>');
+            await replace('p:last-child', 'Photo\\nPlan', '<div data-embed="" alias="300">Photo</div>' +
+              '<p><span data-wiki-link="">Plan</span></p>');
+            """, arguments: [:], in: nil, contentWorld: .page)
+        await flush(store.editorController)
+        XCTAssertEqual(try NoteFile.read(note), "![[Plan#Next|Details]]\n\nPhoto\n\nPlan\n")
+    }
+
+    func testEmbedClipboardLeavesOtherRawCodeIntact() async throws {
+        let note = try writeNote("Draft.md", content: "Replace\n")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        _ = try await web.callAsyncJavaScript("""
+            \(Self.pasteScript)
+            await replace('p', 'A\\n%% comment %%\\n![[]]', '<table><tr><th>A</th></tr>' +
+              '<tr><td><ul><li><code data-raw-inline>%% comment %%</code></li></ul></td></tr>' +
+              '<tr><td><code data-raw-inline>![[]]</code></td></tr></table>');
+            """, arguments: [:], in: nil, contentWorld: .page)
+        await flush(store.editorController)
+        XCTAssertEqual(try NoteFile.read(note), "| A |\n| --- |\n| \\%\\% comment \\%\\% |\n| `![[]]` |\n")
+    }
+
+    func testEmbedClipboardPreservesEmptyTargetWikiLinks() async throws {
+        let links = "[[|Caption]][[#]]"
+        let note = try writeNote("Draft.md", content: links + "\n\nHere\n")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        _ = try await web.callAsyncJavaScript("""
+            \(Self.wikiClipboardScript)
+            const caption = copyAtom(0), heading = copyAtom(1);
+            tiptap.commands.setTextSelection(tiptap.state.doc.content.size - 1);
+            paste(...caption);
+            paste(...heading);
+            """, arguments: [:], in: nil, contentWorld: .page)
+        await flush(store.editorController)
+        XCTAssertEqual(try NoteFile.read(note), links + "\n\nHere" + links + "\n")
+    }
+
+    func testEmbedClipboardReplacesCellChipAndUndoesCellPasteSeparately() async throws {
+        let source = "![[new.png|300]]\n\n| A | B |\n| --- | --- |\n"
+        let note = try writeNote("Draft.md", content: source + "| a![[old.png]]b | original |\n")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        let result = try await web.callAsyncJavaScript("""
+            \(Self.wikiClipboardScript)
+            const data = copyAtom(0);
+            selectAtom(1);
+            paste(...data);
+            const cells = [];
+            tiptap.state.doc.descendants((node, pos) => {
+              if (node.type.name === 'tableCell') cells.push(pos);
+            });
+            tiptap.commands.setCellSelection({anchorCell: cells[1]});
+            editor.dispatchEvent(new KeyboardEvent('keydown', {key: 'Delete', keyCode: 46, bubbles: true, cancelable: true}));
+            const value = () => editor.querySelector('td:last-child').textContent;
+            const states = [value()];
+            paste(...data);
+            const paragraph = editor.querySelector('td:last-child > p');
+            const content = tiptap.state.doc.nodeAt(cells[1]).firstChild;
+            states.push(paragraph?.isContentEditable ? content.firstChild?.type.name : content.type.name);
+            tiptap.commands.undo();
+            states.push(value());
+            tiptap.commands.undo();
+            states.push(value());
+            tiptap.commands.redo();
+            tiptap.commands.redo();
+            return states;
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(result as? [String], ["", "rawInline", "", "original"])
+        await flush(store.editorController)
+        XCTAssertEqual(try NoteFile.read(note), source + "| a![[new.png\\|300]]b | ![[new.png\\|300]] |\n")
+    }
+
     func testRichCodeBlockClipboardPreservesFenceInfo() async throws {
         let block = "```  C&#35;\t title=\"A&amp;B\" \\*  \nconst n = 1;\n```\n\n"
         let note = try writeNote("Draft.md", content: block + "After\n")
@@ -705,9 +972,11 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertTrue(saved.contains(#"| - \[x] task | 1. keep |"#), saved)
     }
 
+    private static let pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+
     private static let imageScript = """
         \(pasteScript)
-        const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), c => c.charCodeAt(0));
+        const bytes = Uint8Array.from(atob('\(pngBase64)'), c => c.charCodeAt(0));
         const transfer = (...names) => {
           const data = new DataTransfer();
           for (const name of names) data.items.add(new File([bytes], name, {type: 'image/png'}));
@@ -900,18 +1169,7 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(try NoteFile.read(note), "---\n\n![](photo.png)\n")
     }
 
-    func testNativeDropLinksOnlyTheActualVaultSource() async throws {
-        let note = try writeNote("Work/Draft.md", content: "target\n")
-        let inside = try writeNote("Media/example.png")
-        let outside = try writeNote("example.png", in: tempRoot)
-        let png = try XCTUnwrap(Data(base64Encoded:
-            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
-        try png.write(to: inside)
-        try png.write(to: outside)
-        let store = makeStore()
-        store.openWikiLink("Work/Draft")
-        let web = try await bundledEditor(for: store)
-        defer { store.editorController.detach(webView: web) }
+    private func dropAtStart(_ files: [URL], in web: WKWebView) async throws {
         let coordinates = try await web.evaluateJavaScript("""
             (() => { const p = document.querySelector('.ProseMirror p').getBoundingClientRect();
               return [p.left + 1, p.top + p.height / 2]; })()
@@ -920,9 +1178,58 @@ final class VaultStoreFileActionsTests: XCTestCase {
         let coordinator = try XCTUnwrap((web as? ImageDropWebView)?.coordinator)
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
-        XCTAssertTrue(board.writeObjects([inside as NSURL, outside as NSURL]))
+        XCTAssertTrue(board.writeObjects(files.map { $0 as NSURL }))
         let urls = try XCTUnwrap(ImageDropWebView.images(from: board))
         XCTAssertTrue(coordinator.dropImages(urls, at: CGPoint(x: point[0], y: point[1])))
+    }
+
+    func testNativeDropRetryAfterUnreadableImage() async throws {
+        let note = try writeNote("Draft.md", content: "target\n")
+        let first = tempRoot.appendingPathComponent("z.png")
+        let second = tempRoot.appendingPathComponent("a.png")
+        let png = try XCTUnwrap(Data(base64Encoded: Self.pngBase64))
+        try png.write(to: first)
+        try png.write(to: second)
+        let manager = FileManager.default
+        try manager.setAttributes([.posixPermissions: 0o000], ofItemAtPath: second.path)
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+
+        try await dropAtStart([first, second], in: web)
+        for _ in 0..<100 where store.errorBanner == nil { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertNotNil(store.errorBanner)
+        await flush(store.editorController)
+        XCTAssertEqual(try NoteFile.read(note), "target\n")
+        XCTAssertEqual(try manager.contentsOfDirectory(atPath: vaultRoot.path), ["Draft.md"])
+
+        try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: second.path)
+        store.errorBanner = nil
+        try await dropAtStart([first, second], in: web)
+        let result = try await web.callAsyncJavaScript("""
+            \(Self.imageScript)
+            return await rendered(2);
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(result as? Bool, true, store.errorBanner?.details ?? "")
+        await flush(store.editorController)
+        XCTAssertNil(store.errorBanner)
+        XCTAssertEqual(try manager.contentsOfDirectory(atPath: vaultRoot.path).sorted(), ["Draft.md", "a.png", "z.png"])
+        XCTAssertEqual(try NoteFile.read(note), "![](z.png)![](a.png)target\n")
+    }
+
+    func testNativeDropLinksOnlyTheActualVaultSource() async throws {
+        let note = try writeNote("Work/Draft.md", content: "target\n")
+        let inside = try writeNote("Media/example.png")
+        let outside = try writeNote("example.png", in: tempRoot)
+        let png = try XCTUnwrap(Data(base64Encoded: Self.pngBase64))
+        try png.write(to: inside)
+        try png.write(to: outside)
+        let store = makeStore()
+        store.openWikiLink("Work/Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        try await dropAtStart([inside, outside], in: web)
         let result = try await web.callAsyncJavaScript("""
             \(Self.imageScript)
             return await rendered(2);
@@ -931,6 +1238,34 @@ final class VaultStoreFileActionsTests: XCTestCase {
         await flush(store.editorController)
         XCTAssertEqual(try NoteFile.read(note), "![](../Media/example.png)![](example.png)target\n")
         XCTAssertEqual(try Data(contentsOf: vaultRoot.appendingPathComponent("Work/example.png")), png)
+    }
+
+    func testNativeDropSkipsUnsupportedFiles() async throws {
+        try writeNote("Draft.md")
+        let image = tempRoot.appendingPathComponent("photo.png")
+        try XCTUnwrap(Data(base64Encoded: Self.pngBase64)).write(to: image)
+        let pdf = try writeNote("other.pdf", in: tempRoot)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        XCTAssertTrue(board.writeObjects([image as NSURL, pdf as NSURL]))
+        let urls = try XCTUnwrap(ImageDropWebView.images(from: board))
+        let links = try await ImageAttachment.save(urls.map(ImageAttachment.file), for: "Draft.md", in: vaultRoot)
+        XCTAssertEqual(links, ["photo.png"])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: vaultRoot.path).sorted(), ["Draft.md", "photo.png"])
+    }
+
+    func testInvalidImageDataDoesNotCreateAttachmentFolder() async throws {
+        try writeNote("Draft.md")
+        try writeNote(".obsidian/app.json", content: #"{"attachmentFolderPath":"Media"}"#)
+        let empty = try writeNote("empty.png", content: "")
+        let first = ImageAttachment.upload(name: "first.png", base64: Self.pngBase64)
+        for invalid in [ImageAttachment.file(empty), .upload(name: nil, base64: ""), .upload(name: nil, base64: "!")] {
+            do {
+                _ = try await ImageAttachment.save([first, invalid], for: "Draft.md", in: vaultRoot)
+                XCTFail("Expected unreadable image data to reject the batch")
+            } catch CocoaError.fileReadCorruptFile { }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: vaultRoot.appendingPathComponent("Media").path))
+        }
     }
 
     func testImageAttachmentFolderRulesAndExclusiveWrites() async throws {
@@ -1656,6 +1991,184 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(result as? String, "Next")
     }
 
+    private static let suggestionScript = """
+        const editor = document.querySelector('.ProseMirror');
+        const menu = document.querySelector('.slash-menu');
+        const type = async text => {
+          for (const char of text) {
+            document.execCommand('insertText', false, char);
+            await Promise.resolve();
+          }
+        };
+        const key = key => editor.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles:true, cancelable:true}));
+        editor.focus();
+        // The offscreen web view has no key window to deliver the focus event.
+        editor.dispatchEvent(new FocusEvent('focus'));
+        """
+
+    private static let announcementScript = suggestionScript + """
+
+        const regions = document.querySelectorAll('body > [aria-live="polite"]');
+        if (regions.length !== 1) return 'expected one polite menu announcement region';
+        const region = regions[0];
+        let writes = 0;
+        const observer = new MutationObserver(records => writes += records.length);
+        observer.observe(region, {childList:true, characterData:true, subtree:true});
+        const check = (message, count, list) => {
+          writes += observer.takeRecords().length;
+          if (region.closest('[hidden], [inert], [aria-hidden="true"]') ||
+              !region.getClientRects().length || getComputedStyle(region).visibility !== 'visible')
+            throw Error('menu announcement region is hidden or inert');
+          if (document.activeElement !== editor || editor.hasAttribute('aria-activedescendant'))
+            throw Error('expected only live announcements with focus in the editor');
+          if (region.textContent !== message || writes !== count)
+            throw Error('expected "' + message + '" (' + count + ' writes), got "' + region.textContent + '" (' + writes + ')');
+          writes = 0;
+          if (!list) {
+            if (menu.offsetHeight || menu.querySelector('[aria-selected=true]')) throw Error('stale selection');
+            return;
+          }
+          const options = [...menu.children];
+          if (!menu.offsetHeight || menu.role !== 'listbox' || menu.ariaLabel !== list ||
+              !options.every(row => row.role === 'option' && row.ariaSelected === String(row.matches('.is-active'))) ||
+              menu.querySelectorAll('[aria-selected=true]').length !== 1 ||
+              menu.querySelector('.is-active').ariaLabel !== message) throw Error('wrong selection: ' + message);
+        };
+        """
+
+    private func checkMenuAnnouncements(_ script: String, expected: String, line: UInt = #line) async throws {
+        try writeNote("Draft.md", content: "")
+        let store = makeStore()
+        store.openWikiLink("Draft")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        let result = try await web.callAsyncJavaScript("""
+            try {
+              \(Self.announcementScript)
+              \(script)
+            } catch (error) {
+              return String(error);
+            }
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(result as? String, expected, line: line)
+    }
+
+    func testWikiLinkMenuAnnouncesDifferentNotesWithTheSameNameInBundledEditor() async throws {
+        try await checkMenuAnnouncements("""
+            const notes = Array.from({length:19}, (_, i) => ({
+              title:'A' + i, path:'A' + i + '.md', target:'A' + i
+            }));
+            notes.push(
+              {title:'Plan', path:'Home/Plan.md', target:'Home/Plan'},
+              {title:'Plan', path:'Work/Plan.md', target:'Work/Plan'}
+            );
+            notesBridge.setWikiLinks({notes});
+            await type('[[');
+            check('A0', 1, 'Wikilinks');
+            key('ArrowUp');
+            check('Plan', 1, 'Wikilinks');
+            if (menu.querySelector('.is-active .slash-item-desc').textContent !== 'Home/Plan.md') return 'wrong initial note';
+            await type('w');
+            check('Plan', 1, 'Wikilinks');
+            await type('ork');
+            check('Plan', 0, 'Wikilinks');
+            return menu.querySelector('.is-active .slash-item-desc').textContent;
+            """, expected: "Work/Plan.md")
+    }
+
+    func testWikiLinkMenuDistinguishesANoteNamedNoResultsInBundledEditor() async throws {
+        try await checkMenuAnnouncements("""
+            notesBridge.setWikiLinks({notes:[{title:'No results', path:'No results.md', target:'No results'}]});
+            await type('[[');
+            check('No results', 1, 'Wikilinks');
+            await type('z');
+            check('No results', 1);
+            if (!key('Escape')) return 'hidden menu consumed Escape';
+            check('', 1);
+            document.execCommand('delete');
+            await Promise.resolve();
+            check('No results', 1, 'Wikilinks');
+            return menu.querySelector('.is-active .slash-item-desc').textContent;
+            """, expected: "No results.md")
+    }
+
+    func testWikiLinkMenuAnnouncementsInBundledEditor() async throws {
+        try await checkMenuAnnouncements("""
+            notesBridge.setWikiLinks({notes: []});
+            await type('[[');
+            check('No results', 1);
+            await type('h');
+            check('No results', 0);
+            if (!key('Escape')) return 'hidden menu consumed Escape';
+            check('', 1);
+            await type('ome');
+            check('', 0);
+            const notes = [
+              {title:'Plan', path:'Home/Team/Plan.md', target:'Home/Team/Plan'},
+              {title:'Plan', path:'Work/Team/Plan.md', target:'Work/Team/Plan'},
+              {title:'Draft', path:'Other/Draft.md', target:'Draft'}
+            ];
+            notesBridge.setWikiLinks({notes});
+            check('Plan', 1, 'Wikilinks');
+            await type(']');
+            check('', 1);
+            await type(' [[');
+            check('Plan, Home/Team', 1, 'Wikilinks');
+            key('ArrowDown');
+            check('Plan, Work/Team', 1, 'Wikilinks');
+            key('ArrowUp');
+            check('Plan, Home/Team', 1, 'Wikilinks');
+            await type('home/');
+            check('Plan', 1, 'Wikilinks');
+            notesBridge.setWikiLinks({notes});
+            key('ArrowDown');
+            check('Plan', 0, 'Wikilinks');
+            key('Escape');
+            check('', 1);
+            await type('zzz');
+            check('', 0);
+            await type('] [[');
+            check('Plan, Home/Team', 1, 'Wikilinks');
+            menu.lastElementChild.dispatchEvent(new MouseEvent('mouseenter'));
+            check('Draft', 1, 'Wikilinks');
+            key('Tab');
+            check('', 1);
+            return editor.querySelector('.wiki-link')?.getAttribute('data-wiki-link');
+            """, expected: "Draft")
+    }
+
+    func testSlashMenuAnnouncementsInBundledEditor() async throws {
+        try await checkMenuAnnouncements("""
+            await type('/');
+            check('Heading 1', 1, 'Slash commands');
+            key('ArrowDown');
+            check('Heading 2', 1, 'Slash commands');
+            key('ArrowUp');
+            check('Heading 1', 1, 'Slash commands');
+            await type('h');
+            check('Heading 1', 0, 'Slash commands');
+            await type('2');
+            check('Heading 2', 1, 'Slash commands');
+            key('Escape');
+            check('', 1);
+            await type(' /');
+            check('Heading 1', 1, 'Slash commands');
+            await type('zzz');
+            check('No results', 1);
+            if (!key('Escape')) return 'hidden menu consumed Escape';
+            check('', 1);
+            await type('z');
+            check('', 0);
+            await type(' ');
+            check('', 0);
+            await type('/');
+            check('Heading 1', 1, 'Slash commands');
+            key('Enter');
+            check('', 1);
+            return editor.querySelector('h1')?.textContent.trim();
+            """, expected: "/h2 /zzzz")
+    }
+
     func testWikiLinkMenuInBundledEditor() async throws {
         try writeNote("Draft.md", content: "")
         try writeNote("Home/Plan.md")
@@ -1670,19 +2183,8 @@ final class VaultStoreFileActionsTests: XCTestCase {
         try writeNote("Zebra.md")
         store.reloadVault()
         bridge.setWikiLinks(store.wikiLinks)
-        let result = try await web.callAsyncJavaScript("""
-            const editor = document.querySelector('.ProseMirror');
-            const menu = document.querySelector('.slash-menu');
-            const type = async text => {
-              for (const char of text) {
-                document.execCommand('insertText', false, char);
-                await Promise.resolve();
-              }
-            };
-            const key = key => editor.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles:true, cancelable:true}));
-            editor.focus();
-            // The offscreen web view has no key window to deliver the focus event.
-            editor.dispatchEvent(new FocusEvent('focus'));
+        let result = try await web.callAsyncJavaScript(Self.suggestionScript + """
+
             await type('[[');
             if (!menu.offsetHeight || menu.querySelector('b') || !menu.textContent.includes('<b>Plain')) return 'unsafe or missing labels';
             key('Escape');
@@ -1783,6 +2285,102 @@ final class VaultStoreFileActionsTests: XCTestCase {
         }
         store.openWikiLink("TEAM/Plan.md")
         XCTAssertEqual(store.selectedNoteID, "Team/Plan.md")
+    }
+
+    func testVisibleSearchFindsAddressesAndRefreshesAfterEditing() throws {
+        let source = "# Contacts\n\nme&#0000064;example.com\nhttps&#x3a;//www&#0000046;example.org\n"
+        let url = try writeNote("Contacts.md", content: source)
+        let store = makeStore()
+        let email = store.search(query: "ME@example.com", includeArchived: false).first
+        XCTAssertEqual(email?.id, "Contacts.md")
+        XCTAssertEqual(email?.matchedLineNumber, 3)
+        XCTAssertEqual(email?.snippet, "me@example.com")
+        let web = store.search(query: "Contacts https://www.example.org", includeArchived: false).first
+        XCTAssertEqual(web?.matchedLineNumber, 4)
+        XCTAssertEqual(web?.snippet, "https://www.example.org")
+        XCTAssertTrue(store.search(query: "me@example.com missing", includeArchived: false).isEmpty)
+        XCTAssertEqual(store.search(query: "", includeArchived: false).first?.snippet, "me@example.com")
+        store.noteListFilterText = "me@example.com"
+        XCTAssertEqual(store.filteredNotesForMiddlePane.first?.previewSnippet, "me@example.com https://www.example.org")
+        XCTAssertEqual(store.selectedNote?.content, source)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), source)
+
+        store.updateEditorText("**,**&#111;x")
+        XCTAssertTrue(store.flushPendingSave())
+        XCTAssertTrue(store.search(query: "me@example.com", includeArchived: false).isEmpty)
+        XCTAssertEqual(store.search(query: "ox", includeArchived: false).first?.snippet, "**,**ox")
+        XCTAssertEqual(store.selectedNote?.previewSnippet, "**,**ox")
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "**,**&#111;x")
+    }
+
+    func testVisibleSearchDecodesReferencesBeforeCombiningMarks() throws {
+        try writeNote("Accent.md", content: "**,**&#101;\u{0301}lan")
+        let store = makeStore()
+        XCTAssertEqual(store.search(query: "élan", includeArchived: false).first?.snippet, "**,**élan")
+        XCTAssertEqual(store.search(query: "", includeArchived: false).first?.snippet, "**,**élan")
+        XCTAssertEqual(store.filteredNotesForMiddlePane.first?.previewSnippet, "**,**élan")
+    }
+
+    func testVisibleSearchShowsFirstQueryTermForPathMatchesAndFirstRequiredBodyTermOtherwise() throws {
+        try writeNote("Projects/Roadmap.md", content: "Introduction\nProjects due in May")
+        let store = makeStore()
+        let path = store.search(query: "projects roadmap", includeArchived: false).first
+        XCTAssertEqual(path?.matchedLineNumber, 2)
+        XCTAssertEqual(path?.snippet, "Projects due in May")
+        let mixed = store.search(query: "projects introduction", includeArchived: false).first
+        XCTAssertEqual(mixed?.matchedLineNumber, 1)
+        XCTAssertEqual(mixed?.snippet, "Introduction")
+    }
+
+    func testVisibleSearchFiltersNonbreakingSpacesWithoutChangingPreview() throws {
+        try writeNote("Distance.md", content: "10&nbsp;km")
+        let store = makeStore()
+        store.noteListFilterText = "10 km"
+        XCTAssertEqual(store.filteredNotesForMiddlePane.first?.previewSnippet, "10\u{A0}km")
+    }
+
+    func testVisibleSearchUsesDecodedTitleWithoutChangingPathsOrParsingDecodedMarkers() throws {
+        let id = "Rock &amp; Roll.md"
+        try writeNote(id, content: "# Rock &#38; Roll\n&#35; intro &lt;one&gt;\n&#45; two")
+        let store = makeStore()
+        let result = store.search(query: "rock & roll", includeArchived: false).first
+        XCTAssertEqual(result?.matchKind, .title)
+        XCTAssertEqual(result?.note.displayTitle, "Rock & Roll")
+        XCTAssertEqual(result?.snippet, "# Rock & Roll")
+        XCTAssertEqual(result?.note.title, "Rock &amp; Roll")
+        XCTAssertEqual(store.wikiLinks.resolve("Rock &amp; Roll"), id)
+        XCTAssertNil(store.wikiLinks.resolve("Rock & Roll"))
+        let path = store.search(query: id, includeArchived: false).first
+        XCTAssertEqual(path?.matchKind, .path)
+        XCTAssertEqual(path?.matchedLineNumber, 1)
+        XCTAssertEqual(path?.snippet, "# Rock & Roll")
+        XCTAssertEqual(store.search(query: "", includeArchived: false).first?.snippet, "# intro <one>")
+        store.noteListFilterText = "Rock & Roll"
+        XCTAssertEqual(store.filteredNotesForMiddlePane.first?.previewSnippet, "# intro <one> - two")
+    }
+
+    func testVisibleSearchSkipsDecodedBlankLinesInBothPreviews() throws {
+        try writeNote("Blanks.md", content: "&#32;\n&#32;\nActual text\nSecond line")
+        let store = makeStore()
+        XCTAssertEqual(store.search(query: "", includeArchived: false).first?.snippet, "Actual text")
+        XCTAssertEqual(store.filteredNotesForMiddlePane.first?.previewSnippet, "Actual text Second line")
+    }
+
+    func testVisibleSearchDecodesOnceAndLeavesInvalidAndEscapedReferencesAlone() throws {
+        let literals = #"&copy; &#xZZ; &#12 &#0; &#xD800; &#1114112; &#00000064; \&amp;"#
+        try writeNote("Symbols.md", content: #"&quot;A&apos;s&quot;&nbsp;&#X1F600; &amp;lt; \\&amp; "# + literals)
+        let store = makeStore()
+        let expected = "\"A's\"\u{A0}\u{1F600} &lt; \\\\& " + literals
+        XCTAssertEqual(store.selectedNote?.previewSnippet, expected)
+        XCTAssertEqual(store.search(query: "A's", includeArchived: false).first?.snippet, expected)
+    }
+
+    func testVisibleSearchCentersLongSnippetInOriginalCaseOnTheSourceLine() throws {
+        let padding = String(repeating: "&#x130;", count: 100)
+        try writeNote("Long.md", content: "First&#10;line\r\n\(padding)Me&#64;Example.com\(String(repeating: ".", count: 100))")
+        let result = makeStore().search(query: "me@example.com", includeArchived: false).first
+        XCTAssertEqual(result?.matchedLineNumber, 2)
+        XCTAssertTrue(result?.snippet.contains("Me@Example.com") == true)
     }
 
     func testWikiLinkRefreshPreservesCurrentEditsAndFallsBackToArchive() throws {
@@ -2011,6 +2609,82 @@ final class VaultStoreFileActionsTests: XCTestCase {
         store.reloadVault()
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
         XCTAssertTrue(store.allNotes.contains { $0.content == "unsaved" })
+    }
+
+    func testUnverifiedBundledSaveKeepsLiveFormulaAndUndo() async throws {
+        let url = try writeNote("A.md", content: "$1$\n\n* untouched  \n")
+        let store = makeStore()
+        let bridge = store.editorController
+        let web = try await bundledEditor(for: store)
+        defer { bridge.detach(webView: web) }
+        _ = try await web.callAsyncJavaScript("""
+            const editor = document.querySelector('.ProseMirror');
+            editor.focus();
+            getSelection().collapse(editor.querySelector('[data-math-inline]').firstChild, 0);
+            document.execCommand('insertText', false, '$');
+            """, arguments: [:], in: nil, contentWorld: .page)
+        let flushed = await withCheckedContinuation { continuation in
+            bridge.flushSave { continuation.resume(returning: $0) }
+        }
+        XCTAssertTrue(flushed)
+        XCTAssertEqual(try NoteFile.read(url), "\\$1\n\n* untouched  \n")
+        XCTAssertTrue(store.toast?.text.contains("formatting") == true)
+        let formulas = try await web.callAsyncJavaScript("""
+            const editor = document.querySelector('.ProseMirror');
+            const formula = () => editor.querySelector('[data-math-inline]').textContent;
+            const before = formula();
+            editor.dispatchEvent(new KeyboardEvent('keydown', {key:'z', metaKey:true, bubbles:true, cancelable:true}));
+            return [before, formula()];
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(formulas as? [String], ["$1", "1"])
+    }
+
+    func testUnverifiedWebSaveWarnsOncePerActiveNoteWithoutReplacingUndo() throws {
+        let url = try writeNote("A.md")
+        try writeNote("B.md")
+        let store = makeStore()
+        let a = try XCTUnwrap(store.allNotes.first { $0.id == "A.md" })
+        let b = try XCTUnwrap(store.allNotes.first { $0.id == "B.md" })
+        store.selectNote(a)
+        let first = store.editorLoadGeneration
+        func send(_ path: String, _ text: String, generation: Int, verified: Bool = false) {
+            store.handleWebEditorContentChanged(
+                path: path, markdown: text, headings: [], wordCount: nil, lineCount: nil,
+                generation: generation, verified: verified
+            )
+        }
+        send("A.md", "ok", generation: first, verified: true)
+        XCTAssertNil(store.toast)
+        store.selectNote(b)
+        send("A.md", "late", generation: first)
+        XCTAssertNil(store.toast)
+        XCTAssertEqual(try NoteFile.read(url), "late")
+        store.selectNote(try XCTUnwrap(store.allNotes.first { $0.id == "A.md" }))
+        send("A.md", "stale", generation: first)
+        XCTAssertNil(store.toast)
+        store.showToast("Moved", undoLabel: "Undo") {}
+        let undo = store.toast
+        send("A.md", "literal", generation: store.editorLoadGeneration)
+        XCTAssertEqual(store.toast, undo)
+        XCTAssertEqual(try NoteFile.read(url), "literal")
+        store.toast = nil
+        send("A.md", "literal", generation: store.editorLoadGeneration)
+        XCTAssertTrue(store.toast?.text.contains("formatting") == true)
+        store.toast = nil
+        store.selectNote(b)
+        send("B.md", "other", generation: store.editorLoadGeneration)
+        XCTAssertNotNil(store.toast)
+        store.toast = nil
+        store.selectNote(try XCTUnwrap(store.allNotes.first { $0.id == "A.md" }))
+        send("A.md", "again", generation: store.editorLoadGeneration)
+        XCTAssertNil(store.toast)
+        XCTAssertEqual(try NoteFile.read(url), "again")
+        try writeNote("New/Other.md")
+        store.moveNote(try XCTUnwrap(store.selectedNote), toFolder: "New")
+        store.toast = nil
+        send("New/A.md", "moved", generation: store.editorLoadGeneration)
+        XCTAssertNil(store.toast)
+        XCTAssertEqual(try NoteFile.read(vaultRoot.appendingPathComponent("New/A.md")), "moved")
     }
 
     func testExternalChangeBeforeLateWebSaveUsesLastOpenNotRefreshedIndex() throws {
@@ -2268,6 +2942,99 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
         XCTAssertEqual(store.selectedNoteID, "A (Slate conflict).md")
         XCTAssertEqual(try NoteFile.read(vaultRoot.appendingPathComponent("A (Slate conflict).md")), "newer edit")
+    }
+
+    private final class ToggleWebView: WKWebView {
+        var flushID: UUID?
+
+        override func evaluateJavaScript(
+            _ javaScriptString: String,
+            completionHandler: (@MainActor @Sendable (Any?, Error?) -> Void)? = nil
+        ) {
+            if javaScriptString.hasPrefix("window.notesBridge.flushSave('"),
+               let id = javaScriptString.split(separator: "'").dropFirst().first {
+                flushID = UUID(uuidString: String(id))
+            }
+            completionHandler?(nil, nil)
+        }
+    }
+
+    private func switchToMarkdownDuringUndo(
+        navigationSucceeds: Bool, unrelatedError: ErrorBanner? = nil,
+        afterUndo: (VaultStore) throws -> Void = { _ in }
+    ) throws -> VaultStore {
+        let url = try writeNote("A.md", content: "baseline")
+        var finish: (@MainActor (Bool) -> Void)?
+        let store = makeStore { finish = $0 }
+        store.selectNote(try XCTUnwrap(store.allNotes.first { $0.id == "A.md" }))
+        let web = ToggleWebView()
+        store.editorController.attach(webView: web)
+        store.editorController.markReady()
+        defer { store.editorController.detach(webView: web) }
+
+        let fm = FileManager.default
+        try fm.removeItem(at: url)
+        let originalMode = try permissions(vaultRoot)
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: vaultRoot.path)
+        store.handleWebEditorContentChanged(
+            path: "A.md", markdown: "draft", headings: [], wordCount: nil, lineCount: nil
+        )
+        try fm.setAttributes([.posixPermissions: originalMode], ofItemAtPath: vaultRoot.path)
+        XCTAssertNotNil(store.errorBanner?.retryAction)
+        if let unrelatedError { store.errorBanner = unrelatedError }
+
+        store.toggleEditorSurfaceMode()
+        let toggleID = try XCTUnwrap(web.flushID)
+        XCTAssertEqual(store.editorSurfaceMode, .wysiwyg)
+        XCTAssertNil(finish)
+        store.handleWebEditorContentChanged(
+            path: "A.md", markdown: "baseline", headings: [], wordCount: nil, lineCount: nil
+        )
+        let finishNavigation = try XCTUnwrap(finish)
+        XCTAssertEqual(store.selectedNoteID, "A.md")
+        try afterUndo(store)
+        store.editorController.finishFlush(toggleID, success: true)
+        XCTAssertEqual(store.editorSurfaceMode, .source)
+        XCTAssertFalse(store.allNotes.contains { $0.id == "A.md" })
+        XCTAssertEqual(store.errorBanner, unrelatedError)
+        finishNavigation(navigationSucceeds)
+        XCTAssertEqual(store.errorBanner, unrelatedError)
+        XCTAssertFalse(fm.fileExists(atPath: url.path))
+        return store
+    }
+
+    func testMarkdownSwitchDuringUndoClearsDeletedNoteBeforeLateNavigation() throws {
+        for success in [true, false] {
+            let store = try switchToMarkdownDuringUndo(navigationSucceeds: success)
+            XCTAssertTrue(store.allNotes.isEmpty)
+            XCTAssertTrue(store.rootLooseNotes.isEmpty)
+            XCTAssertTrue(store.recentNotes.isEmpty)
+            XCTAssertNil(store.selectedNoteID)
+            XCTAssertEqual(store.editorText, "")
+        }
+    }
+
+    func testMarkdownSwitchDuringUndoKeepsNewerTypingSelected() throws {
+        let store = try switchToMarkdownDuringUndo(navigationSucceeds: false) { store in
+            store.handleWebEditorContentChanged(
+                path: "A.md", markdown: "newer edit", headings: [], wordCount: nil, lineCount: nil
+            )
+        }
+        XCTAssertEqual(store.selectedNoteID, "A (Slate conflict).md")
+        XCTAssertEqual(store.editorText, "newer edit")
+        XCTAssertEqual(try NoteFile.read(vaultRoot.appendingPathComponent("A (Slate conflict).md")), "newer edit")
+    }
+
+    func testMarkdownSwitchDuringUndoKeepsLastSelectionAndUnrelatedError() throws {
+        try writeNote("_archive/B.md", content: "second")
+        try writeNote("C.md", content: "third")
+        let error = ErrorBanner(summary: "Other failure", details: "", retryAction: {})
+        let store = try switchToMarkdownDuringUndo(navigationSucceeds: true, unrelatedError: error) { store in
+            store.selectNote(try XCTUnwrap(store.allNotes.first { $0.id == "C.md" }))
+            store.selectNote(try XCTUnwrap(store.allNotes.first { $0.id == "_archive/B.md" }))
+        }
+        XCTAssertEqual(store.selectedNoteID, "_archive/B.md")
+        XCTAssertEqual(store.editorText, "second")
     }
 
     func testRenameIntoDeletedDraftRestoresDraftAndPreservesNewerTyping() throws {

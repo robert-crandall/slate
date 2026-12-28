@@ -4,7 +4,10 @@ import type { ParseResult } from "../vendor/lydie-markdown/src/index";
 
 export function loadNoteContent(editor: Editor, parsed: ParseResult, keepSelection = false) {
   const previous = keepSelection ? editor.state.selection : null;
-  editor.commands.setContent(parsed.doc.toJSON(), { emitUpdate: false });
+  // A selection carried over from the previous note can look like a URL paste.
+  const incoming = parsed.doc;
+  const unlinked = incoming.rangeHasMark(0, incoming.content.size, incoming.type.schema.marks.unlinked);
+  editor.chain().setMeta("preventAutolink", unlinked).setContent(incoming.toJSON(), { emitUpdate: false }).run();
 
   // Keep TipTap's normalized document, but start both history stacks empty.
   const { doc, selection, plugins } = editor.state;

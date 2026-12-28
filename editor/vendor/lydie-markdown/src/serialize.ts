@@ -3,6 +3,8 @@
 // Every block serializer returns text whose first line carries no prefix and whose later lines
 // already carry `ctx.prefix` (the absolute container prefix: indentation, `> ` markers). That lets
 // containers mix freshly serialised children with verbatim slices of the original source.
+import { classifyCharacter } from "micromark-util-classify-character";
+import { decodeString } from "micromark-util-decode-string";
 import type { Mark, Node } from "prosemirror-model";
 
 import { asParagraph, escapeTablePipes, normalizeForMarkdown } from "./normalize";
@@ -16,6 +18,7 @@ export type SerializeCtx = {
   prefix: string;
   hints?: Hints;
   inTable?: boolean;
+  literalCode?: boolean;
   // Escape every punctuation character that could have a meaning (fallback when verification fails).
   aggressive?: boolean;
   // List markers the next list must not use, so adjacent lists do not merge.
@@ -194,7 +197,7 @@ function codeBlock(node: Node, ctx: SerializeCtx): string {
   return joinLines([fence + language, ...lines, fence], ctx.prefix, ctx.eol);
 }
 
-const BULLETS = ["-", "*", "+"] as const;
+export const BULLETS = ["-", "*", "+"] as const;
 
 function list(node: Node, ctx: SerializeCtx): string {
   const { eol, prefix } = ctx;
@@ -225,15 +228,14 @@ export function serializeListItem(
 ): string {
   const width = marker.replace(/\t/g, "    ").length;
   const childPrefix = ctx.prefix + " ".repeat(width);
-  let head = marker;
-  if (item.type === schema.nodes.taskItem) head += item.attrs.checked ? `[${check}] ` : "[ ] ";
   const inner = serializeChildren(item, {
     ...ctx,
     prefix: childPrefix,
     hints: undefined,
     avoidMarkers: [],
   });
-  return inner === "" ? head.trimEnd() : head + inner;
+  if (item.type === schema.nodes.taskItem) return marker + (item.attrs.checked ? `[${check}] ` : "[ ] ") + inner;
+  return inner === "" ? marker.trimEnd() : marker + inner;
 }
 
 export function serializeTable(node: Node, ctx: SerializeCtx, originalCells?: ReadonlyMap<Node, string>): string {
@@ -345,6 +347,14 @@ function isAlnum(ch: string): boolean {
 
 type Item = { node: Node; marks: readonly Mark[] };
 
+// A character reference puts punctuation next to the delimiter without changing the text.
+// Micromark sees UTF-16 units, but the reference must encode the whole code point.
+function escapeFlank(ch: string): string {
+  if (classifyCharacter(ch.charCodeAt(0))) return ch;
+  const reference = `&#${ch.codePointAt(0)};`;
+  return decodeString(reference) === ch ? reference : ch;
+}
+
 const DELIM: Record<string, [string, string]> = {
   bold: ["**", "**"],
   italic: ["*", "*"],
@@ -354,9 +364,13 @@ const DELIM: Record<string, [string, string]> = {
 
 function inlineItems(node: Node): Item[] {
   const items: Item[] = [];
-  node.forEach((child) =>
-    items.push({ node: child, marks: child.marks.filter((m) => m.type !== schema.marks.code) }),
-  );
+  node.forEach((child) => {
+    // Only levels one and two can use multiline setext headings.
+    if (!items.length && node.type === schema.nodes.heading && node.attrs.level > 2 &&
+        child.type === schema.nodes.hardBreak) return;
+    items.push({ node: child, marks: child.marks.filter((m) =>
+      m.type !== schema.marks.code && m.type !== schema.marks.unlinked) });
+  });
   return items;
 }
 
@@ -379,7 +393,7 @@ export function serializeInline(node: Node, ctx: SerializeCtx): string {
   const linkClose = (mark: Mark): string => {
     const href = mark.attrs.href as string;
     const title = mark.attrs.title as string | null;
-    return `](${destination(href)}${title ? ` "${title.replace(/(["\\])/g, "\\$1")}"` : ""})`;
+    return `](${destination(href, mark.attrs.angle)}${title ? ` "${title.replace(/(["\\])/g, "\\$1")}"` : ""})`;
   };
 
   function open(mark: Mark, i: number) {
@@ -393,11 +407,13 @@ export function serializeInline(node: Node, ctx: SerializeCtx): string {
     const { node: child, marks } = items[i]!;
     let keep = 0;
     while (keep < stack.length && marks.some((m) => m.eq(stack[keep]!.mark))) keep++;
+    const closing = stack[keep]?.mark;
+    const left = out;
     closeFrom(keep);
 
     // Autolinks: a link whose only content is its own URL is written without brackets.
     const linkMark = marks.find((m) => m.type === schema.marks.link);
-    if (linkMark && !stack.some(({ mark }) => mark.eq(linkMark))) {
+    if (!ctx.literalCode && !closing && linkMark && !stack.some(({ mark }) => mark.eq(linkMark))) {
       const auto = autolink(items, i, linkMark, out);
       if (auto && (!ctx.inTable || escapeTablePipes(auto.text) === auto.text)) {
         // Marks other than the link still open around it.
@@ -420,7 +436,24 @@ export function serializeInline(node: Node, ctx: SerializeCtx): string {
     for (const m of opening) open(m, i);
     const insideLink = stack.some(({ mark }) => mark.type === schema.marks.link);
     const after = nextChar(items, i);
-    out += inlineAtom(child, ctx, lastChar(out), after, insideLink);
+    const before = child.type === schema.nodes.hardBreak && opening.length ? "" : lastChar(out);
+    let atom = inlineAtom(child, ctx, before, after, insideLink);
+    if (
+      !ctx.literalCode && closing && !opening.length && closing.type !== schema.marks.link && child.isText &&
+      classifyCharacter(left.charCodeAt(left.length - 1)) === 2
+    ) {
+      atom = atom.replace(/^./u, escapeFlank);
+    } else if (
+      !ctx.literalCode && !closing && opening.length && opening[0]!.type !== schema.marks.link &&
+      (items[i - 1]?.node.isText || items[i - 1]?.node.type === schema.nodes.mathInline) &&
+      classifyCharacter(atom.charCodeAt(0)) === 2
+    ) {
+      out = left.replace(/(\\?)(.)$/u, (match, slash, ch) => {
+        const escaped = escapeFlank(ch);
+        return escaped === ch ? match : slash + slash + escaped;
+      }) + out.slice(left.length);
+    }
+    out += atom;
   }
   closeFrom(0);
   return out;
@@ -429,22 +462,24 @@ export function serializeInline(node: Node, ctx: SerializeCtx): string {
   function delimFor(m: Mark, before: string, list: Item[], i: number): string {
     let d = delim(m);
     const prev = lastChar(before);
+    const first = list[i]!.node.text?.[0] ?? "";
     // Touching closing and opening markers can parse as a single delimiter run.
-    if (ctx.inTable && (prev === "*" || prev === "_") && prev === d[0] &&
+    if ((ctx.inTable || classifyCharacter(first.charCodeAt(0)) === 2) &&
+        (prev === "*" || prev === "_") && prev === d[0] &&
         list[i - 1]?.marks.some(mark => !mark.isInSet(list[i]!.marks))) {
       d = (prev === "*" ? "_" : "*").repeat(d.length);
     }
     if (d[0] !== "_") return d;
-    const first = list[i]?.node.isText ? ((list[i]!.node.text ?? "")[0] ?? "") : "";
     const stars = m.type.name === "italic" ? "*" : "**";
     if (isAlnum(prev) || !first) return stars;
-    if (!ctx.inTable) return d;
     const end = i + runLength(list, i, m) - 1;
     const opensMark = list[end + 1]?.marks.some(mark => !mark.isInSet(list[end]!.marks));
     // Code fences separate runs.
     const opensCode = list[end + 1]?.node.marks.some(mark => mark.type === schema.marks.code);
     const next = opensMark || opensCode ? "" : nextChar(list, end);
-    return isAlnum(next) ? stars : d;
+    const last = list[end]!.node.text?.at(-1);
+    const intraword = next && !classifyCharacter(next.charCodeAt(0));
+    return intraword && (!last || classifyCharacter(last.charCodeAt(0)) !== 2) ? stars : d;
   }
 }
 
@@ -491,12 +526,12 @@ function autolink(
   if (next && next.marks.some((m) => m.eq(link))) return null;
   const text = node.text ?? "";
   const href = link.attrs.href as string;
-  if (link.attrs.title) return null;
+  if (link.attrs.title || link.attrs.angle) return null;
   const prev = lastChar(before);
   // A bare URL extends over following non-space text, so only write one when what follows ends it.
   const follow = next?.node.isText ? (next.node.text ?? "") : next ? "x" : "";
   const endsUrl = follow === "" || /^\s/.test(follow) || /^[).,;:!?*_~]+(\s|$)/.test(follow);
-  const bareOk = (isWs(prev) || /[*_~(]/.test(prev)) && endsUrl;
+  const bareOk = !next?.marks.length && (isWs(prev) || /[*_~(]/.test(prev)) && endsUrl;
   if (text === href) {
     if (
       bareOk &&
@@ -522,16 +557,18 @@ function autolink(
   return null;
 }
 
-function destination(href: string): string {
-  if (href === "") return "<>";
+export function needsAngleBrackets(href: string): boolean {
+  if (href === "" || /[\s<>]/.test(href)) return true;
   let depth = 0;
-  let balanced = true;
   for (const ch of href) {
     if (ch === "(") depth++;
-    else if (ch === ")" && --depth < 0) balanced = false;
+    else if (ch === ")" && --depth < 0) return true;
   }
-  if (depth !== 0) balanced = false;
-  if (/[\s<>]/.test(href) || !balanced) return `<${href.replace(/([<>\\])/g, "\\$1")}>`;
+  return depth !== 0;
+}
+
+function destination(href: string, angle = false): string {
+  if (angle || needsAngleBrackets(href)) return `<${href.replace(/([<>\\])/g, "\\$1")}>`;
   return href.replace(/\\(?=[!-/:-@[-`{-~]|$)/g, "\\\\");
 }
 
@@ -547,10 +584,10 @@ function inlineAtom(
       const text = node.text ?? "";
       if (node.marks.some((m) => m.type === schema.marks.code))
         return codeSpan(text, ctx.inTable ?? false);
-      return escapeText(text, ctx, before, after, insideLink);
+      return escapeText(text, ctx, before, after, insideLink, !!schema.marks.unlinked.isInSet(node.marks));
     }
     case "hardBreak":
-      return ctx.hints?.hardBreak === "  " ? "  \n" : "\\\n";
+      return before && before !== "\n" && ctx.hints?.hardBreak === "  " ? "  \n" : "\\\n";
     case "image": {
       const alt = ((node.attrs.alt as string | null) ?? "").replace(/([\\[\]])/g, "\\$1");
       const title = node.attrs.title as string | null;
@@ -559,6 +596,10 @@ function inlineAtom(
     case "wikiLink":
       return wikiSyntax(node, ctx.inTable);
     case "mathInline":
+      // A leading dollar merges with the opener. TeX's \$ would add a literal
+      // backslash to the editor's formula, so keep the typed text instead.
+      if (node.textContent.startsWith("$"))
+        return escapeText(node.textContent, { ...ctx, aggressive: true }, before, after, insideLink);
       return `$${node.textContent}$`;
     case "footnoteReference":
       return `[^${node.attrs.label as string}]`;
@@ -591,6 +632,7 @@ export function escapeText(
   before: string,
   after: string,
   insideLink: boolean,
+  unlinked = false,
 ): string {
   let out = "";
   const dollars = (text.match(/\$/g) ?? []).length;
@@ -600,6 +642,10 @@ export function escapeText(
     const next = i < text.length - 1 ? text[i + 1]! : after;
     if (ch === "\n") {
       out += ch;
+      continue;
+    }
+    if (unlinked && /[.:@]/.test(ch)) {
+      out += `&#00000${ch.charCodeAt(0)};`;
       continue;
     }
     if (ctx.aggressive && AGGRESSIVE.test(ch)) {

@@ -396,7 +396,7 @@ struct SidebarView: View {
                 .frame(width: 16)
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(note.title)
+                Text(note.displayTitle)
                     .font(.system(size: 13.5, weight: selected ? .medium : .regular))
                     .foregroundStyle(palette.inkPrimary)
                     .lineLimit(1)
@@ -428,7 +428,7 @@ struct SidebarView: View {
             store.selectNote(note)
         }
         .draggable(store.makeDragItem(for: note)) {
-            NoteDragPreview(title: note.title, isArchived: note.isArchived, palette: palette)
+            NoteDragPreview(title: note.displayTitle, isArchived: note.isArchived, palette: palette)
         }
         .contextMenu {
             NoteActionsMenuContent(note: note, store: store)
@@ -444,7 +444,7 @@ struct SidebarView: View {
                     .foregroundStyle(selected ? palette.warning : palette.inkMuted)
                     .frame(width: 16)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(note.title)
+                    Text(note.displayTitle)
                         .font(.system(size: 13.5, weight: selected ? .medium : .regular))
                         .foregroundStyle(palette.inkPrimary)
                         .lineLimit(1)
@@ -479,7 +479,7 @@ struct SidebarView: View {
         )
         .contentShape(Rectangle())
         .draggable(store.makeDragItem(for: note)) {
-            NoteDragPreview(title: note.title, isArchived: note.isArchived, palette: palette)
+            NoteDragPreview(title: note.displayTitle, isArchived: note.isArchived, palette: palette)
         }
         .contextMenu {
             NoteActionsMenuContent(note: note, store: store)
@@ -835,7 +835,7 @@ private struct FolderTreeRow: View {
                                 .foregroundStyle(selected ? (note.isArchived ? palette.warning : palette.accent) : palette.inkMuted)
                                 .frame(width: 16)
 
-                            Text(note.title)
+                            Text(note.displayTitle)
                                 .font(.system(size: 13.5, weight: selected ? .medium : .regular))
                                 .foregroundStyle(palette.inkPrimary)
                                 .lineLimit(1)
@@ -859,7 +859,7 @@ private struct FolderTreeRow: View {
                             store.selectNote(note)
                         }
                         .draggable(store.makeDragItem(for: note)) {
-                            NoteDragPreview(title: note.title, isArchived: note.isArchived, palette: palette)
+                            NoteDragPreview(title: note.displayTitle, isArchived: note.isArchived, palette: palette)
                         }
                         .contextMenu {
                             NoteActionsMenuContent(note: note, store: store)

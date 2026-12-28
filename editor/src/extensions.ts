@@ -1,13 +1,14 @@
-import { Extension, InputRule, Node, findParentNodeClosestToPos, mergeAttributes, type Attribute, type Attributes } from "@tiptap/core";
-import { DOMSerializer, NodeRange } from "@tiptap/pm/model";
+import { Extension, InputRule, Node, findParentNodeClosestToPos, getMarkRange, mergeAttributes, type Attribute, type Attributes } from "@tiptap/core";
+import { DOMSerializer, NodeRange, type Node as PMNode } from "@tiptap/pm/model";
 import type { NodeViewConstructor } from "@tiptap/pm/view";
-import { Plugin, PluginKey } from "@tiptap/pm/state";
+import { Plugin, PluginKey, type Transaction } from "@tiptap/pm/state";
+import { canJoin } from "@tiptap/pm/transform";
 import StarterKit from "@tiptap/starter-kit";
 import Code from "@tiptap/extension-code";
 import CodeBlock from "@tiptap/extension-code-block";
 import Highlight from "@tiptap/extension-highlight";
 import Image from "@tiptap/extension-image";
-import { LabeledLink } from "./labeled-link";
+import { LabeledLink, Unlinked } from "./labeled-link";
 import Placeholder from "@tiptap/extension-placeholder";
 import { TableRow, TableHeader, TableCell } from "@tiptap/extension-table";
 import { MarkdownTable } from "./table-controls";
@@ -16,11 +17,11 @@ import TaskItem from "@tiptap/extension-task-item";
 import { FindHighlightExtension } from "./find-bar";
 import { closeLanguagePicker, languageBlockAt, openLanguagePicker } from "./code-language";
 import { codeSyntaxPlugin, codeTag } from "./code-syntax";
-import { MarkdownPaste } from "./markdown-paste";
+import { clipboardEmbed, MarkdownPaste } from "./markdown-paste";
 import { preventWikiAutolink, wikiLinkInputRule } from "./wiki-link";
 import { wikiSyntax } from "../vendor/lydie-markdown/src/wiki";
 import { parseWikiTarget } from "../vendor/lydie-markdown/src/parse";
-import { asParagraph, importDoc } from "../vendor/lydie-markdown/src/normalize";
+import { asParagraph, importDoc, taskFromBullet } from "../vendor/lydie-markdown/src/normalize";
 import { serializeInline } from "../vendor/lydie-markdown/src/serialize";
 
 export interface EditorCallbacks {
@@ -46,9 +47,6 @@ const ChecklistTaskItem = TaskItem.extend({
             $start.node(-2).type !== schema.nodes.bulletList
           ) return null;
 
-          // Markdown table cells flatten blocks to text, which drops a task's checked state.
-          if (findParentNodeClosestToPos($start, (node) => node.type === schema.nodes.table)) return null;
-
           // "- " already created a bullet. Lift all its blocks, splitting off sibling bullets.
           const blocks = new NodeRange($start, tr.doc.resolve($start.end(-1)), $start.depth - 1);
           const parentDepth = $start.depth - 3;
@@ -58,15 +56,46 @@ const ChecklistTaskItem = TaskItem.extend({
             tr.doc.resolve(tr.mapping.map(blocks.end, -1)),
             parentDepth,
           );
+          const taskList = schema.nodes[this.options.taskListTypeName];
           tr.wrap(lifted, [
-            { type: schema.nodes[this.options.taskListTypeName] },
+            { type: taskList },
             { type: this.type, attrs: { checked: match[1] === "x" } },
           ]);
           tr.delete(tr.mapping.map(range.from), tr.mapping.map(range.to));
+
+          // A fragment left by this split reopens as tasks only if every item is a checkbox.
+          function promote(list: PMNode, pos: number) {
+            const tasks = list.children.map(taskFromBullet);
+            if (tasks.every(task => task !== null)) tr.replaceWith(pos, pos + list.nodeSize, taskList.create(null, tasks));
+          }
+
+          let start = lifted.start;
+          const end = start + tr.doc.nodeAt(start)!.nodeSize;
+          const index = $start.index(-2);
+          if (index + 1 < $start.node(-2).childCount) promote(tr.doc.nodeAt(end)!, end);
+          if (tr.doc.nodeAt(end)?.type === taskList && canJoin(tr.doc, end)) tr.join(end);
+          if (index > 0) {
+            const left = tr.doc.resolve(start).nodeBefore!;
+            const pos = start - left.nodeSize;
+            promote(left, pos);
+            start = pos + tr.doc.nodeAt(pos)!.nodeSize;
+          }
+          if (tr.doc.resolve(start).nodeBefore?.type === taskList && canJoin(tr.doc, start)) tr.join(start);
         },
       }),
       ...(this.parent?.() ?? []),
-    ];
+    ].map(rule => new InputRule({
+      ...rule,
+      find: rule.find instanceof RegExp ? new RegExp(rule.find, "i") : rule.find,
+      handler: props => {
+        // Markdown tables can only keep inline text, not interactive tasks.
+        const { state, range, match } = props;
+        if (findParentNodeClosestToPos(state.doc.resolve(range.from), node => node.type === state.schema.nodes.table)) return null;
+        // Both handlers check the last capture for "x". Keep the typed text intact for undo.
+        if (match.at(-1) === "X") match[match.length - 1] = "x";
+        return rule.handler(props);
+      },
+    }));
   },
 });
 
@@ -155,7 +184,7 @@ function createWikiLinkNode() {
       };
     },
     parseHTML() {
-      return [{ tag: "span[data-wiki-link]" }];
+      return [{ tag: "span[data-wiki-link]", getAttrs: el => el.getAttribute("target") === null ? false : null }];
     },
     renderHTML({ node, HTMLAttributes }) {
       const display =
@@ -179,15 +208,15 @@ const EmbedNode = Node.create({
   atom: true,
   selectable: true,
   addAttributes() {
-    return {
-      target: { default: "" },
-      heading: { default: null },
-      blockId: { default: null },
-      alias: { default: null },
-    };
+    // Don't let TipTap overwrite the visible Markdown with partial HTML attributes.
+    const optional = { default: null, parseHTML: () => null };
+    return { target: { ...optional, default: "" }, heading: optional, blockId: optional, alias: optional };
+  },
+  renderText({ node }) {
+    return "!" + wikiSyntax(node);
   },
   parseHTML() {
-    return [{ tag: "div[data-embed]" }];
+    return [{ tag: "div[data-embed]", getAttrs: el => clipboardEmbed(el.textContent) }];
   },
   renderHTML({ node }) {
     return [
@@ -213,10 +242,61 @@ const MathInlineNode = Node.create({
   },
 });
 
+// setBlockType strips marks. Read complete runs from the old blocks, but only
+// replace labels in blocks that actually converted, within the same undo step.
+function keepCodeLinks<T>(tr: Transaction, convert: () => T, afterFence = 0): T {
+  const { doc, selection } = tr;
+  const firstStep = tr.steps.length;
+  const result = convert();
+  if (tr.steps.length === firstStep) return result;
+  const { schema } = doc.type;
+  function expandLinks(block: typeof doc, pos: number) {
+    if (!block.isTextblock) return;
+    const start = pos + 1;
+    if (tr.doc.resolve(tr.mapping.slice(firstStep).map(start)).parent.type !== schema.nodes.codeBlock) return false;
+    let end = afterFence;
+    block.forEach((child, offset) => {
+      const from = start + offset;
+      if (from + child.nodeSize <= end || !schema.marks.link.isInSet(child.marks)) return;
+      const run = getMarkRange(doc.resolve(from), schema.marks.link);
+      if (!run) return;
+      end = run.to;
+      const begin = Math.max(afterFence, run.from);
+      const source = serializeInline(importDoc(block.cut(begin - start, end - start)), {
+        prefix: "", eol: "\n", literalCode: true,
+      });
+      const mapping = tr.mapping.slice(firstStep);
+      // Adjacent removed atoms can collapse to one position. Both ends must
+      // follow the preceding link when we put its source back.
+      tr.replaceWith(mapping.map(begin), mapping.map(end), schema.text(source));
+      tr.setMeta("labeledLink", true);
+    });
+    return false;
+  }
+  for (const { $from, $to } of selection.ranges) {
+    doc.nodesBetween($from.pos, $to.pos, expandLinks);
+  }
+  return result;
+}
+
 // Allow links and inline source through conversions and joins until appendTransaction expands them.
 const literalBlockContent = "(text | wikiLink | rawInline | image)*";
 const EditorCodeBlock = CodeBlock.extend({
   content: literalBlockContent,
+  addCommands() {
+    return {
+      setCodeBlock: attributes => ({ tr, commands }) =>
+        keepCodeLinks(tr, () => commands.setNode(this.name, attributes)),
+      toggleCodeBlock: attributes => ({ tr, commands }) =>
+        keepCodeLinks(tr, () => commands.toggleNode(this.name, "paragraph", attributes)),
+    };
+  },
+  addInputRules() {
+    return this.parent!().map(rule => new InputRule({
+      find: rule.find,
+      handler: props => keepCodeLinks(props.state.tr, () => rule.handler(props), props.range.to),
+    }));
+  },
   addAttributes() {
     const { language }: Attributes = this.parent!();
     return {
@@ -363,10 +443,15 @@ const RawInlineNode = Node.create({
   atom: true,
   selectable: true,
   addAttributes() {
-    return { source: { default: "" } };
+    return { source: { default: "", parseHTML: el => el.textContent } };
+  },
+  renderText(props) {
+    const source = props.node.attrs.source;
+    return "range" in props && clipboardEmbed(source) ? source : "";
   },
   parseHTML() {
-    return [{ tag: "code[data-raw-inline]" }];
+    // Only embeds take precedence over the generic code mark.
+    return [{ tag: "code[data-raw-inline]", priority: 60, getAttrs: el => clipboardEmbed(el.textContent) ? null : false }];
   },
   renderHTML({ node }) {
     return ["code", { "data-raw-inline": "", class: "raw-inline" }, String(node.attrs.source || "")];
@@ -595,10 +680,11 @@ export function buildExtensions(callbacks: EditorCallbacks) {
       codeBlock: false,
     }),
     // Markdown allows inline code inside emphasis and links.
-    Code.extend({ excludes: "code", keepOnSplit: false }),
+    Code.extend({ excludes: "code unlinked", keepOnSplit: false }),
     createCodeBlockChromeExtension(callbacks),
     MarkdownPaste,
     FindHighlightExtension,
+    Unlinked,
     LabeledLink.configure({
       openOnClick: false,
       autolink: true,

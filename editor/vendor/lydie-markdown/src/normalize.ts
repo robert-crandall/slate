@@ -60,6 +60,18 @@ export function asParagraph(node: Node): Node {
   return schema.nodes.paragraph.create(null, node);
 }
 
+// The separator distinguishes a mixed-list checkbox from a shortcut reference.
+export function taskFromBullet(item: Node): Node | null {
+  const label = item.firstChild!;
+  const box = label.firstChild;
+  if (box?.type.name !== "rawInline" || box.marks.length) return null;
+  const marker = /^\[([ \txX])\][ \t]$/.exec(box.attrs.source);
+  if (!marker) return null;
+  const checked = marker[1] === "x" || marker[1] === "X";
+  const content = item.content.replaceChild(0, label.copy(label.content.cut(box.nodeSize)));
+  return item.type.schema.nodes.taskItem.create({ checked }, content);
+}
+
 // ---------------------------------------------------------------------------------------------
 
 const WS_MARKS = new Set(["bold", "italic", "strike", "highlight"]);
@@ -86,10 +98,23 @@ function normalizeNode(node: Node, parent: Node | null): Node {
       else {
         const start = inline.length;
         const flatten = (leaf: Node) => {
+          if (leaf.type === schema.nodes.taskItem) {
+            if (inline.length > start && !inline.at(-1)?.text?.endsWith(" ")) inline.push(schema.text(" "));
+            inline.push(schema.text(leaf.attrs.checked ? "[x] " : "[ ] "));
+          }
+          if (leaf.isInline && schema.marks.link.isInSet(leaf.marks)) {
+            inline.push(leaf);
+            return false;
+          }
           if (leaf.isText || leaf.type === schema.nodes.image) inline.push(leaf.mark([]));
           else if (leaf.type === schema.nodes.wikiLink) inline.push(schema.text(wikiSyntax(leaf)));
           else if (leaf.type === schema.nodes.embed) inline.push(schema.nodes.rawInline.create({ source: "!" + wikiSyntax(leaf, true) }));
-          else if (leaf.type === schema.nodes.rawInline && leaf.attrs.source.startsWith("![[")) inline.push(leaf);
+          else if (leaf.type === schema.nodes.rawInline) {
+            const source = leaf.attrs.source;
+            // A mixed-list checkbox includes its space; a shortcut reference like [x] does not.
+            if (/^\[[ xX]\][ \t]$/.test(source)) inline.push(schema.text(source));
+            else if (source.startsWith("![[") || source.startsWith("[")) inline.push(leaf);
+          }
         };
         if (child.isLeaf) flatten(child);
         else child.descendants(flatten);
@@ -169,7 +194,7 @@ function normalizeTextblock(node: Node, parent: Node | null): Node {
     if (
       !p.node.isText ||
       p.node.text === "\n" ||
-      p.marks.some((m) => m.type === schema.marks.code)
+      p.marks.some((m) => m.type === schema.marks.code || m.type === schema.marks.link)
     ) {
       trimmed.push(p);
       continue;
@@ -180,7 +205,7 @@ function normalizeTextblock(node: Node, parent: Node | null): Node {
     if (text) trimmed.push({ ...p, node: schema.text(text, p.node.marks) });
   }
   pieces = trimmed;
-  // Collapse runs of line breaks, drop breaks at the edges.
+  // A leading hard break is visible when followed by content.
   const collapsed: Piece[] = [];
   for (let i = 0; i < pieces.length; i++) {
     const p = pieces[i]!;
@@ -190,7 +215,15 @@ function normalizeTextblock(node: Node, parent: Node | null): Node {
   }
   pieces = collapsed;
   while (pieces.length && isBreak(pieces[pieces.length - 1])) pieces.pop();
-  while (pieces.length && isBreak(pieces[0])) pieces.shift();
+  while (pieces[0]?.node.text === "\n") pieces.shift();
+  // A break on its own has no visible emphasis. Don't wrap it in empty markers.
+  const firstContent = pieces.findIndex(p => p.node.type !== schema.nodes.hardBreak);
+  for (let i = firstContent - 1; i >= 0; i--) {
+    const p = pieces[i]!;
+    if (!p.marks.length) continue;
+    const marks = p.marks.filter(m => !WS_MARKS.has(m.type.name) || m.isInSet(pieces[i + 1]!.marks));
+    pieces[i] = { node: p.node.mark(marks), marks };
+  }
   // Whitespace may not sit just inside emphasis delimiters.
   pieces = trimMarkEdges(pieces);
   return node.type.create(node.attrs, Fragment.fromArray(pieces.map((p) => p.node)), node.marks);

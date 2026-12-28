@@ -2,13 +2,20 @@ import { Extension, isMarkActive } from "@tiptap/core";
 import { closeHistory } from "@tiptap/pm/history";
 import { NodeRange, Slice, type Schema } from "@tiptap/pm/model";
 import { NodeSelection, Plugin, Selection, TextSelection, type Transaction } from "@tiptap/pm/state";
-import { isInTable } from "@tiptap/pm/tables";
+import { CellSelection, handlePaste as pasteCells, isInTable } from "@tiptap/pm/tables";
 import { importDoc, normalizeForMarkdown } from "../vendor/lydie-markdown/src/normalize";
-import { parseFragment, type ParseResult } from "../vendor/lydie-markdown/src/parse";
+import { parseFragment, parseWikiTarget, type ParseResult } from "../vendor/lydie-markdown/src/parse";
 import { serializeInline } from "../vendor/lydie-markdown/src/serialize";
 import { wikiSyntax } from "../vendor/lydie-markdown/src/wiki";
 import { linkDestination } from "./labeled-link";
 import { normalizePastedTables } from "./table-controls";
+
+export function clipboardEmbed(source: string) {
+  const match = /^!\[\[((?:\\[^\[\r\n]|[^\[\]\\\r\n])+)\]\]$/.exec(source);
+  if (!match) return false;
+  const attrs = parseWikiTarget(match[1]);
+  return attrs.target.trim() || attrs.heading?.trim() || attrs.blockId?.trim() ? attrs : false;
+}
 
 function htmlKind(html: string) {
   if (!html) return null;
@@ -133,6 +140,13 @@ export const MarkdownPaste = Extension.create({
   name: "markdownPaste",
   // Handle literal paste before Link. Bare URLs still fall through to its paste handler.
   priority: 1100,
+  dispatchTransaction({ transaction, next }) {
+    // ProseMirror can group adjacent native clipboard edits into one undo step.
+    const event = transaction.getMeta("uiEvent");
+    if (event !== "cut" && event !== "paste") return next(transaction);
+    next(closeHistory(transaction));
+    this.editor.view.dispatch(closeHistory(this.editor.state.tr));
+  },
   addProseMirrorPlugins() {
     const literal = new WeakSet<Slice>();
     return [new Plugin({
@@ -145,14 +159,28 @@ export const MarkdownPaste = Extension.create({
         },
         handlePaste(view, event, slice) {
           const data = event.clipboardData;
-          if (!data || data.files.length) return false;
-          const text = data.getData("text/plain");
-          if (!text) return false;
           const { schema, selection, tr } = view.state;
+          const first = slice.content.firstChild;
+          const embed = slice.content.childCount === 1 && first?.type === schema.nodes.embed;
+          if (!data || (data.files.length && !embed)) return false;
+          const text = embed ? "!" + wikiSyntax(first) : data.getData("text/plain");
+          if (!text) return false;
           const { $from, $to } = selection;
           const inTable = isInTable(view.state);
-          if (slice.content.firstChild?.type.spec.tableRole) return false;
-          if (inTable && (!(selection instanceof TextSelection) || !$from.sameParent($to))) return false;
+          if (first?.type.spec.tableRole) return false;
+          if (inTable && !(selection instanceof TextSelection)) {
+            if (!embed && !clipboardEmbed(text)) return false;
+            if (selection instanceof CellSelection) {
+              const fitted = embed && !literal.has(slice) ? inlineTableSlice(slice, schema) : null;
+              // prosemirror-tables dispatches its own transaction without uiEvent=paste.
+              view.dispatch(closeHistory(tr));
+              const handled = pasteCells(view, event, fitted ?? slice);
+              view.dispatch(closeHistory(view.state.tr));
+              return handled;
+            }
+            if (!(selection instanceof NodeSelection && selection.node.isInline)) return false;
+          }
+          if (inTable && !$from.sameParent($to)) return false;
           const html = htmlKind(data.getData("text/html"));
           // Markdown code spans can't preserve line breaks or structured clipboard content.
           if (!html && !/[\r\n]/.test(text) && isMarkActive(view.state, "code")) {
@@ -164,10 +192,10 @@ export const MarkdownPaste = Extension.create({
             // Keep a pasted destination editable until the closing parenthesis.
             tr.insertText(text.replaceAll(" ", "%20"));
           } else {
-            if (html === "rich") return false;
-            if (isVSCodeSource(data.getData("vscode-editor-data"))) return false;
+            if (!embed && (html === "rich" || isVSCodeSource(data.getData("vscode-editor-data")))) return false;
             try {
-              let content = markdownSlice(text.replace(/\r\n?/g, "\n"), schema);
+              // Fit a copied block embed just like its Markdown, including in lists and cells.
+              let content = embed ? slice : markdownSlice(text.replace(/\r\n?/g, "\n"), schema);
               if (!content) return false;
               // A Markdown cell can only represent inline content in one paragraph.
               if (inTable) {

@@ -15,7 +15,7 @@ export { reconcile } from "./reconcile";
 export type { ReconcileInput, ReconcileResult, ReplaceStepJSON } from "./reconcile";
 export { merge3 } from "./merge";
 export type { MergeResult, TextConflict } from "./merge";
-export { assignBlockId, extract, plainText, rewriteLinks } from "./extract";
+export { assignBlockId, extract, headingText, plainText, rewriteLinks } from "./extract";
 export { columnShares } from "./columns";
 export type { BlockIdRef, BlockInfo, Extracted, HeadingInfo, LinkKind, LinkRef } from "./extract";
 export { importDoc, normalizeForMarkdown } from "./normalize";

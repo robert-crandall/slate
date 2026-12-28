@@ -8,6 +8,7 @@ import type { Mark, Node } from "prosemirror-model";
 import { splitFrontmatter } from "./frontmatter";
 import type { Frontmatter, Properties } from "./frontmatter";
 import { schema } from "./schema";
+import { needsAngleBrackets } from "./serialize";
 import { parseMdast } from "./syntax";
 
 // Markdown trivia of the original block, used when an edited block is re-serialised so that it
@@ -528,11 +529,24 @@ function calloutBody(
   }
 }
 
+// GFM leaves an empty checkbox in the paragraph. Match the source to exclude escapes.
+function recognizeEmptyTask(ctx: Ctx, item: M.ListItem): M.ListItem {
+  const first = item.children[0];
+  if (item.checked != null || first?.type !== "paragraph") return item;
+  const line = ctx.source.slice(start(ctx, item), end(ctx, first));
+  const box = /^[-*+][ \t]+\[([ xX])\][ \t]*$/.exec(line);
+  // A resolved [x] is a shortcut link unless followed by a task separator.
+  if (!box || (first.children[0]?.type === "linkReference" && line.endsWith("]"))) return item;
+
+  const label: M.Paragraph = { ...first, children: [] };
+  return { ...item, checked: box[1] !== " ", children: [label, ...item.children.slice(1)] };
+}
+
 function list(ctx: Ctx, node: M.List): Out {
   const from = start(ctx, node);
   const to = end(ctx, node);
-  const items = node.children;
-  const allTasks = !node.ordered && items.every((i) => i.checked === true || i.checked === false);
+  const candidates = node.ordered ? node.children : node.children.map(item => recognizeEmptyTask(ctx, item));
+  const allTasks = !node.ordered && candidates.every(item => item.checked != null);
   const hints: Hints = {};
   const markerText = ctx.source.slice(from, to);
   const marker = /^([-*+]|\d{1,9}([.)]))/.exec(markerText);
@@ -544,18 +558,23 @@ function list(ctx: Ctx, node: M.List): Out {
   const spans: Span[] = [];
   ctx.depth++;
   try {
-    for (const item of items) {
+    for (const item of allTasks ? candidates : node.children) {
       const iFrom = start(ctx, item);
       const iTo = end(ctx, item);
       const itemSource = ctx.source.slice(iFrom, iTo);
       const check = /^(?:[-*+]|\d{1,9}[.)])[ \t]+\[([ xX])\]/.exec(itemSource);
-      if (check?.[1] && check[1] !== " ") hints.check = check[1] as "x" | "X";
-      if (item.children.length && item.children[0]!.type !== "paragraph")
-        throw new Escalate("list-item-start");
+      if (check?.[1] === "x" || check?.[1] === "X") hints.check = check[1];
+      const first = item.children[0];
+      if (first && first.type !== "paragraph") throw new Escalate("list-item-start");
       let [children, childSpans] = blockChildren(ctx, item.children, true);
-      if (!allTasks && item.checked !== null && item.checked !== undefined && children[0]) {
+      if (allTasks && first && childSpans?.[0]) {
+        // GFM can include the checkbox in the paragraph or omit positions on autolinks.
+        const label = childSpans[0];
+        const inline = first.children[0];
+        label.from = inline ? Math.max(label.from, start(ctx, inline)) : label.to;
+      } else if (!allTasks && item.checked !== null && item.checked !== undefined && children[0]) {
         // A checkbox in a list that is not entirely a task list stays verbatim at the start of the item.
-        const box = /\[[ xX]\][ \t]?/.exec(itemSource.slice(check ? check.index : 0));
+        const box = /\[[ \txX]\][ \t]?/.exec(itemSource);
         if (!box) throw new Escalate("task-checkbox");
         const first = children[0];
         const rawBox = schema.nodes.rawInline.create({ source: box[0] });
@@ -564,8 +583,8 @@ function list(ctx: Ctx, node: M.List): Out {
           ...children.slice(1),
         ];
         ctx.fallbacks.push({ kind: "mixed-task-list-checkbox", from: iFrom, to: iTo });
-        // The first child's range no longer covers the checkbox, so the item is re-serialised whole.
-        childSpans = undefined;
+        // The checkbox belongs to the editable paragraph, not the list marker.
+        if (childSpans?.[0]) childSpans[0].from = iFrom + box.index;
       }
       const type = allTasks ? schema.nodes.taskItem : schema.nodes.listItem;
       const attrs = allTasks ? { checked: item.checked === true } : null;
@@ -687,6 +706,9 @@ function inline(ctx: Ctx, node: M.PhrasingContent, marks: readonly Mark[], out: 
     for (const c of children) inline(ctx, c, next, out);
   };
   switch (node.type) {
+    case "lydieUnlinked":
+      out.push(schema.text(node.value, m.unlinked.create().addToSet(marks)));
+      return;
     case "text": {
       const text = normalizeEol(node.value);
       if (text) out.push(schema.text(text, marks));
@@ -700,9 +722,13 @@ function inline(ctx: Ctx, node: M.PhrasingContent, marks: readonly Mark[], out: 
       return withMark(m.strike.create(), node.children);
     case "lydieHighlight":
       return withMark(m.highlight.create(), node.children);
-    case "link":
+    case "link": {
       if (!node.children.length) return rawInline(ctx, node, "empty-link", marks, out);
-      return withMark(m.link.create({ href: node.url, title: node.title ?? null }), node.children);
+      // Only optional brackets need a hint. Required ones follow from the URL itself.
+      const suffix = ctx.source.slice(end(ctx, node.children.at(-1)!), end(ctx, node));
+      const angle = /^\]\(\s*</.test(suffix) && !needsAngleBrackets(node.url);
+      return withMark(m.link.create({ href: node.url, title: node.title ?? null, angle }), node.children);
+    }
     case "inlineCode": {
       const text = node.value.replace(/\r\n?|\n/g, " ");
       if (!text) return rawInline(ctx, node, "empty-code", marks, out);
@@ -750,6 +776,7 @@ function inline(ctx: Ctx, node: M.PhrasingContent, marks: readonly Mark[], out: 
 
 function inlineHints(ctx: Ctx, node: M.Parent): Hints {
   const hints: Hints = {};
+  let hasContent = false;
   const visit = (n: M.Node) => {
     if (n.type === "emphasis" && !hints.em) {
       const c = ctx.source[start(ctx, n)];
@@ -757,10 +784,12 @@ function inlineHints(ctx: Ctx, node: M.Parent): Hints {
     } else if (n.type === "strong" && !hints.strong) {
       const c = ctx.source[start(ctx, n)];
       if (c === "*" || c === "_") hints.strong = c === "*" ? "**" : "__";
-    } else if (n.type === "break" && !hints.hardBreak) {
+    } else if (n.type === "break" && !hints.hardBreak && hasContent) {
+      // A forced leading backslash doesn't describe the other breaks in this paragraph.
       hints.hardBreak = ctx.source[start(ctx, n)] === "\\" ? "\\" : "  ";
     }
     if ("children" in n) for (const c of (n as M.Parent).children) visit(c);
+    else if (n.type !== "break") hasContent = true;
   };
   for (const c of node.children) visit(c);
   return hints;

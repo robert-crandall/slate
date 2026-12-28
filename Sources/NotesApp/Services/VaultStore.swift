@@ -55,6 +55,7 @@ final class VaultStore {
             guard oldValue.standardizedFileURL != vaultURL.standardizedFileURL else { return }
             saveTask?.cancel()
             sessions.removeAll()
+            formattingWarnings.removeAll()
             indexedWrites.removeAll()
             recoveryCopies.removeAll()
             navigationFlush = nil
@@ -164,6 +165,7 @@ final class VaultStore {
     }
     // Keep the last open of inactive notes for web messages arriving after navigation.
     private var sessions: [String: EditingSession] = [:]
+    private var formattingWarnings: Set<String> = []
     private var saveTask: Task<Void, Never>?
     private var toastDismissTask: Task<Void, Never>?
     private var historyTask: Task<Void, Never>?
@@ -253,7 +255,7 @@ final class VaultStore {
         case .modifiedOldest:
             return base.sorted { $0.modifiedAt < $1.modifiedAt }
         case .titleAscending:
-            return base.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+            return base.sorted { $0.displayTitle.localizedCaseInsensitiveCompare($1.displayTitle) == .orderedAscending }
         }
     }
 
@@ -261,10 +263,9 @@ final class VaultStore {
         let base = notesForMiddlePane
         let trimmed = noteListFilterText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return base }
-        let query = trimmed.lowercased()
         return base.filter { note in
-            note.title.lowercased().contains(query) ||
-            note.previewSnippet.lowercased().contains(query)
+            note.displayTitle.localizedCaseInsensitiveContains(trimmed) ||
+            note.previewSnippet.localizedCaseInsensitiveContains(trimmed)
         }
     }
 
@@ -461,21 +462,14 @@ final class VaultStore {
                 let isArchived = rel.hasPrefix("_archive/")
                 let dir = (rel as NSString).deletingLastPathComponent
                 let title = fileURL.deletingPathExtension().lastPathComponent
-                let words = content.split(whereSeparator: \.isWhitespace).count
-                let lines = content.isEmpty ? 0 : content.components(separatedBy: .newlines).count
-
                 loaded.append(NoteItem(
-                    id: rel,
                     relativePath: rel,
                     title: title,
                     folderPath: dir,
                     isArchived: isArchived,
                     modifiedAt: values.contentModificationDate ?? .distantPast,
                     byteSize: Int64(values.fileSize ?? content.utf8.count),
-                    wordCount: words,
-                    lineCount: lines,
-                    content: content,
-                    previewSnippet: NoteItem.makePreviewSnippet(content: content, title: title)
+                    content: content
                 ))
             }
         }
@@ -663,10 +657,14 @@ final class VaultStore {
             inVaultRoot: vaultURL, operationName: openSelection == nil ? "reloading the note" : "opening a note",
             purpose: .navigation, gate: gate
         ) { [weak self] in
-            gate.openSelection?()
-            if let fallback = gate.reloadWithFallback {
-                self?.reindexVault(autoSelectFallback: fallback)
-            }
+            self?.applyNavigation(gate)
+        }
+    }
+
+    private func applyNavigation(_ gate: FlushGate) {
+        gate.openSelection?()
+        if let fallback = gate.reloadWithFallback {
+            reindexVault(autoSelectFallback: fallback)
         }
     }
 
@@ -864,7 +862,7 @@ final class VaultStore {
 
     func handleWebEditorContentChanged(
         path: String, markdown: String, headings: [NoteHeading], wordCount: Int?, lineCount: Int?,
-        generation: Int? = nil
+        generation: Int? = nil, verified: Bool? = nil
     ) {
         guard let generation = generation ?? sessions[path]?.generation else { return }
         let id: String
@@ -879,6 +877,10 @@ final class VaultStore {
             id = target
         }
         if id == selectedNoteID {
+            if verified == false, generation == editorLoadGeneration, toast?.undoAction == nil,
+               formattingWarnings.insert(id).inserted {
+                showToast("Some formatting may change when you reopen this note.")
+            }
             self.headings = headings
             if let wordCount { self.liveWordCount = wordCount }
             if let lineCount { self.liveLineCount = lineCount }
@@ -900,6 +902,7 @@ final class VaultStore {
         guard activeEditorToggleToken == nil else { return }
         if editorSurfaceMode == .wysiwyg {
             let token = UUID()
+            let generation = editorLoadGeneration
             activeEditorToggleToken = token
             editorController.setReadOnly(true, finishingEdits: true)
             let timeoutTask = Task { @MainActor [weak self] in
@@ -919,6 +922,13 @@ final class VaultStore {
                     return
                 }
                 self.flushPendingSave()
+                // The toggle already flushed this document. Detaching WebKit can fail the pending reload.
+                if let gate = self.navigationFlush, !gate.completed, gate.reloadWithFallback != nil,
+                   !self.isSwitchingVault, generation == self.editorLoadGeneration,
+                   self.isCurrentEditor(for: gate) {
+                    gate.completed = true
+                    self.applyNavigation(gate)
+                }
                 self.switchEditor(to: .source)
             }
         } else {
@@ -1013,6 +1023,7 @@ final class VaultStore {
 
     private func discardRevertedDraft(for noteID: String) {
         guard failedSaveDrafts.removeValue(forKey: noteID) != nil else { return }
+        if errorBanner?.failedDraftID == noteID { errorBanner = nil }
         // The draft may have kept a deleted note indexed. Flush pending edits before replacing it.
         reloadVault(autoSelectFallback: selectedNoteID != nil)
     }
@@ -1147,7 +1158,8 @@ final class VaultStore {
                     } else {
                         self.persistText(draft, forNoteID: noteID)
                     }
-                }
+                },
+                failedDraftID: noteID
             )
             return false
         }
@@ -1383,6 +1395,7 @@ final class VaultStore {
                 previousPaths[note.id].map { ($0, note.id) }
             })
             changes.moves = moves
+            formattingWarnings = Set(formattingWarnings.map { moves[$0] ?? $0 })
             let after = WikiLinkEdits.Index(
                 notes: unreadable.isEmpty ? index : WikiLinkIndex(notes, unreadable: unreadable),
                 images: images
@@ -2248,8 +2261,18 @@ final class VaultStore {
     @MainActor
     private final class FlushGate {
         var completed = false
+        var startSelectedID: String?
+        var startLoadGen = 0
         var reloadWithFallback: Bool?
         var openSelection: (@MainActor () -> Void)?
+    }
+
+    private func isCurrentEditor(for gate: FlushGate) -> Bool {
+        guard editorLoadGeneration == gate.startLoadGen else { return false }
+        if selectedNoteID == gate.startSelectedID { return true }
+        guard let id = gate.startSelectedID,
+              case .note(let recoveryID) = recoveryTarget(for: id, generation: gate.startLoadGen) else { return false }
+        return selectedNoteID == recoveryID
     }
 
     private func withFlushedEdits(
@@ -2358,8 +2381,8 @@ final class VaultStore {
             editorController.setReadOnly(true, finishingEdits: true)
         }
 
-        let startSelectedID = selectedNoteID
-        let startLoadGen = editorLoadGeneration
+        gate.startSelectedID = selectedNoteID
+        gate.startLoadGen = editorLoadGeneration
         let timeout = flushTimeoutDuration
         let timeoutTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: timeout)
@@ -2382,7 +2405,7 @@ final class VaultStore {
             defer {
                 // A replacement document enables editing when it loads, not
                 // while the outgoing document is still visible in WebKit.
-                if lockRealEditor, self?.editorLoadGeneration == startLoadGen {
+                if lockRealEditor, self?.editorLoadGeneration == gate.startLoadGen {
                     self?.editorController.setReadOnly(false)
                 }
             }
@@ -2399,14 +2422,7 @@ final class VaultStore {
                 )
                 return
             }
-            if self.selectedNoteID != startSelectedID,
-               self.editorLoadGeneration == startLoadGen, let startSelectedID,
-               case .note(let recoveryID) = self.recoveryTarget(for: startSelectedID, generation: startLoadGen),
-               self.selectedNoteID == recoveryID {
-                if purpose != .mutation { runGuarded() }
-                return
-            }
-            if self.selectedNoteID != startSelectedID || self.editorLoadGeneration != startLoadGen {
+            guard self.isCurrentEditor(for: gate) else {
                 self.errorBanner = ErrorBanner(
                     summary: "Note changed while saving before \(operationName)",
                     details: "Another note was opened while pending edits were flushing. No files were moved.",
@@ -2414,6 +2430,7 @@ final class VaultStore {
                 )
                 return
             }
+            if purpose == .mutation && self.selectedNoteID != gate.startSelectedID { return }
             runGuarded()
         }
     }
@@ -3498,7 +3515,7 @@ final class VaultStore {
     // MARK: - Instant Search (Excludes _archive/ by default)
 
     func search(query rawQuery: String, includeArchived: Bool) -> [SearchResult] {
-        let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let pool = includeArchived ? allNotes : allNotes.filter { !$0.isArchived }
 
         if query.isEmpty {
@@ -3510,58 +3527,58 @@ final class VaultStore {
                         id: note.id,
                         note: note,
                         score: 0,
-                        snippet: firstNonEmptyPreview(of: note.content),
+                        snippet: note.searchPreview,
                         matchedLineNumber: nil,
                         matchKind: .title
                     )
                 }
         }
 
-        let lowerQuery = query.lowercased()
-        let terms = lowerQuery.split(whereSeparator: \.isWhitespace).map(String.init)
-        var results: [SearchResult] = []
+        let terms = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        var results: [(note: NoteItem, score: Int, kind: SearchResult.MatchKind, bodyTerm: String?)] = []
         results.reserveCapacity(40)
 
-        for note in pool {
-            let titleLower = note.title.lowercased()
-            let pathLower = note.relativePath.lowercased()
-            let contentLower = note.content.lowercased()
+        noteLoop: for note in pool {
+            let title = note.displayTitle.lowercased()
+            let path = note.relativePath.lowercased()
+            let content = note.visibleContent.lowercased()
+            func matchesTitleOrPath(_ term: String) -> Bool {
+                title.contains(term) || path.contains(term)
+            }
 
             var score = 0
             var kind: SearchResult.MatchKind = .content
 
-            if titleLower == lowerQuery {
+            if title == query {
                 score = 1000
                 kind = .title
-            } else if titleLower.hasPrefix(lowerQuery) {
+            } else if title.hasPrefix(query) {
                 score = 750
                 kind = .title
-            } else if titleLower.contains(lowerQuery) {
+            } else if title.contains(query) {
                 score = 550
                 kind = .title
-            } else if pathLower.contains(lowerQuery) {
+            } else if path.contains(query) {
                 score = 350
                 kind = .path
-            } else if terms.count > 1 && terms.allSatisfy({ titleLower.contains($0) || pathLower.contains($0) }) {
+            } else if terms.count > 1 && terms.allSatisfy(matchesTitleOrPath) {
                 score = 320
                 kind = .path
             }
 
-            var matchedLine: Int?
-            var snippet = ""
-
-            if let range = contentLower.range(of: lowerQuery) {
+            var bodyTerm: String?
+            if content.contains(query) {
+                bodyTerm = query
                 score += (score == 0 ? 150 : 60)
-                let (s, lineNum) = extractSnippet(from: note.content, around: range)
-                snippet = s
-                matchedLine = lineNum
-            } else if terms.count > 1 && terms.allSatisfy({ titleLower.contains($0) || pathLower.contains($0) || contentLower.contains($0) }) {
-                if score == 0 { score = 110 }
-                if let firstTerm = terms.first, let range = contentLower.range(of: firstTerm) {
-                    let (s, lineNum) = extractSnippet(from: note.content, around: range)
-                    snippet = s
-                    matchedLine = lineNum
+            } else if score > 0 && terms.count > 1 {
+                bodyTerm = terms.first
+            } else if terms.count > 1 {
+                // Show the first term needed from the body, not a repeated title.
+                for term in terms where !matchesTitleOrPath(term) {
+                    guard content.contains(term) else { continue noteLoop }
+                    if bodyTerm == nil { bodyTerm = term }
                 }
+                score = 110
             }
 
             guard score > 0 else { continue }
@@ -3569,56 +3586,44 @@ final class VaultStore {
             // Slight penalty for archived notes when included, so active notes rank first
             if note.isArchived { score -= 40 }
 
-            if snippet.isEmpty {
-                snippet = firstNonEmptyPreview(of: note.content)
-            }
+            results.append((note, score, kind, bodyTerm))
+        }
 
-            results.append(SearchResult(
+        results.sort { lhs, rhs in
+            if lhs.score != rhs.score { return lhs.score > rhs.score }
+            return lhs.note.modifiedAt > rhs.note.modifiedAt
+        }
+        return results.prefix(40).map { result in
+            let note = result.note
+            let content = note.visibleContent
+            let match = result.bodyTerm.flatMap { content.range(of: $0, options: .caseInsensitive) }
+            let snippet = match.map { extractSnippet(from: content, around: $0) }
+            return SearchResult(
                 id: note.id,
                 note: note,
-                score: score,
-                snippet: snippet,
-                matchedLineNumber: matchedLine,
-                matchKind: kind
-            ))
+                score: result.score,
+                snippet: snippet?.text ?? note.searchPreview,
+                matchedLineNumber: snippet?.lineNumber,
+                matchKind: result.kind
+            )
         }
-
-        return Array(
-            results
-                .sorted { lhs, rhs in
-                    if lhs.score != rhs.score { return lhs.score > rhs.score }
-                    return lhs.note.modifiedAt > rhs.note.modifiedAt
-                }
-                .prefix(40)
-        )
     }
 
-    private func firstNonEmptyPreview(of content: String) -> String {
-        for rawLine in content.components(separatedBy: .newlines) {
-            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty || trimmed.hasPrefix("#") || trimmed == "---" { continue }
-            return String(trimmed.prefix(140))
-        }
-        return ""
-    }
-
-    private func extractSnippet(from content: String, around lowerRange: Range<String.Index>) -> (String, Int) {
+    private func extractSnippet(from content: String, around range: Range<String.Index>) -> (text: String, lineNumber: Int) {
         // Compute line number and extract the matching line + brief context
-        let prefix = content[..<lowerRange.lowerBound]
-        let lineNumber = prefix.reduce(into: 1) { count, ch in if ch == "\n" { count += 1 } }
+        let prefix = content[..<range.lowerBound]
+        let lineNumber = prefix.reduce(into: 1) { count, ch in if ch.isNewline { count += 1 } }
 
-        let lineStart = content[..<lowerRange.lowerBound].lastIndex(of: "\n").map { content.index(after: $0) } ?? content.startIndex
-        let lineEnd = content[lowerRange.lowerBound...].firstIndex(of: "\n") ?? content.endIndex
-        let line = String(content[lineStart..<lineEnd]).trimmingCharacters(in: .whitespaces)
+        let lineStart = prefix.lastIndex(where: \.isNewline).map { content.index(after: $0) } ?? content.startIndex
+        let lineEnd = content[range.lowerBound...].firstIndex(where: \.isNewline) ?? content.endIndex
+        let line = content[lineStart..<lineEnd]
 
         if line.count <= 150 {
-            return (line, lineNumber)
+            return (line.trimmingCharacters(in: .whitespaces), lineNumber)
         }
-        let offset = content.distance(from: lineStart, to: lowerRange.lowerBound)
-        let startOffset = max(0, offset - 50)
-        let startIdx = line.index(line.startIndex, offsetBy: min(startOffset, line.count))
-        let endIdx = line.index(startIdx, offsetBy: min(140, line.distance(from: startIdx, to: line.endIndex)))
-        let prefixDots = startOffset > 0 ? "…" : ""
+        let startIdx = line.index(range.lowerBound, offsetBy: -50, limitedBy: lineStart) ?? lineStart
+        let endIdx = line.index(startIdx, offsetBy: 140, limitedBy: lineEnd) ?? lineEnd
+        let prefixDots = startIdx > lineStart ? "…" : ""
         let suffixDots = endIdx < line.endIndex ? "…" : ""
         return ("\(prefixDots)\(line[startIdx..<endIdx])\(suffixDots)", lineNumber)
     }

@@ -302,7 +302,7 @@ struct ContentView: View {
                 if compact {
                     ViewThatFits(in: .horizontal) {
                         breadcrumbBar(for: note)
-                        Text(note.title)
+                        Text(note.displayTitle)
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(palette.inkPrimary)
                             .lineLimit(1)
@@ -494,7 +494,7 @@ struct ContentView: View {
                     .padding(.trailing, 3)
             }
 
-            Text(note.title)
+            Text(note.displayTitle)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(palette.inkPrimary)
                 .lineLimit(1)

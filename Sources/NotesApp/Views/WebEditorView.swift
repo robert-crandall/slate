@@ -587,7 +587,8 @@ struct WebEditorView: NSViewRepresentable {
                     headings: Self.parseHeadings(body["headings"]),
                     wordCount: body["wordCount"] as? Int,
                     lineCount: body["lineCount"] as? Int,
-                    generation: generation
+                    generation: generation,
+                    verified: canInsert(message, body) ? body["verified"] as? Bool : nil
                 )
 
             case "openWikiLink", "openMarkdownLink":

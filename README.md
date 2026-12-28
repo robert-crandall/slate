@@ -12,6 +12,10 @@ A fast, native macOS SwiftUI + AppKit Markdown notes app for a Git-backed plain-
 
 Choose **File > Print…** (`⌘P`) to print the whole note, or choose **PDF > Save as PDF** in the macOS print dialog. Both the rich editor and raw Markdown view print the rendered note, including unsaved edits. The printout uses light colors and omits properties, search highlights, and editor controls. Printing also works for read-only notes.
 
+## Wikilinks and slash commands
+
+Type `[[` or `/` in the rich editor. Use ↑/↓ to move, Return to choose, or Escape to dismiss. VoiceOver announces the highlighted note or command, or “No results.” If visible notes share a name, the announcement includes the folder.
+
 ## Finding and replacing text
 
 In the rich editor, press `⌘F` to find text. Return moves to the next match, Shift-Return moves back, and Escape closes Find. Searches ignore case and surrounding spaces. A phrase like `quick fox` matches `**quick** fox`, even across formatting and link labels. Matches stop at block boundaries, hard breaks, images, embeds, and wiki links.
@@ -19,6 +23,8 @@ In the rich editor, press `⌘F` to find text. Return moves to the next match, S
 Expand **Replace** or choose **Note > Find and Replace…** (`⌥⌘F`). Return in the replacement field replaces the current match and advances, wrapping at the end. Replacement text is literal and keeps the first matched character's formatting and link. Leave it blank to delete matches. **Replace All** changes the original matches once and undoes in one step. Read-only notes support Find only.
 
 ## Code blocks
+
+When you turn a paragraph into a code block, Slate keeps links as Markdown text. For example, `See [site](Guide.md)` keeps both the label and the destination. Use Undo to restore the paragraph with its clickable link.
 
 Click the language above a code block (including **Plain text**) or press `⌘L` inside it. Search by name or alias, then click a result or use ↑/↓ and Return. Escape cancels. Each language change undoes separately. **Plain text** clears the tag, or uses `text` when the fence has metadata so the metadata stays intact. **Copy** copies only the code, even in read-only notes.
 
@@ -34,6 +40,10 @@ Open **Properties** above the rich editor to see a note's YAML frontmatter. The 
 
 Choose **Edit in Markdown** to change the YAML. Find and Replace in the rich editor only affects the body. Slate preserves the original frontmatter when you edit the body and never adds it to a note without it.
 
+## Saving rich text
+
+If Slate can't confirm that formatting will survive reopening, it still saves your text and warns at most once per note while the vault is open. For example, an inline formula starting with a dollar sign reopens as plain text. Existing TeX escapes stay intact.
+
 ## Pasting Markdown
 
 Paste Markdown into the rich editor to insert headings, lists, tasks, tables, `[[wikilinks]]`, and `![[image.png|300]]` previews. Slate prefers formatted HTML with headings, lists, tables, or links, but reads Markdown from syntax-colored text. Pasted frontmatter stays in the note body.
@@ -42,6 +52,8 @@ Code blocks keep pasted text literal. Inline code keeps a single line of plain t
 
 ## Editing tables
 
+Markdown tables can't store nested lists. If you turn a cell into a list, Slate saves the contents on one line and keeps Markdown links clickable when you reopen the note.
+
 Use **Format > Insert Table** or type `/table` to start a table. In the rich editor, place the cursor in a cell or drag across cells. Open **Table** beside the editor mode switch or choose **Format > Table**. Add a row or column on either side of the selection, delete the selected rows or columns, or align entire columns left, center, or right. **Clear Alignment** restores the Markdown default.
 
 The first row is always the header. You can only add rows below it. Deleting the header promotes the next row. Deleting all rows or columns removes the table, as does **Delete Table**. Tab moves forward and adds a row at the end. Shift-Tab moves back. Undo reverses one table edit at a time.
@@ -49,6 +61,8 @@ The first row is always the header. You can only add rows below it. Deleting the
 ## Linking notes
 
 Type `[site](example.com)` to create a link when you type the closing `)`. Slate adds `https://` to bare domains. Or select text and choose **Format > Link…** (`⇧⌘K`), or type `/link`. Use the same shortcut with the cursor in a link to edit it or **Remove** the link but keep the text. For labels with inline code or mixed formatting, you can change or remove the URL but not rename the label. **Escape** cancels.
+
+If the label is a web or email address, **Remove** keeps it as plain text when you reopen the note. Slate saves a Markdown character reference without changing the visible address. Quick Switcher and note previews decode character references in addresses. To link it again, select the text and choose **Format > Link…**, or delete and retype the address.
 
 Type `[[` in the editor to search active notes by name or path. Click a suggestion, or use ↑/↓ and Enter or Tab. Escape dismisses suggestions without deleting what you typed. Finish typing `[[My Note]]`, `[[Note|alias]]`, or `[[Note#Heading]]` even if the note doesn't exist yet.
 
@@ -64,13 +78,19 @@ Markdown links like `[Other](Folder/Other%20Note.md)` use the current note's fol
 
 Use `[[Roadmap#Next Steps|Plan]]` or `[Plan](Roadmap.md#next-steps)` to jump to a heading. Both accept heading text or a GitHub-style slug. If they match different headings, Markdown links prefer the slug and wiki links prefer the text. Use `[[#Next Steps]]` or `[Plan](#Next%20Steps)` within the current note. If the heading is missing, Slate shows the top of the note.
 
+Heading links and the Inspector use the visible text of defined reference links. For example, `[Go](#setup)` jumps to `## [_Setup_][guide]` when the note defines `[guide]: https://example.org`.
+
 ## Image embeds
 
 Paste a screenshot into the rich editor to save a timestamped PNG. If the clipboard also contains text, Slate pastes the text instead. Drop PNG, JPEG, GIF, WebP, or SVG files to insert them at the pointer in order. Slate links files already in the vault and copies other files, adding a number if a name is taken. Undo removes the links together and keeps the files.
 
-Slate writes standard Markdown such as `![](../Media/My%20photo.png)`. New images go beside the note unless `.obsidian/app.json` sets `attachmentFolderPath`: `/` means the vault root, `./` the note's folder, `./images` a subfolder beside the note, and `images` a folder at the vault root. Slate never edits this setting. If saving fails, Slate shows an error and leaves the note unchanged.
+Slate writes standard Markdown such as `![](../Media/My%20photo.png)`. New images go beside the note unless `.obsidian/app.json` sets `attachmentFolderPath`: `/` means the vault root, `./` the note's folder, `./images` a subfolder beside the note, and `images` a folder at the vault root. Slate never edits this setting.
+
+Slate skips unsupported files and checks all the images before copying any of them. If an image is unreadable or empty, you can fix it and retry without leaving extra copies. If a write fails later, Slate keeps files it already saved. In either case, Slate shows an error and leaves the note unchanged.
 
 Slate previews existing `![[photo.png]]` embeds on their own line or inside a paragraph. Use `![[photo.png|300]]` for a width in pixels or `![[photo.png|300x200]]` for width and height. Editing nearby text keeps the original embed syntax.
+
+Cut or copy an embed to paste its Markdown in the same note, another note, or a plain text editor. Slate keeps the target, heading or block reference, and alias or size without copying or renaming the file. In list items and table cells, Slate inserts the embed inline. Undo reverses each cut and paste separately.
 
 Slate looks in the note's folder, then at the vault root. A filename without a folder also works if it matches just one image elsewhere in the vault. Previews only load local PNG, JPEG, GIF, WebP, and SVG files. Missing, ambiguous, broken, or unsupported embeds stay as text chips.
 
