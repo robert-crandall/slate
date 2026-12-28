@@ -1357,6 +1357,10 @@ test("typing a task and label in an empty bullet preserves the surrounding lines
 
 test.each([
   ["+ before\n+  __after__", "+ before\n- [ ] a\n+  __after__"],
+  ["  + lead\n+ before\n+  __after__", "  + lead\n+ before\n- [ ] a\n+  __after__"],
+  ["> One\n>\n> Two\n>\n>   + before\n>   +  __after__", "> One\n>\n> Two\n>\n>   + before\n>   - [ ] a\n>   +  __after__"],
+  ["> + before\n> +  __after__\n> \n>  \n> # End", "> + before\n> - [ ] a\n> +  __after__\n> \n>  \n> # End"],
+  ["+ before\r\n\n+  __after__\n", "+ before\r\n- [ ] a\r\n\n+  __after__\n"],
   ["Intro\n\n+  before\n\nEnd", "Intro\n\n+  before\n- [ ] a\n\nEnd"],
   ["- parent\n  + before\n  +  __after__", "- parent\n  + before\n  - [ ] a\n  +  __after__"],
   ["  + before\r\n\r\n  +  __after__  \r\n", "  + before\r\n  - [ ] a\r\n\r\n  +  __after__  \r\n"],
@@ -1392,12 +1396,41 @@ test("inserting two tasks before autosave keeps both in one tight list", () => {
   expectListSave(editor, original, "- before\n* [ ] a\n* [ ] b\n-  __after__");
 });
 
-test("inserting a task identical to a promoted checkbox does not guess its spelling", () => {
-  const { editor, original } = createEditor("+ before\n+  [ ] a");
+test("inserting a task and converting its neighbor before autosave preserves both sides", () => {
+  const { editor, original } = createEditor("+ before\n+  todo\n+  __after__");
   editor.commands.selectTextblockEnd();
   expect(editor.commands.splitListItem("listItem")).toBe(true);
   type(editor, "[ ] a");
-  expectListSave(editor, original, "+ before\n\n- [ ] a\n- [ ] a");
+  typeAtBullet(editor, "todo", "[x] ");
+  expectListSave(editor, original, "+ before\n- [ ] a\n-  [x] todo\n+  __after__");
+});
+
+test("growing a loose checklist beside bullets keeps its blank lines", () => {
+  const { editor, original } = createEditor("+ before\n* [ ] one\n\n* [ ] two");
+  const two = findChildren(editor.state.doc, node => node.text === "two")[0]!;
+  editor.commands.setTextSelection(two.pos + two.node.nodeSize);
+  expect(editor.commands.splitListItem("taskItem")).toBe(true);
+  type(editor, "three");
+  expectListSave(editor, original, "+ before\n* [ ] one\n\n* [ ] two\n\n* [ ] three");
+});
+
+test("a bare checkbox left after a split stays literal without rewriting the preceding bullet", () => {
+  const { editor, original } = createEditor("*  __two__\n* [ ] \n");
+  editor.commands.selectTextblockEnd();
+  expect(editor.commands.splitListItem("listItem")).toBe(true);
+  type(editor, "[ ] a");
+  expectListSave(editor, original, "*  __two__\n\n- [ ] a\n\n* \\[ ]\n");
+});
+
+test.each([
+  ["+ before\n+  [ ] a", "+ before\n\n- [ ] a\n- [ ] a"],
+  ["+ before\n+  a", "+ before\n\n- [ ] a\n\n* a"],
+])("inserting a task identical to a possible conversion does not guess its spelling: %s", (source, expected) => {
+  const { editor, original } = createEditor(source);
+  editor.commands.selectTextblockEnd();
+  expect(editor.commands.splitListItem("listItem")).toBe(true);
+  type(editor, "[ ] a");
+  expectListSave(editor, original, expected);
 });
 
 test("splitting bullets promotes both checkbox fragments in the same undo step", () => {
