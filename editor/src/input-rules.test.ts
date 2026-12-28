@@ -1376,14 +1376,19 @@ test.each([
   expectListSave(editor, original, expected);
 });
 
-test("inserting a task before the first indented bullet keeps the outer gaps", () => {
-  const { editor, original } = createEditor("Intro\r\n\r\n  +  __after__\r\n");
+test.each([
+  ["Intro\r\n\r\n  +  __after__\r\n", "Intro\r\n\r\n  - [ ] a\r\n  +  __after__\r\n"],
+  [">+  __after__", ">- [ ] a\n>+  __after__"],
+  ["> One\n>\n> Two\n>\n>   +  __after__", "> One\n>\n> Two\n>\n>   - [ ] a\n>   +  __after__"],
+  ["- parent\n\n  Two\n\n    +  __after__", "- parent\n\n  Two\n\n    - [ ] a\n    +  __after__"],
+])("inserting a task before the first bullet keeps its prefix and outer gaps: %s", (source, expected) => {
+  const { editor, original } = createEditor(source);
   const start = findChildren(editor.state.doc, node => node.text === "after")[0]!.pos;
   editor.commands.setTextSelection(start);
   expect(editor.commands.splitListItem("listItem")).toBe(true);
   editor.commands.setTextSelection(start);
   type(editor, "[ ] a");
-  expectListSave(editor, original, "Intro\r\n\r\n  - [ ] a\r\n  +  __after__\r\n");
+  expectListSave(editor, original, expected);
 });
 
 test("inserting two tasks before autosave keeps both in one tight list", () => {

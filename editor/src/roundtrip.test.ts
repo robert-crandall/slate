@@ -83,6 +83,19 @@ describe("vendored @lydie/markdown round-trip guarantees", () => {
     expect(parse(toggled.source).doc.toJSON()).toEqual(doc);
   });
 
+  test.each([
+    ["todo", "*  __two__\n* todo\n* [ ] \n\nold\n"],
+    ["a", "*  __two__\n* [ ] \n\nold\n"],
+  ])("an unverifiable formula keeps the literal checkbox beside task %s", (label, original) => {
+    const doc = parse("* __two__\n- [ ] " + label + "\n* \\[ ]\n\nold\n").doc.toJSON();
+    doc.content[3].content = [math("$1")];
+    const saved = save({ original, doc });
+    expect(saved.verified).toBe(false);
+    expect(saved.source).toBe("*  __two__\n\n- [ ] " + label + "\n\n* \\[ ]\n\n\\$1\n");
+    doc.content[3].content = [text("$1")];
+    expect(parse(saved.source).doc.toJSON()).toEqual(doc);
+  });
+
   test.each(["[ ]", "[x]", "[X]"])("a new bullet containing only %s stays literal", box => {
     const doc = parse("- plain").doc.toJSON();
     doc.content[0].content[0].content[0].content = [text(box)];

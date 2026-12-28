@@ -147,8 +147,11 @@ function saveWith(input: SaveInput, regions: boolean): SaveResult {
     const separator = text && hasFrontmatter && !/[\r\n]$/.test(head) ? original.eol : "";
     const source = head + separator + text;
     const bodyStart = head.length + separator.length;
+    const usedTaskRun = options?.taskRuns?.used;
     if (source === original.source && !editedAfterDrop) {
-      return { source, verified: verify(original, bodyStart, edited, input.properties), parse: original };
+      const matches = verify(original, bodyStart, edited, input.properties);
+      if (!matches && usedTaskRun) continue;
+      return { source, verified: matches, parse: original };
     }
     const quick = regions && !editedAfterDrop
       ? verifyRegions(original, source, bodyStart, layout, edited, input.properties)
@@ -164,7 +167,8 @@ function saveWith(input: SaveInput, regions: boolean): SaveResult {
     }
     if (verify(reparsed, bodyStart, edited, input.properties)) return verified(reparsed);
     if (!options) return { source: reparsed.source, verified: false, parse: reparsed };
-    first ??= reparsed;
+    // A failed task splice can turn a literal checkbox into a task on reopen.
+    if (!usedTaskRun) first ??= reparsed;
   }
   return { source: first!.source, verified: false, parse: first! };
 }
@@ -599,6 +603,14 @@ function spliceTaskRun(orig: Node, spans: Span[], indices: number[], lists: Piec
   const first = items[0]!, last = items.at(-1)!;
   if (!first.span || !last.span) return;
   const indent = ctx.source.slice(spans[first.index]!.from, first.span.from);
+  let firstPrefix = ctx.prefix + indent;
+  if (positions[0] !== 0) {
+    // Repeat the displaced bullet's own indentation and quotes, never a parent marker.
+    let start = first.span.from;
+    while (start > 0 && !/[\r\n]/.test(ctx.source[start - 1]!)) start--;
+    firstPrefix = ctx.source.slice(start, first.span.from);
+    if (!/^[ \t>]*$/.test(firstPrefix)) return;
+  }
   let taskChanged = lists.some(list => list.orig === null && list.node.type === schema.nodes.taskList);
   for (const list of lists) {
     // Anchor an inserted-only group to the next original, or the last one at the end of the run.
@@ -610,7 +622,7 @@ function spliceTaskRun(orig: Node, spans: Span[], indices: number[], lists: Piec
       const { node: old, index, i, span } = items[slot]!;
       if (!span) return;
       const prev = items[slot - 1]?.span;
-      const gap = prev ? ctx.source.slice(prev.to, span.from) : ctx.eol + ctx.prefix + indent;
+      const gap = prev ? ctx.source.slice(prev.to, span.from) : ctx.eol + firstPrefix;
       const inserted = position !== positions[offset];
       const firstLine = position === 0;
       position++;
