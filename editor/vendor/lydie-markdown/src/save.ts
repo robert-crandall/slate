@@ -550,31 +550,70 @@ type Piece = {
   gapBefore?: string;
 };
 
-// Splitting and joining lists changes the wrappers, not the order of their items.
-// Match by position so identical labels keep their own spelling and child blocks.
+// Match by position unless Enter added items before the shortcut was saved.
 function spliceTaskRun(orig: Node, spans: Span[], indices: number[], lists: Piece[], ctx: SpliceCtx) {
+  if (!indices.some(index => orig.child(index).type === schema.nodes.bulletList) ||
+      !lists.some(list => list.node.type === schema.nodes.taskList)) return;
   const items = indices.flatMap(index => orig.child(index).children.map((node, i) =>
     ({ node, index, i, span: spans[index]!.children?.[i] })));
-  if (items.length !== lists.reduce((n, p) => n + p.node.childCount, 0)) return;
+  const count = lists.reduce((n, p) => n + p.node.childCount, 0);
+  if (count < items.length) return;
+  const positions = items.map((_, i) => i);
+  if (count > items.length) {
+    // Only reuse source if the earliest and latest ordered matches agree for every item.
+    const edited = lists.flatMap(list => list.node.children);
+    const promoted = items.map(({ node }) => {
+      const task = node.type === schema.nodes.listItem && taskFromBullet(node);
+      return task ? normalized(task) : null;
+    });
+    const matches = (i: number, j: number) =>
+      items[i]!.node.eq(edited[j]!) || promoted[i]?.eq(edited[j]!);
+    let j = 0;
+    for (let i = 0; i < items.length; i++) {
+      while (j < count && !matches(i, j)) j++;
+      if (j === count) return;
+      positions[i] = j++;
+    }
+    j = count - 1;
+    for (let i = items.length - 1; i >= 0; i--) {
+      while (j > positions[i]! && !matches(i, j)) j--;
+      if (j !== positions[i]) return;
+      j--;
+    }
+  }
 
   const groups = [];
   let offset = 0;
+  let position = 0;
   let previousEnd: number | undefined;
-  let converted = false;
+  let taskChanged = false;
   for (const list of lists) {
+    // Anchor an inserted-only group to the next original, or the last one at EOF.
     const start = offset;
+    const lo = (items[offset] ?? items.at(-1)!).index;
     const lines = [];
     for (const item of list.node.children) {
-      const { node: old, index, i, span } = items[offset++]!;
+      const { node: old, index, i, span } = items[offset] ?? items.at(-1)!;
       if (!span) return;
-      const gap = ctx.source.slice(previousEnd ?? spans[index]!.from, span.from);
+      const inserted = position !== positions[offset];
+      const indent = ctx.source.slice(spans[index]!.from, spans[index]!.children![0]!.from);
+      const prefix = ctx.prefix + indent;
+      let gap = position === 0 ? indent : ctx.eol + prefix;
+      if (!inserted && previousEnd !== undefined) gap = ctx.source.slice(previousEnd, span.from);
+      position++;
+      if (inserted) {
+        if (item.type === schema.nodes.taskItem) taskChanged = true;
+        lines.push({ gap, text: serializeListItem(item, "- ", { ...ctx, prefix }), inserted: true });
+        continue;
+      }
+      offset++;
       previousEnd = span.to;
       const text = ctx.source.slice(span.from, span.to);
       const line = { gap, text, inserted: false };
       lines.push(line);
       if (old.eq(item)) continue;
       if (old.type !== schema.nodes.listItem || item.type !== schema.nodes.taskItem) return;
-      converted = true;
+      taskChanged = true;
       const promoted = taskFromBullet(old);
       if (promoted && normalized(promoted).eq(item)) continue;
 
@@ -592,9 +631,10 @@ function spliceTaskRun(orig: Node, spans: Span[], indices: number[], lists: Piec
       line.text = line.text.replace(/^[-*+][ \t]*/, prefix =>
         prefix.padEnd(2) + (item.attrs.checked ? "[x] " : "[ ] "));
     }
-    groups.push({ list, lines, lo: items[start]!.index, hi: items[offset - 1]!.index });
+    const hi = offset > start ? items[offset - 1]!.index : lo;
+    groups.push({ list, lines, lo, hi });
   }
-  if (!converted) return;
+  if (!taskChanged) return;
 
   // Adjacent lists need different markers. Minimize rewritten untouched lines,
   // favoring the original plain bullets on ties.

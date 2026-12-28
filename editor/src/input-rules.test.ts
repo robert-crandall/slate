@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Editor } from "@tiptap/core";
+import { Editor, findChildren } from "@tiptap/core";
 import { history, undo } from "@tiptap/pm/history";
 import { Fragment, Slice } from "@tiptap/pm/model";
 import { CellSelection } from "@tiptap/pm/tables";
@@ -1353,6 +1353,51 @@ test("typing a task and label in an empty bullet preserves the surrounding lines
   });
   type(editor, "[ ] a");
   expectListSave(editor, original, "+ before\n- [ ] a\n+  __after__");
+});
+
+test.each([
+  ["+ before\n+  __after__", "+ before\n- [ ] a\n+  __after__"],
+  ["Intro\n\n+  before\n\nEnd", "Intro\n\n+  before\n- [ ] a\n\nEnd"],
+  ["- parent\n  + before\n  +  __after__", "- parent\n  + before\n  - [ ] a\n  +  __after__"],
+  ["  + before\r\n\r\n  +  __after__  \r\n", "  + before\r\n  - [ ] a\r\n\r\n  +  __after__  \r\n"],
+  ["+ before\n+  before", "+ before\n- [ ] a\n+  before"],
+  ["+ before\n+  [X] __done__", "+ before\n- [ ] a\n-  [X] __done__"],
+  ["+ before\n*  [X] __done__", "+ before\n* [ ] a\n*  [X] __done__"],
+])("inserting a task before autosave preserves the original bullets: %s", (source, expected) => {
+  const { editor, original } = createEditor(source);
+  const before = findChildren(editor.state.doc, node => node.text === "before")[0]!;
+  editor.commands.setTextSelection(before.pos + before.node.nodeSize);
+  expect(editor.commands.splitListItem("listItem")).toBe(true);
+  type(editor, "[ ] a");
+  expectListSave(editor, original, expected);
+});
+
+test("inserting a task before the first indented bullet keeps the outer gaps", () => {
+  const { editor, original } = createEditor("Intro\r\n\r\n  +  __after__\r\n");
+  const start = findChildren(editor.state.doc, node => node.text === "after")[0]!.pos;
+  editor.commands.setTextSelection(start);
+  expect(editor.commands.splitListItem("listItem")).toBe(true);
+  editor.commands.setTextSelection(start);
+  type(editor, "[ ] a");
+  expectListSave(editor, original, "Intro\r\n\r\n  - [ ] a\r\n  +  __after__\r\n");
+});
+
+test("inserting two tasks before autosave keeps both in one tight list", () => {
+  const { editor, original } = createEditor("- before\n-  __after__");
+  editor.commands.selectTextblockEnd();
+  expect(editor.commands.splitListItem("listItem")).toBe(true);
+  type(editor, "[ ] a");
+  expect(editor.commands.splitListItem("taskItem")).toBe(true);
+  type(editor, "b");
+  expectListSave(editor, original, "- before\n* [ ] a\n* [ ] b\n-  __after__");
+});
+
+test("inserting a task identical to a promoted checkbox does not guess its spelling", () => {
+  const { editor, original } = createEditor("+ before\n+  [ ] a");
+  editor.commands.selectTextblockEnd();
+  expect(editor.commands.splitListItem("listItem")).toBe(true);
+  type(editor, "[ ] a");
+  expectListSave(editor, original, "+ before\n\n- [ ] a\n- [ ] a");
 });
 
 test("splitting bullets promotes both checkbox fragments in the same undo step", () => {
