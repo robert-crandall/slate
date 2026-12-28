@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Editor } from "@tiptap/core";
+import { Editor, findChildren } from "@tiptap/core";
 import { history, undo } from "@tiptap/pm/history";
 import { Fragment, Slice } from "@tiptap/pm/model";
 import { CellSelection } from "@tiptap/pm/tables";
@@ -1353,6 +1353,89 @@ test("typing a task and label in an empty bullet preserves the surrounding lines
   });
   type(editor, "[ ] a");
   expectListSave(editor, original, "+ before\n- [ ] a\n+  __after__");
+});
+
+test.each([
+  ["+ before\n+  __after__", "+ before\n- [ ] a\n+  __after__"],
+  ["  + lead\n+ before\n+  __after__", "  + lead\n+ before\n- [ ] a\n+  __after__"],
+  ["> One\n>\n> Two\n>\n>   + before\n>   +  __after__", "> One\n>\n> Two\n>\n>   + before\n>   - [ ] a\n>   +  __after__"],
+  ["> + before\n> +  __after__\n> \n>  \n> # End", "> + before\n> - [ ] a\n> +  __after__\n> \n>  \n> # End"],
+  ["+ before\r\n\n+  __after__\n", "+ before\r\n- [ ] a\r\n\n+  __after__\n"],
+  ["Intro\n\n+  before\n\nEnd", "Intro\n\n+  before\n- [ ] a\n\nEnd"],
+  ["- parent\n  + before\n  +  __after__", "- parent\n  + before\n  - [ ] a\n  +  __after__"],
+  ["  + before\r\n\r\n  +  __after__  \r\n", "  + before\r\n  - [ ] a\r\n\r\n  +  __after__  \r\n"],
+  ["+ before\n+  before", "+ before\n- [ ] a\n+  before"],
+  ["+ before\n+  [X] __done__", "+ before\n- [ ] a\n-  [X] __done__"],
+  ["+ before\n*  [X] __done__", "+ before\n* [ ] a\n*  [X] __done__"],
+])("inserting a task before autosave preserves the original bullets: %s", (source, expected) => {
+  const { editor, original } = createEditor(source);
+  const before = findChildren(editor.state.doc, node => node.text === "before")[0]!;
+  editor.commands.setTextSelection(before.pos + before.node.nodeSize);
+  expect(editor.commands.splitListItem("listItem")).toBe(true);
+  type(editor, "[ ] a");
+  expectListSave(editor, original, expected);
+});
+
+test.each([
+  ["Intro\r\n\r\n  +  __after__\r\n", "Intro\r\n\r\n  - [ ] a\r\n  +  __after__\r\n"],
+  [">+  __after__", ">- [ ] a\n>+  __after__"],
+  ["> One\n>\n> Two\n>\n>   +  __after__", "> One\n>\n> Two\n>\n>   - [ ] a\n>   +  __after__"],
+  ["- parent\n\n  Two\n\n    +  __after__", "- parent\n\n  Two\n\n    - [ ] a\n    +  __after__"],
+])("inserting a task before the first bullet keeps its prefix and outer gaps: %s", (source, expected) => {
+  const { editor, original } = createEditor(source);
+  const start = findChildren(editor.state.doc, node => node.text === "after")[0]!.pos;
+  editor.commands.setTextSelection(start);
+  expect(editor.commands.splitListItem("listItem")).toBe(true);
+  editor.commands.setTextSelection(start);
+  type(editor, "[ ] a");
+  expectListSave(editor, original, expected);
+});
+
+test("inserting two tasks before autosave keeps both in one tight list", () => {
+  const { editor, original } = createEditor("- before\n-  __after__");
+  editor.commands.selectTextblockEnd();
+  expect(editor.commands.splitListItem("listItem")).toBe(true);
+  type(editor, "[ ] a");
+  expect(editor.commands.splitListItem("taskItem")).toBe(true);
+  type(editor, "b");
+  expectListSave(editor, original, "- before\n* [ ] a\n* [ ] b\n-  __after__");
+});
+
+test("inserting a task and converting its neighbor before autosave preserves both sides", () => {
+  const { editor, original } = createEditor("+ before\n+  todo\n+  __after__");
+  editor.commands.selectTextblockEnd();
+  expect(editor.commands.splitListItem("listItem")).toBe(true);
+  type(editor, "[ ] a");
+  typeAtBullet(editor, "todo", "[x] ");
+  expectListSave(editor, original, "+ before\n- [ ] a\n-  [x] todo\n+  __after__");
+});
+
+test("growing a loose checklist beside bullets keeps its blank lines", () => {
+  const { editor, original } = createEditor("+ before\n* [ ] one\n\n* [ ] two");
+  const two = findChildren(editor.state.doc, node => node.text === "two")[0]!;
+  editor.commands.setTextSelection(two.pos + two.node.nodeSize);
+  expect(editor.commands.splitListItem("taskItem")).toBe(true);
+  type(editor, "three");
+  expectListSave(editor, original, "+ before\n* [ ] one\n\n* [ ] two\n\n* [ ] three");
+});
+
+test("a bare checkbox left after a split stays literal without rewriting the preceding bullet", () => {
+  const { editor, original } = createEditor("*  __two__\n* [ ] \n");
+  editor.commands.selectTextblockEnd();
+  expect(editor.commands.splitListItem("listItem")).toBe(true);
+  type(editor, "[ ] a");
+  expectListSave(editor, original, "*  __two__\n\n- [ ] a\n\n* \\[ ]\n");
+});
+
+test.each([
+  ["+ before\n+  [ ] a", "+ before\n\n- [ ] a\n- [ ] a"],
+  ["+ before\n+  a", "+ before\n\n- [ ] a\n\n* a"],
+])("inserting a task identical to a possible conversion does not guess its spelling: %s", (source, expected) => {
+  const { editor, original } = createEditor(source);
+  editor.commands.selectTextblockEnd();
+  expect(editor.commands.splitListItem("listItem")).toBe(true);
+  type(editor, "[ ] a");
+  expectListSave(editor, original, expected);
 });
 
 test("splitting bullets promotes both checkbox fragments in the same undo step", () => {

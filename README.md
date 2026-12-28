@@ -42,6 +42,8 @@ Choose **Edit in Markdown** to change the YAML. Find and Replace in the rich edi
 
 ## Saving rich text
 
+If you add a bullet and turn it into a task before autosave, Slate keeps the surrounding items' original Markdown when it can match them in order. If duplicate items make the match ambiguous, Slate can reformat the list rather than guess which lines to reuse.
+
 If Slate can't confirm that formatting will survive reopening, it still saves your text and warns at most once per note while the vault is open. For example, an inline formula starting with a dollar sign reopens as plain text. Existing TeX escapes stay intact.
 
 ## Pasting Markdown

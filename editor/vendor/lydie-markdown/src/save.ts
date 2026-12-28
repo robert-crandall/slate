@@ -43,7 +43,7 @@ export type SaveResult = {
 // recurse: splice inside changed containers too. blankGaps: put a blank line between a changed block
 // and its neighbours even where the original had none (a paragraph that replaced a thematic break
 // must not turn the next `---` into a setext underline). aggressive: escape all punctuation.
-type Options = { recurse: boolean; aggressive: boolean; blankGaps: boolean };
+type Options = { recurse: boolean; aggressive: boolean; blankGaps: boolean; taskRuns?: { used: boolean } };
 
 const CONTAINERS = new Set([
   "doc",
@@ -107,7 +107,7 @@ function saveWith(input: SaveInput, regions: boolean): SaveResult {
   const edited = normalized(importDoc(input.doc));
   const previous = savedTables.get(original);
   const origDoc = previous?.doc ?? normalized(original.doc);
-  const deleted = new Map(previous?.deleted);
+  let deleted = new Map(previous?.deleted);
   const head = frontmatterText(original, input.properties);
   const hasFrontmatter = head !== "" && head !== "\uFEFF";
 
@@ -120,8 +120,11 @@ function saveWith(input: SaveInput, regions: boolean): SaveResult {
   }
 
   const editedAfterDrop = origDoc.childCount !== original.doc.childCount && !origDoc.eq(edited);
+  const recursive = { recurse: true, aggressive: false, blankGaps: false };
+  const taskRuns = { used: false };
   const attempts: (Options | null)[] = [
-    { recurse: true, aggressive: false, blankGaps: false },
+    { ...recursive, taskRuns },
+    recursive,
     { recurse: false, aggressive: false, blankGaps: false },
     { recurse: false, aggressive: false, blankGaps: true },
     { recurse: false, aggressive: true, blankGaps: true },
@@ -131,6 +134,11 @@ function saveWith(input: SaveInput, regions: boolean): SaveResult {
   if (editedAfterDrop) attempts.push(null);
   let first: ParseResult | null = null;
   for (const options of attempts) {
+    // Retry ordinary recursive splicing only if a task run failed verification.
+    if (options === recursive) {
+      if (!taskRuns.used) continue;
+      deleted = new Map(previous?.deleted);
+    }
     const layout: Layout = { pieces: [], seams: [] };
     const text = options
       ? body(original, origDoc, edited, { ...options, deleted }, layout)
@@ -139,8 +147,11 @@ function saveWith(input: SaveInput, regions: boolean): SaveResult {
     const separator = text && hasFrontmatter && !/[\r\n]$/.test(head) ? original.eol : "";
     const source = head + separator + text;
     const bodyStart = head.length + separator.length;
+    const usedTaskRun = options?.taskRuns?.used;
     if (source === original.source && !editedAfterDrop) {
-      return { source, verified: verify(original, bodyStart, edited, input.properties), parse: original };
+      const matches = verify(original, bodyStart, edited, input.properties);
+      if (!matches && usedTaskRun) continue;
+      return { source, verified: matches, parse: original };
     }
     const quick = regions && !editedAfterDrop
       ? verifyRegions(original, source, bodyStart, layout, edited, input.properties)
@@ -156,7 +167,8 @@ function saveWith(input: SaveInput, regions: boolean): SaveResult {
     }
     if (verify(reparsed, bodyStart, edited, input.properties)) return verified(reparsed);
     if (!options) return { source: reparsed.source, verified: false, parse: reparsed };
-    first ??= reparsed;
+    // A failed task splice can turn a literal checkbox into a task on reopen.
+    if (!usedTaskRun) first ??= reparsed;
   }
   return { source: first!.source, verified: false, parse: first! };
 }
@@ -550,31 +562,85 @@ type Piece = {
   gapBefore?: string;
 };
 
-// Splitting and joining lists changes the wrappers, not the order of their items.
-// Match by position so identical labels keep their own spelling and child blocks.
+// Match by position unless Enter added items before the shortcut was saved.
 function spliceTaskRun(orig: Node, spans: Span[], indices: number[], lists: Piece[], ctx: SpliceCtx) {
+  if (!indices.some(index => orig.child(index).type === schema.nodes.bulletList) ||
+      !lists.some(list => list.node.type === schema.nodes.taskList)) return;
   const items = indices.flatMap(index => orig.child(index).children.map((node, i) =>
     ({ node, index, i, span: spans[index]!.children?.[i] })));
-  if (items.length !== lists.reduce((n, p) => n + p.node.childCount, 0)) return;
+  const count = lists.reduce((n, p) => n + p.node.childCount, 0);
+  if (count < items.length) return;
+  const positions = items.map((_, i) => i);
+  if (count > items.length) {
+    // Only reuse source if the earliest and latest ordered matches agree for every item.
+    const edited = lists.flatMap(list => list.node.children);
+    const promoted = items.map(({ node }) => {
+      const task = node.type === schema.nodes.listItem && taskFromBullet(node);
+      return task ? normalized(task) : null;
+    });
+    const matches = (i: number, j: number) => {
+      const old = items[i]!.node, item = edited[j]!;
+      return old.eq(item) || promoted[i]?.eq(item) ||
+        (old.type === schema.nodes.listItem && item.type === schema.nodes.taskItem && old.content.eq(item.content));
+    };
+    let j = 0;
+    for (let i = 0; i < items.length; i++) {
+      while (j < count && !matches(i, j)) j++;
+      if (j === count) return;
+      positions[i] = j++;
+    }
+    j = count - 1;
+    for (let i = items.length - 1; i >= 0; i--) {
+      while (j > positions[i]! && !matches(i, j)) j--;
+      if (j !== positions[i]) return;
+      j--;
+    }
+  }
 
   const groups = [];
   let offset = 0;
-  let previousEnd: number | undefined;
-  let converted = false;
+  let position = 0;
+  const first = items[0]!, last = items.at(-1)!;
+  if (!first.span || !last.span) return;
+  const indent = ctx.source.slice(spans[first.index]!.from, first.span.from);
+  let firstPrefix = ctx.prefix + indent;
+  if (positions[0] !== 0) {
+    // Repeat the displaced bullet's own indentation and quotes, never a parent marker.
+    let start = first.span.from;
+    while (start > 0 && !/[\r\n]/.test(ctx.source[start - 1]!)) start--;
+    firstPrefix = ctx.source.slice(start, first.span.from);
+    if (!/^[ \t>]*$/.test(firstPrefix)) return;
+  }
+  let taskChanged = lists.some(list => list.orig === null && list.node.type === schema.nodes.taskList);
   for (const list of lists) {
+    // Anchor an inserted-only group to the next original, or the last one at the end of the run.
     const start = offset;
+    const lo = (items[offset] ?? last).index;
     const lines = [];
     for (const item of list.node.children) {
-      const { node: old, index, i, span } = items[offset++]!;
+      const slot = Math.min(offset, items.length - 1);
+      const { node: old, index, i, span } = items[slot]!;
       if (!span) return;
-      const gap = ctx.source.slice(previousEnd ?? spans[index]!.from, span.from);
-      previousEnd = span.to;
+      const prev = items[slot - 1]?.span;
+      const gap = prev ? ctx.source.slice(prev.to, span.from) : ctx.eol + firstPrefix;
+      const inserted = position !== positions[offset];
+      const firstLine = position === 0;
+      position++;
+      if (inserted) {
+        // Continue tightly, leaving the full original gap for the following item.
+        const eol = /\r\n?|\n/.exec(gap)?.[0] ?? ctx.eol;
+        const prefix = gap.slice(Math.max(gap.lastIndexOf("\n"), gap.lastIndexOf("\r")) + 1);
+        const text = serializeListItem(item, "- ", { ...ctx, eol, prefix });
+        lines.push({ gap: firstLine ? indent : eol + prefix, text, inserted });
+        continue;
+      }
+      offset++;
       const text = ctx.source.slice(span.from, span.to);
-      const line = { gap, text, inserted: false };
+      const line = { gap: firstLine ? indent : gap, text, inserted: false };
       lines.push(line);
       if (old.eq(item)) continue;
       if (old.type !== schema.nodes.listItem || item.type !== schema.nodes.taskItem) return;
-      converted = true;
+      taskChanged = true;
       const promoted = taskFromBullet(old);
       if (promoted && normalized(promoted).eq(item)) continue;
 
@@ -592,9 +658,11 @@ function spliceTaskRun(orig: Node, spans: Span[], indices: number[], lists: Piec
       line.text = line.text.replace(/^[-*+][ \t]*/, prefix =>
         prefix.padEnd(2) + (item.attrs.checked ? "[x] " : "[ ] "));
     }
-    groups.push({ list, lines, lo: items[start]!.index, hi: items[offset - 1]!.index });
+    const hi = offset > start ? items[offset - 1]!.index : lo;
+    groups.push({ list, lines, lo, hi });
   }
-  if (!converted) return;
+  if (!taskChanged) return;
+  ctx.taskRuns!.used = true;
 
   // Adjacent lists need different markers. Minimize rewritten untouched lines,
   // favoring the original plain bullets on ties.
@@ -619,6 +687,7 @@ function spliceTaskRun(orig: Node, spans: Span[], indices: number[], lists: Piec
     if (i > 0) list.gapBefore = lines[0]!.gap;
     list.text = lines.map((line, j) => (i === 0 || j > 0 ? line.gap : "") + marker + line.text.slice(1)).join("");
   }
+  lists.at(-1)!.text += ctx.source.slice(last.span.to, spans[last.index]!.to);
 }
 
 function spliceContainer(edited: Node, orig: Node, span: Span, ctx: SpliceCtx): string {
@@ -716,7 +785,7 @@ function spliceContainer(edited: Node, orig: Node, span: Span, ctx: SpliceCtx): 
     }
   }
 
-  if (ctx.recurse && origTypes.includes("bulletList") && editTypes.includes("taskList")) {
+  if (ctx.taskRuns && origTypes.includes("bulletList") && editTypes.includes("taskList")) {
     const unordered = (type: string) => type === "bulletList" || type === "taskList";
     const listCtx = { ...ctx, prefix: childPrefix, layout: undefined, fileStart: false };
     let indices: number[] = [];
