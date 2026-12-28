@@ -45,6 +45,7 @@ type HeadingText = { text: string; slugText: string };
 export type BlockIdRef = { id: string; block: number; from: number; to: number };
 
 export type Extracted = {
+  doc: Node;
   properties: Properties | null;
   frontmatterError: string | null;
   links: LinkRef[];
@@ -131,6 +132,7 @@ export function extract(source: string): Extracted {
     if (text) texts.push(own ? text.replace(BLOCK_ID_TRAILING, "") : text);
   }
   return {
+    doc,
     properties: result.properties,
     frontmatterError: result.frontmatter?.error ?? null,
     links,

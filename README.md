@@ -80,7 +80,7 @@ Markdown links like `[Other](Folder/Other%20Note.md)` use the current note's fol
 
 Use `[[Roadmap#Next Steps|Plan]]` or `[Plan](Roadmap.md#next-steps)` to jump to a heading. Both accept heading text or a GitHub-style slug. If they match different headings, Markdown links prefer the slug and wiki links prefer the text. Use `[[#Next Steps]]` or `[Plan](#Next%20Steps)` within the current note. If the heading is missing, Slate shows the top of the note.
 
-Heading links and the Inspector use the visible text of defined reference links. For example, `[Go](#setup)` jumps to `## [_Setup_][guide]` when the note defines `[guide]: https://example.org`.
+Heading links and the Inspector use the visible text of defined reference links. Adding or removing a definition updates earlier headings without reopening the note. For example, once you add `[guide]: https://example.org`, `[Go](#setup)` jumps to the first `## [_Setup_][guide]` and `[Next](#setup-1)` jumps to the second.
 
 ## Image embeds
 

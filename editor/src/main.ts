@@ -3,7 +3,7 @@ import { Editor, type JSONContent } from "@tiptap/core";
 import { closeHistory } from "@tiptap/pm/history";
 import { Selection } from "@tiptap/pm/state";
 import { parse, save, extract, headingText } from "../vendor/lydie-markdown/src/index";
-import type { Extracted, ParseResult } from "../vendor/lydie-markdown/src/index";
+import type { ParseResult } from "../vendor/lydie-markdown/src/index";
 import { buildExtensions, imageEmbedView } from "./extensions";
 import { loadNoteContent } from "./load-note";
 import { renderProperties } from "./properties";
@@ -32,10 +32,10 @@ declare global {
   }
 }
 
-interface HeadingPayload {
+interface IndexedHeading {
   level: number;
   text: string;
-  index: number;
+  slugText: string;
 }
 
 interface NotesBridgeAPI {
@@ -80,7 +80,7 @@ function resolveVaultImageSrc(src: string, currentPath: string): string {
 let currentPath = "";
 let currentGeneration = -1;
 let lastParse: ParseResult | null = null;
-let referenceLabels: Extracted["referenceLabels"] = new Map();
+let indexedHeadings: IndexedHeading[] = [];
 let isLoading = false;
 let saveTimer: number | null = null;
 let imageSession = 0;
@@ -213,14 +213,27 @@ function reportTableSelection(force = false) {
 }
 editor.on("transaction", () => reportTableSelection());
 
-function indexHeadings(parsed: ParseResult): HeadingPayload[] {
-  const info = extract(parsed.source);
-  referenceLabels = info.referenceLabels;
-  return info.headings.map((h, index) => ({
-    level: h.level,
-    text: h.text,
-    index,
-  }));
+const headingSelector = "h1, h2, h3, h4, h5, h6";
+
+function indexHeadings(parsed: ParseResult) {
+  // A definition can change an earlier heading without changing its live or spliced nodes.
+  const { doc, referenceLabels } = extract(parsed.source);
+  function collect(root: ParseResult["doc"]) {
+    const headings: IndexedHeading[] = [];
+    root.descendants(node => {
+      if (node.type.name !== "heading") return !node.isTextblock;
+      const { text, slugText } = headingText(node, referenceLabels);
+      headings.push({ level: node.attrs.level, text: text.trim(), slugText });
+      return false;
+    });
+    return headings;
+  }
+  indexedHeadings = collect(doc);
+  // An unverified save can reparse into different blocks. Keep indices aligned with the editor.
+  if (indexedHeadings.length !== surface.querySelectorAll(headingSelector).length) {
+    indexedHeadings = collect(editor.state.doc);
+  }
+  return indexedHeadings.map(({ level, text }, index) => ({ level, text, index }));
 }
 
 function flushPendingSave() {
@@ -266,20 +279,13 @@ function linkedHeadingIndex(heading: string, preferSlug: boolean) {
   if (!key) return -1;
   // A paste can introduce new reference definitions before the debounced save.
   flushPendingSave();
-  const names: { text: string; slugText: string }[] = [];
-  editor.state.doc.descendants(node => {
-    if (node.type.name !== "heading") return !node.isTextblock;
-    const { text, slugText } = headingText(node, referenceLabels);
-    names.push({ text: text.trim().toLowerCase(), slugText: slugText.toLowerCase() });
-    return false;
-  });
-  const exact = names.findIndex(name => name.text === key);
+  const exact = indexedHeadings.findIndex(name => name.text.toLowerCase() === key);
   if (!preferSlug && exact !== -1) return exact;
 
   // GitHub drops punctuation and numbers duplicate anchors in document order.
   const used = new Set<string>();
-  const slugIndex = names.findIndex(({ slugText }) => {
-    const base = slugText.replace(/[^\p{L}\p{M}\p{Nd}\p{Nl}\p{Pc} -]/gu, "").replaceAll(" ", "-");
+  const slugIndex = indexedHeadings.findIndex(({ slugText }) => {
+    const base = slugText.toLowerCase().replace(/[^\p{L}\p{M}\p{Nd}\p{Nl}\p{Pc} -]/gu, "").replaceAll(" ", "-");
     let slug = base;
     for (let n = 1; used.has(slug); n++) slug = base + "-" + n;
     used.add(slug);
@@ -422,8 +428,9 @@ window.notesBridge = {
   scrollToHeading(request) {
     const linked = typeof request !== "number";
     if (linked && (request.path !== currentPath || request.generation !== currentGeneration)) return;
-    const headings = Array.from(surface.querySelectorAll("h1, h2, h3, h4, h5, h6"));
-    const target = headings[linked ? linkedHeadingIndex(request.heading, request.preferSlug) : request];
+    const headings = surface.querySelectorAll(headingSelector);
+    const index = linked ? linkedHeadingIndex(request.heading, request.preferSlug) : request;
+    const target = headings.length === indexedHeadings.length ? headings[index] : undefined;
     if (linked) {
       const { doc, tr } = editor.state;
       const pos = target ? editor.view.posAtDOM(target, 0) : 0;
