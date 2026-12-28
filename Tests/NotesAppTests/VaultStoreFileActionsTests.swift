@@ -310,6 +310,134 @@ final class VaultStoreFileActionsTests: XCTestCase {
         try await assertEditorScroll(web, at: "h2")
     }
 
+    func testReferenceHeadingJumpsBeforeSaveAfterSaveAndOnReopen() async throws {
+        let filler = String(repeating: "Paragraph\n\n", count: 60)
+        let original = "[Go](#setup) [Next](#setup-1)\n\n" + filler + "## [Setup][guide]\n\nreplace\n\n" + filler
+        let paste = "## [Setup][guide]\n\n[guide]: https://example.org"
+        let expected = original.replacingOccurrences(of: "replace", with: paste)
+        let note = try writeNote("Plan.md", content: original)
+        for reopen in [false, true] {
+            let store = makeStore()
+            store.openWikiLink("Plan")
+            let web = try await bundledEditor(for: store)
+            defer { store.editorController.detach(webView: web) }
+            if !reopen {
+                _ = try await web.callAsyncJavaScript("""
+                    \(Self.pasteScript)
+                    await replace('h2 + p', markdown);
+                    editor.querySelector('a.md-link').click();
+                    """, arguments: ["markdown": paste], in: nil, contentWorld: .page)
+                try await assertEditorScroll(web, at: "h2:first-of-type")
+                await flush(store.editorController)
+                XCTAssertEqual(try NoteFile.read(note), expected)
+            }
+            _ = try await web.evaluateJavaScript("document.querySelectorAll('a.md-link')[1].click()")
+            try await assertEditorScroll(web, at: "h2:nth-of-type(2)")
+            _ = try await web.evaluateJavaScript("document.querySelector('a.md-link').click()")
+            try await assertEditorScroll(web, at: "h2:first-of-type")
+            XCTAssertEqual(store.headings.map(\.text), ["Setup", "Setup"])
+            await flush(store.editorController)
+            XCTAssertEqual(try NoteFile.read(note), expected)
+        }
+    }
+
+    func testReferenceHeadingJumpKeepsCodeLiteralAndPasteUndoable() async throws {
+        let filler = String(repeating: "Paragraph\n\n", count: 60)
+        try writeNote("Plan.md", content: """
+            [Go](#setup)
+
+            \(filler)## `[Setup][guide]`
+
+            > ### [Setup][guide]
+
+            replace
+
+            \(filler)
+            """)
+        let store = makeStore()
+        store.openWikiLink("Plan")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        _ = try await web.callAsyncJavaScript("""
+            \(Self.pasteScript)
+            await replace('blockquote + p', '## [Setup][guide]\\n\\n[guide]: https://example.org');
+            editor.querySelector('a.md-link').click();
+            """, arguments: [:], in: nil, contentWorld: .page)
+        try await assertEditorScroll(web, at: "blockquote h3")
+        XCTAssertEqual(store.headings.map(\.text), ["[Setup][guide]", "Setup", "Setup"])
+        let undone = try await web.callAsyncJavaScript("""
+            \(Self.pasteScript)
+            const tiptap = editor.editor;
+            return tiptap.commands.undo() && editor.querySelector('blockquote + p')?.textContent === 'replace'
+              && !editor.querySelector('[data-raw-block]') && !tiptap.can().undo();
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(undone as? Bool, true)
+    }
+
+    func testTableCellFormattingDoesNotShiftReferenceHeadingTargets() async throws {
+        let filler = String(repeating: "Paragraph\n\n", count: 40)
+        try writeNote("Plan.md", content: """
+            [Go](#setup)
+
+            | Name |
+            | --- |
+            | Cell |
+
+            \(filler)## [Setup][guide]
+
+            replace
+
+            \(filler)
+            """)
+        let store = makeStore()
+        store.openWikiLink("Plan")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        _ = try await web.callAsyncJavaScript("""
+            \(Self.pasteScript)
+            const tiptap = editor.editor;
+            const pos = tiptap.view.posAtDOM(editor.querySelector('td p'), 0);
+            tiptap.chain().setTextSelection(pos).setHeading({ level: 3 }).run();
+            await replace('h2 + p', '## [Setup][guide]\\n\\n[guide]: https://example.org');
+            editor.querySelector('a.md-link').click();
+            """, arguments: [:], in: nil, contentWorld: .page)
+        try await assertEditorScroll(web, at: "h2:first-of-type")
+        XCTAssertEqual(store.headings.map(\.text), ["Setup", "Setup"])
+        store.editorController.scrollToHeading(1)
+        try await assertEditorScroll(web, at: "h2:nth-of-type(2)")
+    }
+
+    func testReferenceHeadingJumpAfterRemovingDefinition() async throws {
+        let filler = String(repeating: "Paragraph\n\n", count: 60)
+        try writeNote("Plan.md", content: """
+            [Go](#setup)
+
+            \(filler)## [Setup][guide]
+
+            ## Setup
+
+            [guide]: https://example.org
+
+            \(filler)
+            """)
+        let store = makeStore()
+        store.openWikiLink("Plan")
+        let web = try await bundledEditor(for: store)
+        defer { store.editorController.detach(webView: web) }
+        _ = try await web.evaluateJavaScript("document.querySelector('a.md-link').click()")
+        try await assertEditorScroll(web, at: "h2:first-of-type")
+        _ = try await web.callAsyncJavaScript("""
+            \(Self.pasteScript)
+            const tiptap = editor.editor;
+            tiptap.state.doc.forEach((node, pos) => {
+              if (node.type.name === 'rawBlock') tiptap.commands.deleteRange({from: pos, to: pos + node.nodeSize});
+            });
+            editor.querySelector('a.md-link').click();
+            """, arguments: [:], in: nil, contentWorld: .page)
+        try await assertEditorScroll(web, at: "h2:nth-of-type(2)")
+        XCTAssertEqual(store.headings.map(\.text), ["[Setup][guide]", "Setup"])
+    }
+
     func testRenderedLinksIgnoreDragsAndSecondClicks() async throws {
         try writeNote("Plan.md", content: "[Select some text](#one) [[#Two|Wiki label]] [![Badge](badge.png)](#three)")
         let store = makeStore()
