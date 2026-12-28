@@ -3443,6 +3443,44 @@ final class VaultStoreFileActionsTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: decoy), Data("baseline".utf8))
     }
 
+    func testSaveKeepsDraftWhenReplacementFolderHasDifferentNote() throws {
+        try checkFolderReplacedBeforeRead(replacement: "someone else's note")
+    }
+
+    func testSaveKeepsDraftWhenReplacementFolderHasNoNote() throws {
+        try checkFolderReplacedBeforeRead(replacement: nil)
+    }
+
+    private func checkFolderReplacedBeforeRead(replacement: String?) throws {
+        let fm = FileManager.default
+        let note = try writeNote("Work/A.md", content: "baseline")
+        let folder = note.deletingLastPathComponent()
+        let moved = tempRoot.appendingPathComponent("moved")
+        let store = makeStore()
+        store.saveHook = { step in
+            guard case .directoryOpened = step else { return }
+            try fm.moveItem(at: folder, to: moved)
+            try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+            if let replacement { try Data(replacement.utf8).write(to: note) }
+        }
+        store.updateEditorText("draft")
+        XCTAssertFalse(store.flushPendingSave())
+        XCTAssertEqual(store.selectedNoteID, "Work/A.md")
+        XCTAssertEqual(store.editorText, "draft")
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: folder.path), replacement == nil ? [] : ["A.md"])
+        if let replacement { XCTAssertEqual(try NoteFile.read(note), replacement) }
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: vaultRoot.path), ["Work"])
+        XCTAssertEqual(try NoteFile.read(moved.appendingPathComponent("A.md")), "baseline")
+
+        store.saveHook = nil
+        let retry = try XCTUnwrap(store.errorBanner?.retryAction)
+        try fm.removeItem(at: folder)
+        try fm.moveItem(at: moved, to: folder)
+        retry()
+        XCTAssertEqual(try NoteFile.read(note), "draft")
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: folder.path), ["A.md"])
+    }
+
     func testUnsupportedSwapContinuesSavingInRenamedRecoveryCopy() throws {
         let original = try writeNote("A.md", content: "original")
         let store = VaultStore(initialVaultURL: vaultRoot, defaults: testDefaults, startWatching: false,

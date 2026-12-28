@@ -26,7 +26,7 @@ enum NoteFile {
 
     typealias Exchange = (URL, URL, Data) throws -> SaveResult
 
-    enum SaveStep { case beforeStaging, recoveryMoved }
+    enum SaveStep { case directoryOpened, beforeStaging, recoveryMoved }
     typealias SaveHook = (SaveStep) throws -> Void
     struct DirectoryChanged: LocalizedError {
         var errorDescription: String? { "Check the note folder's location and retry the save." }
@@ -139,17 +139,24 @@ enum NoteFile {
             return .conflict
         }
         defer { close(directory) }
+        try hook?(.directoryOpened)
+        // A missing or different note in a replacement folder isn't a conflict with this one.
+        func conflict() throws -> SaveResult {
+            try checkDirectory(directory, at: parent)
+            return .conflict
+        }
         let attributes: [FileAttributeKey: Any]
         let current: Data
         do {
             attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-            guard attributes[.type] as? FileAttributeType == .typeRegular else { return .conflict }
+            guard attributes[.type] as? FileAttributeType == .typeRegular else { return try conflict() }
             current = try readBytes(url)
         } catch let error as POSIXError where error.code == .ENOENT || error.code == .ELOOP {
-            return .conflict
+            return try conflict()
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
-            return .conflict
+            return try conflict()
         }
+        try checkDirectory(directory, at: parent)
         if current == data { return .saved }
         guard current == expected else { return .conflict }
 
