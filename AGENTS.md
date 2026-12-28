@@ -15,4 +15,4 @@
 ## Validation & Auto-Install
 
 - Run `make test` to verify editor round-trip tests (`bun test ./src`), Swift build, and Swift unit tests (`swift test`).
-- **Auto-install on every merged release:** Whenever you merge a PR into `main` on macOS, run `make install` from the updated `main` checkout so `/Applications/Slate.app` is refreshed automatically (it builds and stages the release bundle, gracefully quits a running `Slate.app` after flushing pending saves, swaps `/Applications/Slate.app`, and relaunches if it was running).
+- **Auto-install on every merged release:** Whenever you merge a PR into `main` on macOS, run `bun install --frozen-lockfile` in `editor/` on the updated `main` checkout. From the repository root, run `make test` and then `make install` if tests pass. This refreshes `/Applications/Slate.app` automatically (it builds and stages the release bundle, gracefully quits a running `Slate.app` after flushing pending saves, swaps `/Applications/Slate.app`, and relaunches if it was running).

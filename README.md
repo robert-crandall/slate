@@ -113,8 +113,8 @@ If the volume doesn't support atomic file swaps, Slate leaves the original alone
 ## Development
 
 ```bash
-# Install editor JS dependencies (once)
-cd editor && bun install && cd ..
+# Install editor dependencies on setup and whenever editor/bun.lock changes
+cd editor && bun install --frozen-lockfile && cd ..
 
 # Build editor bundle + Swift app and launch
 make run
